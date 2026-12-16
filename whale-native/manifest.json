@@ -1,0 +1,29 @@
+{
+  "name": "dshome-whale",
+  "version": "0.1.0-preview.1",
+  "private": true,
+  "description": "Whale workbench for DSH sessions: build, edit and compare small data tables in the native sidebar.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "dsh": "0.3.0-rc.3" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Whale workbench",
+    "description": "Open Whale in the session header. Ask an agent in Standard mode to create a table, then import CSV or JSON, compare calculated values and undo recent edits in the sidebar. Saved tables belong to this session on the host. Agent requests and tool results may reach the model. Disabling the plugin hides the panel and tools; it does not erase saved tables."
+  }
+}
