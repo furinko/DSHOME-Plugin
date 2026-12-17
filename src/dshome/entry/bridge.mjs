@@ -1,16 +1,10 @@
 import { resultSchema } from '../data/wire.mjs';
+import { mainSession as retainedSession } from '../ui/bridge.mjs';
 
 // The session anchor and panel are necessary, not sufficient. The UI also
 // matches the live frame, dock and entry before it may issue a request.
 export function mainSession(list, panel) {
-  if (panel?.activePanelId !== null) return null;
-  let current = null;
-  for (const row of Object.values(list?.byId ?? {})) {
-    if (!(row?.retainedBy?.mainView > 0)) continue;
-    if (current || typeof row.id !== 'string' || !row.id) return null;
-    current = row.id;
-  }
-  return current;
+  return panel?.activePanelId === null ? retainedSession(list) ?? null : null;
 }
 
 export function createBridge(ctx, t) {

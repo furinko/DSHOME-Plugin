@@ -8,10 +8,19 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { test } from 'node:test';
-import { stores } from './support.mjs';
+import { selection, stores } from './support.mjs';
 import { createBridge, mountRemote } from '../../../src/dshome/entry/bridge.mjs';
 import { REMOTE_WHALE } from '../../../src/dshome/data/wire.mjs';
-import { demo } from '../../../src/dshome/ui/forms.mjs';
+import { begin, command, demo } from '../../../src/dshome/ui/forms.mjs';
+import { createSurface, frameStyles } from '../../../src/dshome/ui/index.mjs';
+import { tokens } from '../../../src/dshome/theme/palette.mjs';
+import { conversationCss } from '../../../src/dshome/theme/styles.mjs';
+import { focusCss } from '../../../src/dshome/side/index.mjs';
+import { progressZh, progressEn } from '../../../src/dshome/progress/index.mjs';
+import { createWorkspace as createScenes } from '../../../src/dshome/ui/workspace.mjs';
+import { translator } from '../../../src/dshome/ui/locale.mjs';
+import { createWorkspace } from '../../../src/dshome/workspace/index.mjs';
+import { createVisual } from '../../../src/dshome/visual/index.mjs';
 
 const trial = process.argv[2], bundle = join(trial, 'A');
 const sdk = createRequire(join(process.env.DSH_SDK_ROOT, 'package.json'));
@@ -34,6 +43,15 @@ const chunk = id => load(resolve(dirname(reactFace), id)).factory(chunk);
 const React = load(reactFace).provides.react(chunk);
 assert.equal(React.version, '19.3.1');
 const { SlotCore } = load(sdk.resolve('@deepseek-ai/dsh-client-ui-slots/client')).factory();
+// Load the installed ThemeRuntime class, not a reimplementation. The settings
+// page, its icon components and its backing UI store are never rendered here.
+const { ThemeRuntime } = load(sdk.resolve('@deepseek-ai/dsh-client-ui-theme/client')).factory(id => {
+  if (id === 'react') return React;
+  if (id === 'react/jsx-runtime') return load(reactFace).provides[id](chunk);
+  assert.ok(['@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-primitives/client'].includes(id), id);
+  return Object.freeze({});
+});
+const branding = ['sidebar.brand.mark', 'sidebar.brand.name', 'conversation.hero.brand.mark'];
 const browser = new EventTarget();
 const registration = load(join(bundle, 'client.js'), browser);
 assert.equal(registration.id, host.name);
@@ -47,9 +65,26 @@ async function context(t, f) {
   const core = new SlotCore();
   const frame = 'conversation.hero.frame';
   const names = [frame, 'conversation.input.dock', 'conversation.session.header.utilities', 'conversation.hero.options', 'settings.section'];
+  // The root-scoped HOC gets hero + children, not a Session. Identity comes
+  // only from the session-scoped dock and entry after matching the main frame.
   const children = Object.fromEntries(names.map(name => [name, { kind: name === frame ? 'hoc' : 'list',
-    scope: name === 'settings.section' ? 'root' : 'session' }]));
+    scope: name === frame || name === 'settings.section' ? 'root' : 'session' }]));
+  for (const key of branding) children[key] = { kind: 'single', scope: 'root' };
   core.register({ name: 'root', children }, () => null);
+  const original = () => null;
+  for (const name of branding.slice(0, 2)) core.register({ name }, original);
+  let update, value;
+  const theme = new ThemeRuntime(ctx, {
+    getSnapshot: () => ({ value }), subscribe(fn) { update = fn; return () => { update = null; }; },
+    set: () => assert.fail('must not write theme preferences'),
+  });
+  const adopt = preference => {
+    const { text, code, terminal } = theme.getTheme().fontSizes;
+    value = { preference, textFontFamily: '', codeFontFamily: '', terminalFontFamily: '',
+      textFontSize: text, codeFontSize: code, terminalFontSize: terminal };
+    update();
+  };
+  ctx.provide('theme', theme);
   core.register({ name: frame, id: 'pixel-whale', order: 0 }, ({ children }) => children);
   const dictionaries = new Map();
   // A controlled slot-injection/translation adapter. SlotCore registration,
@@ -66,7 +101,13 @@ async function context(t, f) {
   ctx.provide('connection', { ...model.connection, interactions: 'none', rpc: {
     open() { throw Error('unexpected stream'); },
     async call(prefix, endpoint, payload, signal) {
-      assert.equal(prefix, '/api'); assert.equal(endpoint, 'dshomeWhale/run');
+      assert.equal(prefix, '/api');
+      if (endpoint === 'dshomeProjectFiles/run') {
+        assert.equal(Object.getPrototypeOf(payload.args), null);
+        assert.deepEqual({ ...payload.args }, { agentId: 'A', cmd: { action: 'project' } });
+        return f.carrier.call(prefix, endpoint, payload, signal, { id: 'local', principal: { kind: 'owner' }, signal });
+      }
+      assert.equal(endpoint, 'dshomeWhale/run');
       const { agentId, cmd } = payload.args;
       calls.push({ agentId, cmd });
       return f.raw(cmd, agentId, 'owner', signal);
@@ -74,19 +115,76 @@ async function context(t, f) {
   } });
   new TypertRegistry(ctx);
   await ctx.plugin({ name: 'sdk.client', inject: gateway.inject, apply: gateway.apply });
-  return { ctx, model, core, names, dictionaries, calls };
+  return { ctx, model, core, names, dictionaries, calls, theme, adopt, original };
 }
+
+test('packed client: rc.3 ThemeRuntime composes 22 light/dark pairs over a prior layer and restores it on unload', async t => {
+  const f = await fixture(t, host.apply);
+  const { ctx, core, theme, adopt, original } = await context(t, f);
+  assert.ok(client.inject.includes('theme'));
+  const key = '--dsw-alias-brand-primary';
+  const previous = { light: 'gray', dark: 'silver' };
+  const release = theme.overrideTokens('prior', { [key]: previous });
+  const plugin = ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply }); await plugin;
+  assert.equal(theme.getTheme().preference, 'system');
+  const active = name => core.entriesOfSlot(name)[0]?.component;
+  for (const name of branding) assert.equal(core.entriesOfSlot(name)[0].options.priority, -1);
+  const [, word, badge] = active(branding[1])({}).props.children;
+  assert.equal(word.props.children, 'DSHOME');
+  assert.equal(badge.props.title, `v${JSON.parse(readFileSync(join(bundle, 'package.json'), 'utf8')).version}`);
+  assert.equal(Object.keys(tokens).length, 22);
+  for (const mode of ['light', 'dark']) {
+    adopt(mode);
+    const { active } = theme.getTheme();
+    assert.equal(active.colorScheme, mode);
+    assert.deepEqual(active.tokens, Object.fromEntries(Object.entries(tokens).map(([name, modes]) => [name, modes[mode]])));
+    const visual = createVisual(React);
+    for (const show of [false, true, false]) {
+      const sheet = frameStyles(visual, show);
+      assert.ok(sheet.includes(conversationCss));
+      assert.equal(sheet.includes(focusCss), show);
+    }
+  }
+  await plugin.dispose();
+  assert.equal(theme.getTheme().preference, 'dark');
+  assert.deepEqual(theme.getTheme().active.tokens, { [key]: previous.dark });
+  for (const name of branding.slice(0, 2)) assert.equal(active(name), original);
+  assert.equal(active(branding[2]), undefined);
+  adopt('light'); assert.deepEqual(theme.getTheme().active.tokens, { [key]: previous.light });
+  release(); assert.deepEqual(theme.getTheme().active.tokens, {});
+});
 
 test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, JSON, unload and reload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, model, core, names, dictionaries, calls } = await context(t, f);
+  assert.match(f.ctx.tools.get('dshome_whale').description, /场景 ID、修订号.+「工作台」→「场景」/);
   const launch = () => ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
   const plugin = launch(); await plugin;
   const counts = () => names.map(name => core.entriesOfSlot(name).length);
-  assert.deepEqual(counts(), [2, 1, 2, 2, 1]);
+  assert.deepEqual(counts(), [2, 1, 1, 1, 1]);
   assert.equal(dictionaries.size, 2); assert.equal(dictionaries.get('zh').whaleWhale, '鲸鱼');
   assert.equal(dictionaries.get('en').whaleWhale, 'Whale');
+  assert.equal(dictionaries.get('zh').whaleStudioEntry, '工作台');
+  assert.equal(dictionaries.get('en').whaleStudioEntry, 'Workbench');
+  assert.equal(dictionaries.get('zh').whaleStudioShort, '工作台');
+  assert.equal(dictionaries.get('en').whaleStudioShort, 'Work');
+  for (const [language, words] of [['zh', progressZh], ['en', progressEn]]) {
+    assert.ok(words.mapName && words.mapHint);
+    for (const [key, text] of Object.entries(words)) assert.equal(dictionaries.get(language)[key], text);
+  }
+  assert.equal(dictionaries.get('zh').whaleWorkspace, undefined);
+  assert.match(dictionaries.get('zh').companion, /本机文档、回合与提醒/);
+  assert.equal(dictionaries.get('zh').wsBrowse, '浏览项目');
+  assert.equal(dictionaries.get('en').wsBrowse, 'Browse project');
   assert.equal(getEventListeners(browser, 'beforeunload').length, 1);
+  assert.equal(typeof ctx.get('remote').dshomeProjectFiles?.run, 'function');
+  assert.equal(typeof f.ctx.get('dshomeProjectFiles')?.run, 'function');
+  // This Host intentionally has no fs/sandboxPolicy. The real decoder and
+  // Gateway must return an explicit capability failure, not an absent route,
+  // a fallback to Whale, a filesystem read or an activation failure.
+  const project = () => ctx.get('remote').dshomeProjectFiles.run('A', { action: 'project' });
+  const noFiles = { ok: true, value: { ok: false, code: 'UNAVAILABLE' } };
+  assert.deepEqual(await project(), noFiles);
   const remote = ctx.get('remote').dshomeWhale;
   assert.equal(typeof remote?.run, 'function');
   const first = await remote.run('A', list);
@@ -105,13 +203,112 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   for (const src of [model.layout.panelInfo, model.uiSession.sessionStatus, model.connection.generation, model.sessions.list]) assert.equal(src.size(), 0);
   assert.equal(getEventListeners(browser, 'beforeunload').length, 0);
   assert.equal(ctx.get('remote.dshomeWhale'), undefined);
+  assert.equal(ctx.get('remote.dshomeProjectFiles'), undefined);
   await f.fiber.dispose();
+  assert.equal(f.ctx.get('dshomeProjectFiles'), undefined);
   assert.equal(f.ctx.tools.get('dshome_whale'), undefined); assert.equal(f.ctx.get('dshomeWhale'), undefined);
   await f.mount(host.apply);
   const again = launch(); await again;
+  assert.equal(typeof ctx.get('remote').dshomeProjectFiles?.run, 'function');
+  assert.equal(typeof f.ctx.get('dshomeProjectFiles')?.run, 'function');
+  assert.deepEqual(await project(), noFiles);
   assert.equal((await ctx.get('remote').dshomeWhale.run('A', list)).value.scenes[0].id, id);
-  assert.deepEqual(counts(), [2, 1, 2, 2, 1]);
+  assert.deepEqual(counts(), [2, 1, 1, 1, 1]);
   await again.dispose();
+});
+
+// Real React element identities and production stores, not a DOM renderer.
+// The single loaded package provides the Remote for all A/B scene operations.
+test('one workbench: edit a scene next to a typed note, poll, switch sessions and restore only A', async t => {
+  const f = await fixture(t, host.apply);
+  const { ctx, model, dictionaries, calls } = await context(t, f);
+  const plugin = ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
+  await plugin;
+  const translate = key => dictionaries.get('zh')[key];
+  const tr = translator(translate);
+  const bridge = createBridge(model, translate);
+  bridge.bind(ctx.get('remote').dshomeWhale);
+  const workspace = createWorkspace({ React, ctx, t: translate });
+  const visual = createVisual(React);
+  const surface = createSurface(React, tr, visual, workspace);
+  const scene = sessionId => createScenes({ sessionId, run: bridge.run, tr,
+    alive: () => !!model.sessions.list.getSnapshot().byId[sessionId], lost: () => assert.fail('lost live binding') });
+  const a = scene('A'), b = scene('B');
+  t.after(() => { a.stop(); b.stop(); workspace.dispose(); bridge.dispose(); });
+  function inspect(sessionId, store, shown, folded = null) {
+    const docs = workspace.session(sessionId).isOpen();
+    const tree = surface({ sessionId, store, state: store.snapshot(), docs, folded });
+    const [header, tray, , canvas] = tree.props.children;
+    assert.equal(header.type, visual.Header);
+    assert.equal(header.props.fileTools.type, workspace.Tools);
+    assert.equal(header.props.fileTools.props.sessionId, sessionId);
+    assert.equal(header.props.sceneTools.props.store, store);
+    const controls = header.props.sceneTools;
+    const [expand, picker, , create] = controls.type(controls.props).props.children;
+    assert.equal(!!expand, !!folded && !shown[0] && !!store.snapshot().scene);
+    if (expand) assert.equal(expand.props['aria-label'], '展开场景');
+    assert.equal(picker.props.className, 'dswh-switch');
+    assert.equal(create.props.className, 'dswh-create');
+    if (store.snapshot().scene) assert.ok(picker.props.children[1].some(option =>
+      option.props.children.includes(` · ${store.snapshot().scene.id} · v`)));
+    assert.equal(tray.type, workspace.Tray);
+    assert.equal(tray.props.sessionId, sessionId);
+    const [left, right] = canvas.props.children;
+    assert.deepEqual([!left.props.hidden, !right.props.hidden], shown);
+    assert.equal(canvas.props['data-paired'] === '', shown.every(Boolean));
+    assert.equal(left.props.children.props.store, store);
+    assert.equal(right.props.children.type, workspace.View);
+    assert.deepEqual(right.props.children.props, { sessionId, active: true });
+    return [canvas, right, right.props.children].map(el => [el.type, el.key]);
+  }
+  const files = workspace.session('A');
+  files.start(); await a.start();
+  await a.write(demo('mixed', tr));
+  assert.equal(a.snapshot().result.metrics[0], 1350);
+  const identity = inspect('A', a, [true, false]);
+  assert.deepEqual(inspect('A', a, [true, false], 'mixed'), identity, 'no document: never leave an empty canvas');
+  files.newNote();
+  const text = 'A only: unsent note';
+  files.edit(files.snapshot().selected, text);
+  const note = files.snapshot().tabs[0];
+  assert.equal(note.text, text);
+  assert.deepEqual(inspect('A', a, [true, true]), identity);
+  assert.deepEqual(inspect('A', a, [false, true], 'mixed'), identity, 'fold only hides the scene');
+  const edit = begin('Edit', a.snapshot(), { id: 'edit' });
+  edit.values.armor = '20'; a.draft(edit);
+  assert.deepEqual(inspect('A', a, [true, true], 'mixed'), identity, 'never hide an edit');
+  await a.write(command(edit, a.snapshot(), tr));
+  assert.equal(a.snapshot().scene.revision, 2);
+  assert.equal(a.snapshot().result.metrics[0], 1200);
+  await f.model({ action: 'edit', id: 'mixed', expectedRevision: 2, rowId: 'r1', row: { armor: 30 } });
+  await a.refresh({ quiet: true });
+  assert.equal(a.snapshot().scene.revision, 3);
+  assert.deepEqual(inspect('A', a, [false, true], 'mixed'), identity, 'quiet refresh does not unfold a scene');
+  a.draft(begin('NewScene', a.snapshot()));
+  assert.deepEqual(inspect('A', a, [true, true], 'mixed'), identity, 'new scene form expands immediately');
+  a.draft(null);
+  await a.write(demo('next', tr));
+  assert.equal(a.snapshot().scene.id, 'next');
+  assert.deepEqual(inspect('A', a, [true, true], 'mixed'), identity, 'the previous fold cannot hide a different scene');
+  assert.equal(files.snapshot().tabs[0], note);
+  assert.equal(workspace.hasUnsaved('A'), true);
+  files.stop(); a.stop(); model.sessions.list.set(selection('B'));
+  const other = workspace.session('B');
+  other.start(); await b.start();
+  assert.equal(b.snapshot().scene, null);
+  assert.equal(workspace.hasUnsaved('B'), false);
+  assert.deepEqual(other.snapshot().tabs, []);
+  inspect('B', b, [true, false]);
+  other.newNote(); other.edit(other.snapshot().selected, 'B only');
+  inspect('B', b, [false, true]);
+  other.stop(); b.stop(); model.sessions.list.set(selection('A'));
+  files.start(); await a.start();
+  assert.deepEqual(inspect('A', a, [true, true]), identity);
+  assert.equal(files.snapshot().tabs[0].text, text);
+  assert.equal(other.snapshot().tabs[0].text, 'B only');
+  assert.doesNotMatch(JSON.stringify(calls), /A only|B only/);
+  assert.deepEqual(calls.filter(c => c.agentId === 'B'), [{ agentId: 'B', cmd: list }]);
+  await plugin.dispose();
 });
 
 test('real Remote leases: decoded command result and denial of unowned duplicate namespace', async t => {

@@ -3,6 +3,7 @@ import { createLocalFileTransport } from '../../workbench/local-file.mjs';
 import { localFormat, preparePreview } from '../../workbench/local-preview.mjs';
 import { documentMatches } from '../../workbench/editor-tools.mjs';
 import { applyTextareaEdit, textareaProjection } from '../../workbench/textarea.mjs';
+import { download as requestCopy } from '../workspace/controls.mjs';
 
 // Deliberately pass File snapshots, never a writable handle, Host path or RPC.
 // The Session key indexes in-page memory only. A late file read cannot select
@@ -17,6 +18,7 @@ export function createDocuments(t) {
   }
   async function open(id, file, signal) {
     const target = shelf(id);
+    const before = target.selected, revision = before?.doc?.getSnapshot().editRevision;
     signal.throwIfAborted();
     const capacity = () => {
       if (total >= 24 || file.size > 32 * 1024 * 1024) throw Error(t('capacity'));
@@ -35,7 +37,9 @@ export function createDocuments(t) {
     if (closed || shelves.get(id) !== target) throw Error(t('entryChanged'));
     capacity();
     target.tabs.push(tab);
-    target.selected = tab;
+    // Still make the snapshot available, but never displace a newer selection
+    // or an editor in which the user resumed typing while the read was pending.
+    if (target.selected === before && before?.doc?.getSnapshot().editRevision === revision) target.selected = tab;
     total++;
     return tab;
   }
@@ -63,6 +67,7 @@ export function createEditor(React, t) {
     const doc = tab.doc, input = React.useRef(null), search = React.useRef(null);
     const [query, setQuery] = React.useState('');
     const [limit, setLimit] = React.useState(false);
+    const [copy, setCopy] = React.useState('');
     const { text, dirty } = React.useSyncExternalStore(doc.subscribe, doc.getSnapshot);
     const display = React.useMemo(() => textareaProjection(text), [text]);
     const matches = React.useMemo(() => documentMatches(display.text, query), [display.text, query]);
@@ -74,10 +79,8 @@ export function createEditor(React, t) {
       node.setSelectionRange(found.start, found.end);
     }
     function download() {
-      const a = input.current.ownerDocument.createElement('a');
-      a.download = /\.txt$/i.test(tab.name) ? tab.name : `${tab.name}.txt`;
-      a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-      try { a.click(); } finally { setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+      const name = /\.txt$/i.test(tab.name) ? tab.name : `${tab.name}.txt`;
+      requestCopy(input.current, name, text, (_, failed) => setCopy(failed ? 'wsDownloadFailed' : 'wsExported'));
     }
     return h(React.Fragment, null,
       h('div', { className: 'home-row' },
@@ -89,6 +92,7 @@ export function createEditor(React, t) {
         h('small', null, t(dirty ? 'changed' : 'ok')),
         h('button', { type: 'button', onClick: download }, t('export'))),
       limit && h('p', { role: 'alert' }, t('draftLimit')),
+      copy && h('p', { role: copy === 'wsDownloadFailed' ? 'alert' : 'status' }, t(copy)),
       h('textarea', { ref: input, value: display.text, 'aria-label': t('edit'), spellCheck: false,
         onChange: e => {
           const next = e.target.value, max = 2 * 1024 * 1024;
@@ -96,6 +100,7 @@ export function createEditor(React, t) {
           const raw = applyTextareaEdit(doc.getSnapshot().text, next);
           if (raw.length > max / 3 && new TextEncoder().encode(raw).length > max) { setLimit(true); return; }
           setLimit(false);
+          setCopy('');
           doc.edit(raw);
         },
         onKeyDown: e => {

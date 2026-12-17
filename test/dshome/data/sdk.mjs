@@ -71,5 +71,5 @@ export async function fixture(t, apply, { tools = true, storage = true } = {}) {
     assert.deepEqual(JSON.parse(result.content[0].text), result.value);
     return result.value;
   }
-  return { ctx, sessions, agents, raw, ui, tool, model, fiber, mount, dir, backend };
+  return { ctx, sessions, agents, carrier, raw, ui, tool, model, fiber, mount, dir, backend };
 }

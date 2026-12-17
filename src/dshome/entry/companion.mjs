@@ -1,7 +1,7 @@
 import { LocalPreview } from '../../workbench/local-ui.mjs';
 import { createDocuments, createEditor } from './documents.mjs';
-import { mainSession } from './bridge.mjs';
 import { createReminders, switches } from './reminders.mjs';
+import { turnPreviews } from './turns.mjs';
 
 const css = `
 .ds-home-c {box-sizing:border-box;white-space:normal;text-align:start;font:inherit;font-size:14px;line-height:1.55;color:var(--dsw-alias-label-primary);-webkit-app-region:no-drag}
@@ -25,10 +25,28 @@ dialog.ds-home-c::backdrop {background:color-mix(in srgb,var(--dsw-alias-label-p
 .ds-home-c object {width:100%;height:48dvh}
 .ds-home-c td {border:1px solid var(--dsw-alias-border-l1);padding:4px;min-width:70px}
 .ds-home-c a {color:var(--dsw-alias-brand-primary)}
+.ds-home-c header strong {color:var(--dsw-alias-brand-primary);letter-spacing:.04em}
+.ds-home-c .home-turn {padding:10px 12px;border-radius:14px;overflow-wrap:anywhere}
+.ds-home-c .home-turn:is([open],:hover,:focus-within) {border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,var(--dsw-alias-border-l1));box-shadow:0 0 16px color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+.ds-home-c .home-turn summary {display:flex;align-items:center;gap:10px;list-style:none}
+.ds-home-c .home-turn summary::after {content:'';margin-inline-start:auto;flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.ds-home-c .home-turn[open] summary::after {transform:rotate(45deg)}
+.ds-home-c .home-turn-map {flex:none;display:grid;gap:4px;width:32px;color:var(--dshome-minimap-bar-quiet)}
+.ds-home-c .home-turn-map > span {display:block;height:4px;background:currentColor;border-radius:2px}
+.ds-home-c .home-turn-map > span:first-child {color:var(--dsw-alias-brand-primary)}
+.ds-home-c .home-turn[open] .home-turn-map {color:var(--dsw-alias-label-primary)}
+.ds-home-c .home-turn-label {min-width:0;white-space:pre-line}
+.ds-home-c .home-turn-label strong {font-size:12px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.ds-home-c .home-turn pre {margin:10px 0 0;border-inline-start:3px solid var(--dshome-minimap-bar-quiet);padding-inline-start:10px;font-size:13px}
+.ds-home-c .home-turn pre:first-of-type {border-color:var(--dsw-alias-brand-primary)}
+.ds-home-c .home-notices label {display:flex;align-items:center;min-height:32px;gap:8px;margin:2px 0;padding:4px 8px;border-radius:9px}
+.ds-home-c .home-notices label:has(:disabled) {cursor:default;color:var(--dsw-alias-label-secondary)}
+.ds-home-c .home-notices label:has(:enabled):is(:hover,:focus-within) {background:var(--dsw-alias-interactive-bg-hover)}
+.ds-home-c .home-notices input {margin:0;flex:none;inline-size:16px;block-size:16px}
+@media (forced-colors:active) {.ds-home-c .home-turn-map > span {border:1px solid CanvasText}}
 `;
 
-export function installCompanion(ctx, { React, t, useMainEntry }) {
-  if (typeof useMainEntry !== 'function') throw Error('Missing main-frame guard');
+export function installCompanion(ctx, { React, t }) {
   const h = React.createElement, documents = createDocuments(t), Editor = createEditor(React, t);
   const alerts = createReminders(ctx, window);
   const useAlerts = () => React.useSyncExternalStore(alerts.subscribe, alerts.getSnapshot);
@@ -38,9 +56,9 @@ export function installCompanion(ctx, { React, t, useMainEntry }) {
     const state = useAlerts();
     return h('section', { className: 'ds-home-c', 'aria-label': t('notices') },
       h('style', null, css), h('strong', null, t('notices')), h('p', null, t('prefs')),
-      switches.map(name => h('label', { key: name }, h('input', { type: 'checkbox', role: 'switch',
+      h('div', { className: 'home-notices' }, switches.map(name => h('label', { key: name }, h('input', { type: 'checkbox', role: 'switch',
         checked: state.prefs[name], disabled: name !== 'enabled' && !state.prefs.enabled,
-        onChange: e => alerts.change(name, e.target.checked) }), t(name))),
+        onChange: e => alerts.change(name, e.target.checked) }), t(name)))),
       state.failed && h('p', { role: 'alert' }, t('prefsFailed')),
       state.muted && state.prefs.sound && h('p', { role: 'status' }, t('muted')));
   }
@@ -48,16 +66,18 @@ export function installCompanion(ctx, { React, t, useMainEntry }) {
   function Turns({ useChat }) {
     const [filter, setFilter] = React.useState(''), [limit, setLimit] = React.useState(24);
     const items = useChat(chat => chat.navigation.items());
-    const query = filter.trim().toLowerCase();
-    const matches = query ? items.filter(row => `${row.turn} ${row.prompt} ${row.response}`.toLowerCase().includes(query)) : items;
+    const { rows, more } = turnPreviews(items, filter, limit);
     return h('section', null, h('p', null, t('current')),
       h('input', { type: 'search', value: filter, 'aria-label': t('find'), placeholder: t('find'),
         onChange: e => { setFilter(e.target.value); setLimit(24); } }),
-      !matches.length && h('p', { role: 'status' }, t('noTurns')),
-      matches.slice(-limit).reverse().map(row => h('details', { key: row.anchorKey },
-        h('summary', null, `${t('turn')} ${row.turn} · ${row.prompt.slice(0, 100)}`),
+      !rows.length && h('p', { role: 'status' }, t('noTurns')),
+      rows.map(({ row, bars }) => h('details', { key: row.anchorKey, className: 'home-turn' },
+        h('summary', null,
+          h('span', { className: 'home-turn-map', 'aria-hidden': true }, bars.map((width, key) =>
+            h('span', { key, style: { width: `${width}%` } }))),
+          h('span', { className: 'home-turn-label' }, h('strong', null, `${t('turn')} ${row.turn}`), '\n', row.prompt.slice(0, 100))),
         h('pre', null, row.prompt), h('pre', null, row.response))),
-      matches.length > limit && h('button', { type: 'button', onClick: () => setLimit(limit + 24) }, t('showMore')));
+      more && h('button', { type: 'button', onClick: () => setLimit(limit + 24) }, t('showMore')));
   }
 
   function Desk({ sessionId }) {
@@ -125,47 +145,26 @@ export function installCompanion(ctx, { React, t, useMainEntry }) {
       page === 'desk' ? h(Desk, { sessionId }) : page === 'turns' ? h(Turns, { useChat }) : h(Settings));
   }
 
-  function Launcher({ hero, sessionId, usePanelInfo, useSessions, useSessionStatus, useChat, useDocumentPortal }) {
-    useLocale();
-    const Portal = useDocumentPortal();
-    // A session ID is not an instance identity: embedded factories can also
-    // render hero.options for the main session. Share the exact Whale guard.
-    const bound = useMainEntry(sessionId, hero);
+  function useNotice() {
     const { event } = useAlerts();
-    const [open, setOpen] = React.useState(false);
-    const activePanelId = usePanelInfo(panel => panel.activePanelId);
-    const main = useSessions(list => mainSession(list, { activePanelId }));
-    const ready = useSessionStatus(table => {
-      const status = table.get(sessionId);
-      return !!status && 'pendingInteraction' in status && !status.pendingInteraction;
-    });
-    const generation = ctx.connection.generation;
-    const carrier = React.useSyncExternalStore(fn => generation.subscribe(fn), () => generation.getSnapshot());
-    const enabled = bound && !!carrier && !carrier.signal?.aborted && ready && sessionId === main && !!main;
-    React.useLayoutEffect(() => { setOpen(false); }, [enabled, carrier, sessionId]);
-    if (sessionId !== main || !main || (hero && !enabled)) return null;
-    const label = t('companion') + (event ? ` · ${t(event)}` : '');
-    return h(React.Fragment, null,
-      h('button', { type: 'button', 'aria-label': label, title: label, 'aria-haspopup': 'dialog', 'aria-expanded': open,
-        disabled: !enabled, onClick: () => setOpen(true), style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-          gap: 4, padding: '0 5px', minWidth: 28, height: 28, fontSize: 12,
-          borderRadius: 8, border: 0, flexShrink: 0, cursor: enabled ? 'pointer' : 'default', WebkitAppRegion: 'no-drag',
-          color: event ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)',
-          background: event ? 'color-mix(in srgb,currentColor 12%,transparent)' : 'transparent' } },
-        h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
-          strokeLinejoin: 'round', strokeLinecap: 'round', 'aria-hidden': true },
-          h('path', { d: 'M3 10 12 3l9 7M5 9v11h14V9M9 12h6m-6 4h4' })),
-        h('span', { role: 'status', style: { display: event ? 'inline' : 'none', whiteSpace: 'nowrap' } }, event && t(`short_${event}`))),
-      open && enabled && h(Portal, null, h(Panel, { key: sessionId, sessionId, useChat, close: () => setOpen(false) })));
+    return event ? t(`short_${event}`) : '';
+  }
+  // Only the trigger moves. The dialog is still rendered by the matched Session
+  // entry through its own document portal, not through the root-scoped frame.
+  function Action({ onClick }) {
+    const notice = useNotice();
+    const label = t('companion') + (notice ? ` · ${notice}` : '');
+    return h('button', { type: 'button', className: 'dswh-companion', 'aria-label': label, title: label,
+      'aria-haspopup': 'dialog', onClick, 'data-notice': !!notice },
+      h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7,
+        strokeLinejoin: 'round', strokeLinecap: 'round', 'aria-hidden': true },
+        h('path', { d: 'M3 10 12 3l9 7M5 9v11h14V9M9 12h6m-6 4h4' })),
+      notice && h('span', { role: 'status' }, notice));
   }
   const id = 'dshome-plugin.companion';
   ctx.effect(function* () {
-    for (const name of ['conversation.session.header.utilities', 'conversation.hero.options']) {
-      const hero = name === 'conversation.hero.options';
-      yield ctx.slots.inject(name, () => ctx.slots.register({ name, id, order: -51 }, props => h(Launcher, { ...props, hero })));
-    }
     const name = 'settings.section';
     yield ctx.slots.inject(name, () => ctx.slots.register({ name, id, order: 90, label: () => `DSHOME · ${t('notices')}` }, Settings));
   }, 'dshome: local companion and notification preferences');
-  return { hasUnsaved: documents.hasUnsaved, dispose() { documents.dispose(); return alerts.dispose(); } };
+  return { Action, Panel, useNotice, hasUnsaved: documents.hasUnsaved, dispose() { documents.dispose(); return alerts.dispose(); } };
 }

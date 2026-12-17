@@ -2,7 +2,8 @@
 // No session id is inferred from hero state, a global selection or a DOM id alone.
 export function mainSession(snapshot) {
   const candidates = Object.values(snapshot?.byId ?? {}).filter(item => item?.retainedBy?.mainView > 0)
-  return candidates.length === 1 ? candidates[0].id : undefined
+  const id = candidates.length === 1 ? candidates[0].id : undefined
+  return typeof id === 'string' && id ? id : undefined
 }
 
 export function matchMain(records, generation) {
@@ -50,9 +51,9 @@ export function offerDraft(read, binding, text) {
 
 export function createLink({ generation, available, stop }) {
   const records = new Map(), listeners = new Set()
-  let selected = null, lost = false, disposed = false, handoff = false
+  let selected = null, lost = false, renderFailed = false, disposed = false, handoff = false
   let receipt
-  let snapshot = { binding: null, active: false, lost }
+  let snapshot = { binding: null, active: false, lost, renderFailed, inserted: false }
   const read = () => !disposed && available() ? matchMain([...records.values()], generation()) : null
   const notify = () => {
     const binding = read()
@@ -72,14 +73,15 @@ export function createLink({ generation, available, stop }) {
       stop(previous.id)
     } else if (selected) selected = binding
     if (receipt && (binding?.id !== receipt.id || (binding?.bridge.input && binding.bridge.input.draftRev !== receipt.rev))) receipt = null
-    snapshot = { binding, active: !!selected, lost, inserted: !!receipt }
+    snapshot = { binding, active: !!selected, lost, renderFailed, inserted: !!receipt }
     for (const listener of listeners) listener()
   }
   function close(failed = false, inserted = false) {
     const previous = selected
     receipt = inserted && previous ? { id: previous.id, rev: previous.bridge.input?.draftRev } : null
     selected = null
-    lost = failed
+    lost = failed === true
+    renderFailed = failed === 'render'
     if (previous) stop(previous.id)
     notify()
   }
@@ -103,6 +105,7 @@ export function createLink({ generation, available, stop }) {
       selected = binding
       receipt = null
       lost = false
+      renderFailed = false
       notify()
     },
     close,
@@ -119,10 +122,24 @@ export function createLink({ generation, available, stop }) {
   }
 }
 
+// A temporary display:none measurement is not a Session change. Keep the
+// last usable width so a hidden host panel cannot tear down a pending save.
+export const measuredWidth = (previous, width) => Number.isFinite(width) && width > 0 ? width : previous
 export const minChat = 328
 export const maxChat = width => Math.max(minChat, Math.min(820, Math.floor(width - 426)))
 export const chatWidth = (width, value) => Math.max(minChat, Math.min(maxChat(width), Math.round(value)))
 export const compact = width => width < 780
+
+// Resizing is presentation only. The same decision gates the native body,
+// minimap and assistant splitter without changing the lease or saved width.
+export function framePresentation({ binding, active }, token, hero, size, split) {
+  const owns = binding?.frame.token === token && size > 0
+  const show = owns && active
+  const hidden = show && (compact(size) || split.folded)
+  const progressId = owns && !hero && !binding.frame.hero && !hidden ? binding.id : null
+  return { show, hidden, progressId }
+}
+
 const prefKey = 'dshome-plugin.whale.split.v1'
 export function loadSplit() {
   try {

@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chatWidth, compact, createLink, mainSession, matchMain, offerDraft } from '../../../src/dshome/ui/bridge.mjs'
+import { chatWidth, compact, createLink, framePresentation, mainSession, matchMain, measuredWidth, offerDraft } from '../../../src/dshome/ui/bridge.mjs'
 import { slots } from '../../../src/dshome/ui/index.mjs'
 import { css } from '../../../src/dshome/ui/styles.mjs'
 import { translator, uiEn, uiZh } from '../../../src/dshome/ui/locale.mjs'
+import { createSessions } from '../../../src/dshome/workspace/model.mjs'
 
 function facts() {
   const frame = { kind: 'frame', token: Symbol(), main: true, valid: id => id === 'A', hero: false }
@@ -20,8 +21,16 @@ test('slot plan is additive and uses exactly the four SDK seams', () => {
   assert.deepEqual(slots[0], ['conversation.hero.frame', 'whale-frame', -100])
   assert.equal(new Set(slots.map(s => s[1])).size, 4)
   assert.match(css, /\[data-conversation-variant="main"\]:has\(\.dswh-frame\[data-dswh-active\]\)/)
+  assert.match(css, / > \[data-width-handle\] \{display:none\}/)
+  assert.doesNotMatch(css, /\.dswh-work (button|input|select|nav|textarea)/)
   assert.doesNotMatch(css, /#[a-f0-9]{3,8}\b|rgba?\(|hsl\(|position:\s*fixed|--dsh-chat-user-width/iu)
   assert.deepEqual(Object.keys(uiEn), Object.keys(uiZh))
+  assert.equal(translator()('StudioEntry'), '工作台')
+  assert.equal(translator(k => uiEn[k])('StudioEntry'), 'Workbench')
+  assert.equal(translator()('Open'), '打开 DSHOME 工作台')
+  assert.equal(uiZh.whaleDestination, undefined)
+  assert.match(css, /@container dswh-work \(max-width:779px\)/)
+  assert.match(css, /\.dswh-canvas\[data-paired\]/)
   assert.equal(translator()('Back'), '返回聊天')
   assert.equal(translator(k => uiEn[k])('Back'), 'Back to chat')
   assert.equal(compact(768), true)
@@ -29,11 +38,55 @@ test('slot plan is additive and uses exactly the four SDK seams', () => {
   assert.equal(chatWidth(970, -100), 328)
 })
 
+test('a zero-width observation neither opens an unmeasured frame nor unmounts an active one', () => {
+  let size = 0
+  const widths = [0, 1180, 0, 0, 623, 400, 0, 980].map(raw => (size = measuredWidth(size, raw)))
+  assert.deepEqual(widths, [0, 1180, 1180, 1180, 623, 400, 400, 980])
+  assert.deepEqual(widths.map(compact), [true, false, false, false, true, true, true, false])
+})
+
+test('left drag crosses 780px both ways: keep the studio lease and preference; remove the map with the assistant', () => {
+  const [frame, bridge, entry] = facts()
+  const generation = {}, stopped = []
+  const link = createLink({ generation: () => generation, available: () => true, stop: id => stopped.push(id) })
+  for (const record of [frame, bridge, entry]) link.put(record.token, record)
+  const split = Object.freeze({ folded: false, width: 384 })
+  const folded = Object.freeze({ ...split, folded: true })
+  const at = (width, preference = split, token = frame.token, hero = false) =>
+    framePresentation(link.snapshot(), token, hero, width, preference)
+  assert.equal(at(900, folded).progressId, 'A', 'studio preference never hides the map in normal chat')
+  assert.equal(at(900, split, Symbol()).progressId, null, 'embedded frame')
+  assert.equal(at(900, split, frame.token, true).progressId, null, 'blank hero')
+  assert.equal(at(0).progressId, null, 'unmeasured')
+  link.toggle(entry.token)
+  const lease = link.snapshot().binding
+  const positions = [280, 400, 401, 420, 401, 400, 280]
+  for (const left of positions) {
+    const width = 1180 - left, hidden = left > 400
+    assert.deepEqual(at(width), { show: true, hidden, progressId: hidden ? null : 'A' })
+    assert.deepEqual(at(width, folded), { show: true, hidden: true, progressId: null })
+    assert.equal(link.snapshot().binding, lease)
+    assert.equal(link.current().id, 'A')
+  }
+  assert.deepEqual(stopped, [])
+  link.put(bridge.token, { ...bridge, status: { pendingInteraction: { kind: 'approval' } } })
+  assert.deepEqual(at(900), { show: false, hidden: false, progressId: null })
+  for (const item of [{ ...frame, valid: id => id === 'B' }, { ...bridge, id: 'B', ownerId: 'B', mainId: 'B' }]) {
+    link.put(item.token, item)
+    assert.equal(at(900).progressId, null, 'do not reuse the previous map during handoff')
+  }
+  link.put(entry.token, { ...entry, id: 'B' })
+  assert.deepEqual(at(900), { show: false, hidden: false, progressId: 'B' })
+  link.dispose()
+  assert.equal(at(900).progressId, null)
+})
+
 test('reject embedded, ambiguous or non-live bindings; blank hero must share its own frame', () => {
   const a = { id: 'A', retainedBy: { mainView: 1 } }, b = { ...a, id: 'B' }
   assert.equal(mainSession({ byId: { a } }), 'A')
   assert.equal(mainSession({ byId: { a, b } }), undefined)
   assert.equal(mainSession({ byId: {} }), undefined)
+  assert.equal(mainSession({ byId: { a: { ...a, id: 42 } } }), undefined)
   const [frame, bridge, entry] = facts()
   const generation = {}
   assert.equal(matchMain([frame, bridge, entry], generation).id, 'A')
@@ -76,6 +129,49 @@ test('pending interactions, loss, generation changes and disposal always return 
   link.dispose(); link.dispose()
   assert.equal(link.snapshot().binding, null)
   assert.equal(stopped.length, 4)
+})
+
+test('one session binding, without a mode switch; approval stops live edits but keeps its draft', () => {
+  const [frame, bridge, entry] = facts()
+  const generation = {}, stopped = []
+  const projects = createSessions(() => assert.fail('notes must not touch project files'), () => ({ getItem: () => null }))
+  const link = createLink({ generation: () => generation, available: () => true,
+    stop: id => { stopped.push(id); projects.session(id).stop() } })
+  const bind = id => {
+    link.put(frame.token, { ...frame, valid: value => value === id })
+    link.put(bridge.token, { ...bridge, id, ownerId: id, mainId: id })
+    link.put(entry.token, { ...entry, id })
+    assert.equal(link.snapshot().active, false)
+    link.toggle(entry.token)
+  }
+  bind('A')
+  assert.ok(!('mode' in link.snapshot()))
+  assert.ok(!('setMode' in link))
+  const store = projects.session(link.current().id)
+  store.start()
+  store.newNote()
+  store.edit(store.snapshot().selected, 'A: keep this note')
+  assert.deepEqual(stopped, [])
+  link.put(bridge.token, { ...bridge, status: { pendingInteraction: { kind: 'approval' } } })
+  assert.equal(link.snapshot().active, false)
+  store.edit(store.snapshot().selected, 'stale edit')
+  link.toggle(entry.token)
+  assert.equal(link.current(), null)
+  assert.deepEqual(stopped, ['A'])
+  bind('B')
+  assert.equal(projects.hasUnsaved(), true)
+  assert.equal(projects.hasUnsaved('B'), false)
+  assert.deepEqual(projects.session('B').snapshot().tabs, [])
+  bind('A')
+  assert.equal(projects.session('A').snapshot().tabs[0].text, 'A: keep this note')
+  link.close('render')
+  assert.equal(link.snapshot().renderFailed, true)
+  assert.equal(link.snapshot().lost, false)
+  assert.equal(link.snapshot().active, false)
+  link.toggle(entry.token)
+  assert.equal(link.snapshot().renderFailed, false)
+  link.dispose(); projects.dispose()
+  assert.equal(projects.hasUnsaved(), false)
 })
 
 test('committing the first message exchanges hero for header without dropping the same bridge', async () => {

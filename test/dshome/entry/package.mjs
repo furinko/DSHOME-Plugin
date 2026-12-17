@@ -30,6 +30,13 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.3');
+assert.equal(pkg.version, '0.5.0-preview.5');
+assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-theme'));
+assert.match(files.LICENSE, /FishLogo[\s\S]+Copyright \(c\) 2026 DeepSeek[\s\S]+Permission is hereby granted/);
+assert.ok(files['README.md'].includes(pkg.version));
+assert.match(files['client.js'], /dswh-canvas/);
+assert.match(files['index.js'], /重新打开「工作台」并核对场景 ID 和修订号/);
+assert.doesNotMatch(files['client.js'], /鲸鱼 · 工作区|Whale · Workspace|dswh-project|whaleStudioMode|whaleDestination/);
 assert.deepEqual(Object.keys(files), [...pkg.files, 'package.json']);
 assert.ok(!pkg.scripts && !pkg.dependencies && !pkg.peerDependencies);
 assert.equal(files['cordis.patch.yml'], '- insert:\n    - id: dshome-plugin\n      name: dshome-plugin\n      config: {}\n');
@@ -38,6 +45,18 @@ for (const file of ['client.js', 'index.js']) {
   assert.doesNotMatch(files[file], /ui-brand-official|dualShellP0|DSHOMEWorkbenchV2|sidebar\.right\.pane|sourceMappingURL|[A-Z]:\\\\Users/i);
 }
 assert.deepEqual([...new Set(Array.from(files['client.js'].matchAll(/\brequire\("([^"]+)"\)/g), m => m[1]))], ['react']);
+assert.doesNotMatch(files['client.js'], /node:crypto|node:fs|createWorkbenchFiles\(/);
+assert.match(files['client.js'], /dh-studio-entry/);
+assert.doesNotMatch(files['client.js'], /__DSHOME_VERSION__|\.toggleSidebar\(|\.toggleExpanded\(|\.setTheme\(|\.closeRightbar\(|\.setSidebar\(|\.setRightbar\(|data-side="sidebar"|shell\.leading|--dsh-windows-sidebar-width|grid-template-columns: 0px minmax/);
+for (const marker of [pkg.version, 'dh-mode-switch', 'dh-home-signature', 'sidebar.brand.name', 'conversation.hero.brand.mark',
+  '[data-side="rightbar"]', '@scope ([data-conversation-content]', 'grid-column: 2 / -1;', '> [data-rightbar-col] { display: none !important; }',
+  'dh-turn-map', 'dh-map-thumb', 'dh-mode-plate', 'StudioShort', 'mapName',
+  'home-turn-map', 'home-notices', '返回聊天并打开终端', '返回聊天并打开网页', '更多：项目文件、便笺']) {
+  assert.ok(files['client.js'].includes(marker), marker);
+}
+assert.doesNotMatch(files['client.js'], /dh-mode-thumb|\.dh-mode-rail/);
+assert.doesNotMatch(files['index.js'], /dh-turn-map|dh-map-thumb|dh-mode-switch|dh-home-signature|\btheme\.overrideTokens\b|dswh-frame/);
+for (const side of ['client.js', 'index.js']) assert.match(files[side], /dshomeProjectFiles/);
 const first = await publish(join(trial, 'A'), files);
 await assert.rejects(publish(first, files), /拒绝覆盖/);
 const second = await publish(join(trial, 'B'), await assemble());
@@ -52,6 +71,13 @@ await mkdir(join(mutant, 'src/dshome/entry'), { recursive: true });
 await writeFile(join(mutant, 'src/dshome/entry/host.mjs'), "import '../../legacy.mjs';\n", { flag: 'wx' });
 await writeFile(join(mutant, 'src/legacy.mjs'), "export const notAllowed = true;\n", { flag: 'wx' });
 await assert.rejects(assemble(mutant), /未授权的 host 输入/);
+// An allowed adapter directory does not imply the browser half is a Host input.
+const crossed = join(trial, 'crossed');
+await mkdir(join(crossed, 'src/dshome/entry'), { recursive: true });
+await mkdir(join(crossed, 'src/dshome/adapters'));
+await writeFile(join(crossed, 'src/dshome/entry/host.mjs'), "import '../adapters/index.mjs';\n", { flag: 'wx' });
+await writeFile(join(crossed, 'src/dshome/adapters/index.mjs'), 'export const browserOnly = true;\n', { flag: 'wx' });
+await assert.rejects(assemble(crossed), /未授权的 host 输入：src\/dshome\/adapters\/index\.mjs/);
 const runner = fileURLToPath(new URL('./sdk.mjs', import.meta.url));
 const { error, status } = spawnSync(executable, [runner, trial], { stdio: 'inherit', windowsHide: true, timeout: 60000,
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_SDK_ROOT: sdk } });

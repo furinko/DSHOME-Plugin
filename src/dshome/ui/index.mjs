@@ -1,8 +1,15 @@
-import { chatWidth, compact, createLink, loadSplit, mainSession, maxChat, minChat, offerDraft, saveSplit, vacant } from './bridge.mjs'
+import { chatWidth, compact, createLink, framePresentation, loadSplit, mainSession, maxChat, measuredWidth, minChat, offerDraft, saveSplit, vacant } from './bridge.mjs'
 import { createWorkspace } from './workspace.mjs'
 import { createPanel } from './panel.mjs'
 import { translator } from './locale.mjs'
 import { css } from './styles.mjs'
+import { createModeSwitch, modeSwitchCss } from '../switch/index.mjs'
+import { createProgress } from '../progress/index.mjs'
+import { conversationCss } from '../theme/styles.mjs'
+import { focusCss } from '../side/index.mjs'
+
+// Chat cards are present in both modes. Only the active studio may own layout.
+export const frameStyles = (visual, show) => [css, visual.css, conversationCss, show ? focusCss : ''].join('\n')
 
 export const slots = [
   ['conversation.hero.frame', 'whale-frame', -100],
@@ -11,24 +18,49 @@ export const slots = [
   ['conversation.hero.options', 'whale-hero', -52],
 ]
 
-export function installWorkbench(ctx, { React, run, t }) {
+// Only a deliberate fold of this particular scene survives a quiet revision.
+// A draft, pending confirmation, failed read, or the last document closing
+// cancels that fold. Never write the choice to a session or a preference.
+export function canFold(state, docs) {
+  return !!(docs && state.scene && state.ready && !state.draft && !state.proposal && !state.unknown)
+}
+
+// One tree for all widths. The presence of an editor never changes the
+// identity of the scene, and scene revisions never key the document side.
+export function createSurface(React, tr, visual, workspace) {
+  const h = React.createElement
+  const { Panel, SceneControls, Feedback } = createPanel(React, tr)
+  return function surface({ sessionId, store, state, docs, ask, opening, folded, setFolded, onExternal }, ...actions) {
+    const foldable = canFold(state, docs)
+    const collapsed = foldable && folded === state.scene.id
+    const scene = !collapsed && !!(state.scene || state.draft || !docs)
+    const panel = { store, state, opening, foldable, collapsed, setFolded }
+    return h(React.Fragment, null,
+      h(visual.Header, { t: tr, sceneTools: h(SceneControls, panel), fileTools: h(workspace.Tools, { sessionId }) }, ...actions),
+      h(workspace.Tray, { sessionId, onExternal }),
+      h(Feedback, panel),
+      h('div', { className: 'dswh-canvas', 'data-paired': scene && docs ? '' : undefined },
+        h('div', { className: 'dswh-scene dswh-scenes', hidden: !scene }, h(Panel, { ...panel, ask })),
+        h('div', { className: 'dswh-docs', hidden: !docs }, h(workspace.View, { sessionId, active: true }))))
+  }
+}
+
+export function installWorkbench(ctx, { React, run, t, visual, workspace, companion }) {
   const { createElement: h, useState, useRef, useLayoutEffect, useEffect, useSyncExternalStore } = React
   const FrameContext = React.createContext(null)
   const tr = translator(t)
-  const Panel = createPanel(React, tr)
+  const ModeSwitch = createModeSwitch(React, tr)
+  const Progress = createProgress(React, t)
+  const surface = createSurface(React, tr, visual, workspace)
   const generation = ctx.connection.generation
   const sessions = new Map()
   const link = createLink({
     generation: () => generation.getSnapshot(),
     available: () => run.available?.() !== false,
-    stop: id => sessions.get(id)?.stop(),
+    stop: id => { sessions.get(id)?.stop(); workspace.session(id)?.stop() },
   })
   const useLink = () => useSyncExternalStore(link.subscribe, link.snapshot)
-  function useMainEntry(sessionId, hero) {
-    const frame = React.useContext(FrameContext)
-    const { binding } = useLink()
-    return !!binding && binding.id === sessionId && binding.entry.hero === hero && binding.entry.frame === frame
-  }
+  const useLocale = () => useSyncExternalStore(fn => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot())
   function useRecord() {
     const [token] = useState(() => Symbol())
     useLayoutEffect(() => () => link.remove(token), [token])
@@ -53,31 +85,35 @@ export function installWorkbench(ctx, { React, run, t }) {
     return null
   }
 
-  function Entry({ sessionId: id, hero }) {
+  function Entry({ sessionId: id, hero, useChat, useDocumentPortal }) {
+    useLocale()
+    const Portal = useDocumentPortal()
+    const alert = companion.useNotice()
+    const [open, setOpen] = useState(false)
     const frame = React.useContext(FrameContext)
     const token = useRecord()
     const button = useRef(null)
-    useLayoutEffect(() => { link.put(token, { kind: 'entry', frame, id, hero, button }) }, [token, frame, id, hero])
-    const { active, binding, lost, inserted } = useLink()
+    useLayoutEffect(() => { link.put(token, { kind: 'entry', frame, id, hero, button, setOpen }) }, [token, frame, id, hero])
+    const { active, binding, lost, renderFailed, inserted } = useLink()
     const ready = binding?.entry.token === token
-    if (hero && (!frame || !ready)) return null
-    const title = lost ? tr('Lost') : !ready ? tr('Missing') : inserted ? tr('Inserted') : active ? tr('Back') : tr('Open')
-    return h('button', { type: 'button', className: 'dswh-toggle', ref: button, title, disabled: !ready,
-      'data-whale-open': ready && active, 'aria-label': active && ready ? tr('Back') : tr('Open'),
-      onClick: () => link.toggle(token) },
-    h('svg', { 'aria-hidden': true, width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
-      strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: 1.7 },
-    h('path', { d: 'M3 12c1-5 8-6 12-2 2 2 3 1 4 0-1-2-1-4 0-6 1 2 2 3 4 3-1 2-2 3-3 3 0 5-4 9-10 9-4 0-7-2-7-7Z M3 13c2 1 4 1 6 0 M8 5 7 3 M11 5l1-2' }),
-    h('circle', { cx: 8, cy: 10.6, r: 0.7 })),
-    h('span', null, ready && active ? tr('Chat') : tr('Whale')), lost && h('span', { role: 'status' }, tr('Retry')),
-    ready && inserted && h('span', { role: 'status', 'aria-label': tr('Inserted') }, tr('DraftReady')))
+    const selected = active && ready && binding.id === id
+    useLayoutEffect(() => { setOpen(false) }, [selected, id, binding?.generation])
+    if (!ready && (hero || binding)) return null
+    const notice = !ready ? lost ? tr('Lost') : tr('Missing')
+      : renderFailed ? tr('RenderFailed') : lost ? tr('CheckAgain') : inserted ? tr('Inserted') : ''
+    return h(React.Fragment, null,
+      h('style', null, modeSwitchCss),
+      h(ModeSwitch, { hero, selected, ready, button, alert, notice, lost, renderFailed, inserted,
+        sessionId: id, generation: binding?.generation, onToggle: () => link.toggle(token) }),
+      open && selected && h(Portal, null, h(companion.Panel, { key: id, sessionId: id, useChat, close: () => setOpen(false) })))
   }
 
-  // Isolate our work area only. Native children must not sit inside our error boundary.
+  // A minimap failure should remove only the minimap; a studio failure closes
+  // the studio. Native children must not sit inside either error boundary.
   class Guard extends React.Component {
     state = { failed: false }
     static getDerivedStateFromError() { return { failed: true } }
-    componentDidCatch() { link.close(true) }
+    componentDidCatch() { if (this.props.studio) link.close('render') }
     render() { return this.state.failed ? null : this.props.children }
   }
 
@@ -102,17 +138,25 @@ export function installWorkbench(ctx, { React, run, t }) {
     })
   }
 
-  function Workspace({ binding, size, split, setSplit, root }) {
+  function Studio({ binding, size, split, setSplit, root, hidden }) {
+    useLocale()
     const { id } = binding
     const [store] = useState(() => {
       if (!sessions.has(id)) sessions.set(id, createWorkspace({ sessionId: id, run, tr,
         alive: () => link.current()?.id === id, lost: () => link.close(true) }))
       return sessions.get(id)
     })
+    const state = useSyncExternalStore(store.subscribe, store.snapshot)
+    const docs = workspace.useOpen(id)
+    const opening = useRef(false)
+    const [folded, setFolded] = useState(null)
+    useLayoutEffect(() => {
+      if (folded && (!canFold(state, docs) || state.scene.id !== folded)) setFolded(null)
+    }, [folded, state, docs])
     const small = compact(size)
-    const hidden = small || split.folded
     const width = chatWidth(size, split.width)
     const update = values => setSplit(last => ({ ...last, ...values }))
+    // One scene lease per mount, independent of document visibility or edits.
     useLayoutEffect(() => {
       const node = root.current
       const win = node.ownerDocument.defaultView
@@ -141,9 +185,16 @@ export function installWorkbench(ctx, { React, run, t }) {
       } else store.feedback(tr('Merge'), '', text)
     }
     return h(React.Fragment, null,
-      h('section', { className: 'dswh-work', tabIndex: -1, 'aria-label': tr('Whale'),
+      h('section', { className: 'dswh-work dh-studio', tabIndex: -1, 'aria-label': tr('StudioEntry'),
         style: { flexBasis: hidden ? '100%' : `calc(100% - ${width + 8}px)` } },
-      h(Panel, { store, ask, back, small, hidden, fold: () => update({ folded: !split.folded }) })),
+      surface({ sessionId: id, store, state, docs, ask, opening, folded, setFolded,
+        onExternal: () => { if (link.current()?.id === id) link.close() } },
+        h(companion.Action, { onClick: () => {
+          if (link.current()?.entry.token === binding.entry.token) binding.entry.setOpen(true)
+        } }),
+        !small && h('button', { type: 'button', 'aria-expanded': !hidden,
+          onClick: () => update({ folded: !split.folded }) }, tr(hidden ? 'Expand' : 'Fold')),
+        binding.entry.hero && h('button', { type: 'button', className: 'dswh-back', onClick: () => back() }, tr('Back')))),
       !hidden && h(Gutter, { size, width, resize: value => update({ width: chatWidth(size, value) }) }))
   }
 
@@ -151,7 +202,7 @@ export function installWorkbench(ctx, { React, run, t }) {
     const token = useRecord()
     const root = useRef(null)
     const native = useRef(null)
-    const [size, setSize] = useState(0)
+    const [size, setSize] = React.useReducer(measuredWidth, 0)
     const [split, setSplit] = useState(loadSplit)
     const initial = useRef(split)
     useEffect(() => { if (initial.current !== split) saveSplit(split) }, [split])
@@ -177,9 +228,9 @@ export function installWorkbench(ctx, { React, run, t }) {
       measure()
       return () => { resize.disconnect(); observe.disconnect() }
     }, [token, hero])
-    const { binding, active } = useLink()
-    const show = active && binding?.frame.token === token && size > 0
-    const hidden = show && (compact(size) || split.folded)
+    const snapshot = useLink()
+    const { binding } = snapshot
+    const { show, hidden, progressId } = framePresentation(snapshot, token, hero, size, split)
     const entered = useRef(false)
     useLayoutEffect(() => {
       const opening = show && !entered.current
@@ -188,21 +239,22 @@ export function installWorkbench(ctx, { React, run, t }) {
       const node = root.current
       const work = node.querySelector('.dswh-work')
       const focus = node.ownerDocument.activeElement
-      if (!work || work.contains(focus)) return
+      if (!work || work.contains(focus) || (!binding.entry.hero && binding.entry.button.current === focus)) return
       if (opening || (hidden && (focus === node.ownerDocument.body || native.current?.contains(focus)))) work.focus({ preventScroll: true })
     }, [show, hidden])
-    // Keep this position and key independent of every mode, including the blank home.
+    // Preserve the native scroll body and input through every studio update.
     return h(FrameContext.Provider, { value: token },
       h('div', { ref: root, className: 'dswh-frame', 'data-dswh-active': show ? '' : undefined,
         style: { display: 'contents' } },
-      h('style', null, css),
-      show && h(Guard, { key: `whale:${binding.id}` }, h(Workspace, { binding, size, split, setSplit, root })),
+      h('style', null, frameStyles(visual, show)),
+      show && h(Guard, { key: `studio:${binding.id}`, studio: true }, h(Studio, { binding, size, split, setSplit, root, hidden })),
       h('div', { key: 'native', className: 'dswh-original', ref: native, 'aria-hidden': hidden || undefined,
-        style: { display: hidden ? 'none' : 'contents' } }, children)))
+        style: { display: hidden ? 'none' : 'contents' } }, children),
+      progressId && h(Guard, { key: `map:${progressId}` },
+        h(Progress, { sessionId: progressId, root, native, useLocale, studio: show }))))
   }
 
-  const components = [Frame, Bridge, props => h(Entry, { sessionId: props.sessionId, hero: false }),
-    props => h(Entry, { sessionId: props.sessionId, hero: true })]
+  const components = [Frame, Bridge, props => h(Entry, { ...props, hero: false }), props => h(Entry, { ...props, hero: true })]
   const releases = [generation.subscribe(link.notify), run.subscribe?.(link.notify)]
   let disposed = false
   function dispose() {
@@ -222,5 +274,5 @@ export function installWorkbench(ctx, { React, run, t }) {
     })
     ctx.effect(() => dispose)
   } catch (error) { dispose(); throw error }
-  return { dispose, useMainEntry, hasUnsaved: () => [...sessions.values()].some(store => store.dirty()) }
+  return { dispose, hasUnsaved: () => [...sessions.values()].some(store => store.dirty()) }
 }

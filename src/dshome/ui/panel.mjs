@@ -150,69 +150,102 @@ export function createPanel(React, tr) {
       h('h3', null, title), content, proposal?.source === node.id && h(Proposal, { ...props, ticket: proposal }))
   }
 
-  return function Panel({ store, ask, back, small, hidden, fold }) {
-    const state = React.useSyncExternalStore(store.subscribe, store.snapshot)
-    const { scenes, scene, busy, ready, draft, result } = state
-    const locked = !!busy || !ready || !!draft || state.unknown
+  const creation = ['NewScene', 'Reuse', 'Example']
+  const lockedFor = state => !!state.busy || !state.ready || !!state.draft || state.unknown
+  function start(store, opening, kind) {
+    const state = store.snapshot()
+    if (lockedFor(state)) return
+    opening.current = true
+    store.draft(begin(kind, state))
+  }
+
+  function SceneControls({ store, state, opening, collapsed, setFolded }) {
+    const { scenes, scene, busy } = state
+    const locked = lockedFor(state)
+    const current = scenes.some(s => s.id === scene?.id) ? scene.id : ''
+    return h(React.Fragment, null,
+      collapsed && h('button', { type: 'button', className: 'dswh-expand', title: tr('ExpandScene'),
+        'aria-label': tr('ExpandScene'), onClick: () => setFolded(null) },
+      h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
+      h('path', { d: 'M3 4h18v16H3zM9 4v16M13 9l3 3-3 3' })), h('span', null, tr('ExpandScene'))),
+      h('select', { className: 'dswh-switch', value: current,
+        disabled: !!busy || !!state.draft || state.unknown || !scenes.length,
+        'aria-label': tr('Scenes'), onChange: e => {
+          if (e.target.value && e.target.value !== current) {
+            setFolded(null)
+            void store.refresh({ id: e.target.value })
+          }
+        } },
+      !current && h('option', { value: '', disabled: true }, tr('Scenes')),
+      scenes.map(s => h('option', { key: s.id, value: s.id }, `${s.title} · ${s.id} · v${s.revision}`))),
+      h('button', { type: 'button', title: tr('Refresh'), 'aria-label': tr('Refresh'), disabled: !!busy,
+        onClick: () => store.refresh({ force: true }) },
+      h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
+      h('path', { d: 'M20 5v6h-6M20 11a8.2 8.2 0 1 0-1.9 6.3' }))),
+      h('select', { className: 'dswh-create', title: tr('NewScene'), 'aria-label': tr('NewScene'), value: '',
+        disabled: locked, onChange: e => { if (creation.includes(e.target.value)) start(store, opening, e.target.value) } },
+      h('option', { value: '', disabled: true }, `+ ${tr('New')}`),
+      creation.map(key => h('option', { key, value: key }, tr(key)))))
+  }
+
+  function Feedback({ store, state }) {
+    const { busy, ready, error, notice, unknown, manual } = state
+    if (!busy && !error && !notice && !unknown && ready) return null
+    return h('div', { className: 'dswh-scenes dswh-status' },
+      busy && h('progress', { className: 'dswh-progress', 'aria-label': tr(busy === 'read' ? 'Loading' : 'Save') }),
+      (error || notice || unknown || !ready) && h('div', { className: 'dswh-feedback' },
+        !ready && h('small', null, tr(busy === 'read' ? 'Loading' : 'Readonly')),
+        unknown && h('div', { className: 'dswh-line' }, h('p', { role: 'alert' }, tr('Unknown')),
+          button('Reviewed', store.acknowledge, !ready || !!busy)),
+        error && h('p', { role: 'alert' }, error),
+        manual && h('textarea', { readOnly: true, 'aria-label': tr('Ask'), value: manual }),
+        notice && h('p', { role: 'status' }, notice)))
+  }
+
+  function Panel({ store, ask, state, opening, foldable, setFolded }) {
+    const { scene, ready, draft, result } = state
+    const locked = lockedFor(state)
     const area = React.useRef(null)
     const defaultKey = scene?.fields.find(f => f.type === 'text')?.key ?? scene?.fields[0].key
     const rows = React.useMemo(() => new Map(result?.rowIds.map((id, i) => [id, result.rows[i]])), [result])
     const name = (id, key = defaultKey) => String(rows.get(id)?.[key] ?? '') || id
-    const start = kind => store.draft(begin(kind, state))
+    const open = kind => start(store, opening, kind)
     const conflict = stale(draft, scene)
     const showForm = draft && (!draft.source || conflict)
     React.useLayoutEffect(() => {
       if (!showForm) return
       const form = area.current?.querySelector('.dswh-form')
       const active = form?.ownerDocument.activeElement
-      if (conflict && active !== form?.ownerDocument.body && !area.current?.contains(active)) return
+      // Never move focus from the document editor on polling or a conflict.
+      const requested = opening.current
+      opening.current = false
+      if (!requested && !form?.contains(active) && !(conflict && active === form?.ownerDocument.body)) return
       form?.querySelector(formMode(state).focus)?.focus()
     }, [!!showForm, draft?.kind, conflict])
-    const choose = id => { if (id !== scene?.id) void store.refresh({ id }) }
-    const starts = h('div', { className: 'dswh-line dswh-start' },
-      button('New', () => start('NewScene'), locked, 'primary'),
-      button('Reuse', () => start('Reuse'), locked),
-      button('Example', () => start('Example'), locked, 'subtle', { title: tr('DemoNote') }))
-    return h(React.Fragment, null,
-      h('header', { className: 'dswh-line dswh-top' }, h('strong', null, tr('Whale')),
-        h('select', { className: 'dswh-switch', value: scene?.id ?? '', disabled: locked || !scenes.length,
-          'aria-label': tr('Scenes'), onChange: e => choose(e.target.value) },
-        scenes.length ? scenes.map(s => h('option', { key: s.id, value: s.id }, `${s.title} · v${s.revision}`))
-          : h('option', { value: '' }, tr('Scenes'))),
-        button('Refresh', () => store.refresh({ force: true }), !!busy),
-        !small && button(hidden ? 'Expand' : 'Fold', fold, false, undefined, { 'aria-expanded': !hidden }),
-        button('Back', back)),
-      busy && h('progress', { className: 'dswh-progress', 'aria-label': tr(busy === 'read' ? 'Loading' : 'Save') }),
-      (state.error || state.notice || state.unknown || !ready) && h('div', { className: 'dswh-feedback' },
-        !ready && h('small', null, tr(busy === 'read' ? 'Loading' : 'Readonly')),
-        state.unknown && h('div', { className: 'dswh-line' }, h('p', { role: 'alert' }, tr('Unknown')),
-          button('Reviewed', store.acknowledge, !ready || !!busy)),
-        state.error && h('p', { role: 'alert' }, state.error),
-        state.manual && h('textarea', { readOnly: true, 'aria-label': tr('Ask'), value: state.manual }),
-        state.notice && h('p', { role: 'status' }, state.notice)),
-      h('div', { className: 'dswh-main' },
-        h('nav', { 'aria-label': tr('Scenes') }, h('h3', null, `${tr('Scenes')} · ${scenes.length}`),
-          starts,
-          scenes.map(s => h('button', { type: 'button', key: s.id, disabled: locked, 'aria-current': scene?.id === s.id,
-            onClick: () => choose(s.id), title: `${s.title} · ${s.id}` }, h('span', null, s.title),
-          h('small', null, `v${s.revision} · ${s.rowCount} ${tr('Rows')}`)))),
+    return h('div', { className: 'dswh-main' },
         h('div', { className: 'dswh-stage', ref: area },
-          h('div', { className: 'dswh-quick' }, starts),
           showForm && h(Form, { store, state }),
           !scene && ready && !draft && h('section', { className: 'dswh-empty' },
-            h('h2', null, tr('Empty')), emptyHelp(state.tool).map(key => h('p', { key }, tr(key)))),
+            h('h2', null, tr('Empty')), h('p', null, tr('StartFiles')),
+            h('div', { className: 'dswh-line dswh-start' }, creation.map(key => button(key, () => open(key), locked,
+              key === 'NewScene' ? 'primary' : undefined, { key }))),
+            emptyHelp(state.tool).map(key => h('p', { key }, tr(key)))),
           scene && h(React.Fragment, null,
-            h('div', { className: 'dswh-line' }, h('h2', null, scene.title),
-              h('small', null, `${scene.id} · v${scene.revision} · ${scene.rowCount} ${tr('Rows')}`)),
+            h('div', { className: 'dswh-line dswh-title' }, h('h2', null, scene.title),
+              h('small', null, `${scene.id} · v${scene.revision} · ${scene.rowCount} ${tr('Rows')}`),
+              foldable && button('CollapseScene', () => setFolded(scene.id), locked, 'dswh-collapse')),
             h('div', { className: 'dswh-line dswh-actions' },
-              button('Add', () => start('Add'), locked), button('Edit', () => start('Edit'), locked || !result.selected),
-              button('Import', () => start('Import'), locked), button('Undo', () => start('Undo'), locked || !scene.canUndo),
-              button('Export', () => start('Export'), locked),
+              button('Add', () => open('Add'), locked), button('Edit', () => open('Edit'), locked || !result.selected),
+              button('Import', () => open('Import'), locked), button('Undo', () => open('Undo'), locked || !scene.canUndo),
+              button('Export', () => open('Export'), locked),
               button('Ask', () => ask(assistantText(scene, result, tr)), locked || !state.tool, 'primary', { title: tr('AskHint') })),
             h('small', null, tr(state.tool ? 'AskHint' : 'NoTool')),
             h(Block, { key: scene.id, node: scene.layout, store, state, name, locked }),
             scene.fields.some(f => f.type === 'formula') && h('details', null,
               h('summary', null, tr('Computed')), scene.fields.filter(f => f.type === 'formula').map(field =>
-                h('p', { key: field.key }, `${field.label} = `, h('code', null, field.expression))))))))
+                h('p', { key: field.key }, `${field.label} = `, h('code', null, field.expression)))))))
   }
+  return { Panel, SceneControls, Feedback }
 }

@@ -37,6 +37,7 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     return { scene, view: next, result, proposal: null, manual: '' }
   }
   const current = controller => active && alive() && !controller.signal.aborted
+  const stopReading = draft => draft?.reading ? { ...draft, reading: false } : draft
   const clean = () => {
     if (!state.draft) return true
     patch({ error: tr('Dirty') })
@@ -49,7 +50,7 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     request = undefined
     cancelProgram()
     const unknown = state.busy === 'write' || state.unknown
-    const draft = state.draft?.reading ? { ...state.draft, reading: false, fileName: '' } : state.draft
+    const draft = stopReading(state.draft)
     patch({ busy: '', ready: false, proposal: null, unknown, manual: '', notice: '', draft })
   }
   async function call(cmd, controller) {
@@ -71,22 +72,24 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
   }
   async function refresh({ id, force = false, quiet = false, afterError = '' } = {}) {
     if (!active || !alive() || state.busy === 'write' || (quiet && request)) return
-    if (id && !clean()) return
+    if (id && (state.unknown || !clean())) return
     request?.abort()
     const controller = request = new AbortController()
-    if (!quiet) patch({ busy: 'read', error: afterError })
+    if (!quiet) patch({ busy: 'read', error: afterError, notice: '', manual: '' })
+    let catalog
     try {
       const list = await call({ action: 'list' }, controller)
       if (!current(controller) || !list) return
       const scenes = list.scenes
       if (!Array.isArray(scenes)) throw new Error()
+      catalog = { scenes, tool: list.toolAvailable === true }
       const previous = state.scene
       const reviewId = state.unknown && state.draft?.id?.trim()
       const item = scenes.find(s => s.id === reviewId) ?? scenes.find(s => s.id === (id ?? previous?.id)) ?? scenes[0]
-      const update = { scenes, tool: list.toolAvailable === true, ready: true }
+      const update = { ...catalog, ready: true }
       if (!item) {
         cancelProgram()
-        Object.assign(update, { scene: null, view: {}, proposal: null, result: null })
+        Object.assign(update, { scene: null, view: {}, proposal: null, result: null, notice: '', manual: '' })
       } else if (force || item.id !== previous?.id || item.revision !== previous.revision) {
         const detail = await call({ action: 'get', id: item.id }, controller)
         if (!current(controller) || !detail) return
@@ -94,13 +97,16 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
         const same = previous?.id === scene.id
         if (same && scene.revision < previous.revision) throw new Error(tr('Failed'))
         Object.assign(update, changed(scene, same ? state.view : {}))
-        if (same && scene.revision !== previous.revision) update.notice = tr('Changed')
+        update.notice = same && scene.revision !== previous.revision ? tr('Changed') : ''
       }
       if (afterError) update.error = afterError
       else if (!state.ready) update.error = ''
       patch(update)
     } catch (error) {
-      if (current(controller)) patch({ error: afterError || error.message || tr('Failed'), ready: false })
+      // A valid list remains navigable when an individual scene fails. Never
+      // pass that failure off as a writable detail or a successful save.
+      if (current(controller)) patch({ ...catalog, error: afterError || error.message || tr('Failed'),
+        notice: '', manual: '', ready: false })
     } finally {
       if (request === controller) {
         request = undefined
@@ -152,15 +158,17 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
   // any replacement, cancellation, later choice or Session stop revokes it.
   async function loadFile(file) {
     if (!active || !alive() || state.busy || !file || !['Import', 'Reuse'].includes(state.draft?.kind)) return
-    const draft = { ...state.draft, text: '', preview: null, fileName: file.name, reading: true, includeRows: false }
+    // Revoke preview and row opt-in now; replace text and name together only
+    // after a successful read. A failed choice must never erase typing.
+    const draft = { ...state.draft, preview: null, reading: true, includeRows: false }
     patch({ draft, error: '', notice: '' })
     const valid = () => active && alive() && state.draft === draft
     try {
       if (file.size > 2097152) throw new Error(`${tr('Check')} · ≤ 2 MiB`)
       const text = await file.text()
-      if (valid()) patch({ draft: { ...draft, text, reading: false } })
+      if (valid()) patch({ draft: { ...draft, text, fileName: file.name, reading: false } })
     } catch (error) {
-      if (valid()) patch({ draft: { ...draft, reading: false, fileName: '' }, error: error.message || tr('Check') })
+      if (valid()) patch({ draft: stopReading(draft), error: error.message || tr('Check') })
     }
   }
   async function interact(event) {
@@ -202,6 +210,9 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     start() { active = true; return refresh({ force: true }) },
     stop, refresh, write, interact, confirm, loadFile,
+    cancelFile() {
+      if (active && state.draft?.reading) patch({ draft: stopReading(state.draft) })
+    },
     acknowledge() {
       if (state.ready && !state.busy && state.unknown) patch({ unknown: false, error: '' })
     },

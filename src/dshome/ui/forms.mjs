@@ -182,7 +182,7 @@ export function createForms(React, tr, button) {
         confirm && h(React.Fragment, null,
           h('p', null, tr(kind === 'Reuse' ? 'ImportNote' : 'RowsNote')),
           h('input', { type: 'file', disabled: !!busy, accept: kind === 'Reuse' ? '.json' : '.csv,.json', 'aria-label': tr(kind), onChange: file }),
-          draft.fileName && h('small', null, draft.fileName),
+          !draft.reading && draft.fileName && h('small', null, draft.fileName),
           draft.reading && h('progress', { 'aria-label': tr('Reading') }),
           h('textarea', { value: draft.text, rows: 4, maxLength: 2097152, 'aria-label': kind === 'Reuse' ? 'JSON' : 'CSV / JSON',
             disabled: draft.reading, onChange: e => set({ text: e.target.value, fileName: '' }) })),
@@ -193,7 +193,8 @@ export function createForms(React, tr, button) {
           ` · ${(preview.fields ?? scene.fields).length} ${tr('Fields')} · ${preview.rows?.length ?? 0} ${tr('Rows')}`,
           h('pre', null, JSON.stringify(preview.rows?.slice(0, 3) ?? preview.fields, null, 2)))),
       h('div', { className: 'dswh-line' }, kind !== 'Export' && !conflict && button(action, submit, disabled, 'primary'),
-        button(kind === 'Edit' ? 'Discard' : 'Cancel', () => store.draft(null), writing)))
+        draft.reading ? button('CancelRead', store.cancelFile) :
+          button(kind === 'Edit' ? 'Discard' : 'Cancel', () => store.draft(null), writing)))
   }
   return { Inputs, Form }
 }

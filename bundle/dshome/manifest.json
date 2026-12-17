@@ -1,7 +1,7 @@
 {
   "name": "dshome-plugin",
-  "version": "0.5.0-preview.1",
-  "description": "DSHOME with a built-in Whale scene editor, local documents, turn previews and session reminders.",
+  "version": "0.5.0-preview.5",
+  "description": "The DSHOME theme, a conversation minimap and a workbench for scenes, project files and notes alongside native chat and session navigation.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -24,6 +24,7 @@
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-theme",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-session-status"

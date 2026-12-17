@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBridge, mainSession } from '../../../src/dshome/entry/bridge.mjs';
 import { createDocuments } from '../../../src/dshome/entry/documents.mjs';
+import { turnPreviews } from '../../../src/dshome/entry/turns.mjs';
 import { createReminders, notification, switches } from '../../../src/dshome/entry/reminders.mjs';
 import { zh, en } from '../../../src/dshome/entry/locale.mjs';
 import { applyTextareaEdit } from '../../../src/workbench/textarea.mjs';
@@ -15,6 +16,24 @@ const t = value => value;
 const list = { action: 'list' }, answer = { ok: true, scenes: [], toolAvailable: true };
 const wrap = value => ({ ok: true, value });
 const edit = { action: 'edit', id: 'doc', expectedRevision: 5, rowIndex: 0, row: { qty: 20 } };
+
+test('preview bars stay bounded; filtering and paging use the same loaded turn identities, newest first', () => {
+  const data = Object.freeze(Array.from({ length: 25 }, (_, i) => Object.freeze({
+    turn: i + 1, anchorKey: String(i), prompt: `提问 ${i}`, response: i === 24 ? '' : 'Draft'.repeat(i + 1),
+  })));
+  const { rows, more } = turnPreviews(data, '', 24);
+  assert.equal(more, true);
+  assert.equal(rows.length, 24);
+  assert.equal(rows[0].row, data[24]);
+  assert.equal(rows[0].bars[1], 0);
+  assert.equal(rows[1].bars[1], 100);
+  assert.ok(rows[1].bars[0] > 0 && rows[1].bars[0] < rows[1].bars[1]);
+  assert.equal(turnPreviews(data, ' dRAFt ', 24).more, false);
+  assert.equal(turnPreviews(data, ' draft ', 24).rows[0].row, data[23]);
+  assert.equal(turnPreviews(data, '提问 0', 24).rows[0].row, data[0]);
+  assert.equal(turnPreviews(data, '', 48).rows.at(-1).row, data[0]);
+  assert.deepEqual(turnPreviews(data, 'absent', 24), { rows: [], more: false });
+});
 
 test('ambiguous or unmounted main session is never a destination', async () => {
   const ctx = stores(), panel = { activePanelId: null };
@@ -103,6 +122,25 @@ test('original local document, literal search, line endings, close confirmation 
   scope.abort(); await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(docs.shelf('A').tabs.length, 1);
   docs.dispose(); assert.throws(() => docs.shelf('A'));
+});
+
+test('a new local snapshot cannot replace an intervening selection or edit', async () => {
+  const docs = createDocuments(t), signal = new AbortController().signal;
+  const open = name => docs.open('A', new File(['sample'], name), signal);
+  const a = await open('a.txt'), b = await open('b.txt');
+  const shelf = docs.shelf('A');
+  const reading = open('c.txt');
+  b.doc.edit('retained');
+  await reading;
+  assert.equal(shelf.selected, b);
+  assert.equal(b.doc.getSnapshot().text, 'retained');
+  const another = open('d.txt');
+  shelf.selected = a;
+  await another;
+  assert.equal(shelf.selected, a);
+  assert.equal(shelf.tabs.length, 4);
+  assert.equal(docs.hasUnsaved(), true);
+  docs.dispose();
 });
 
 test('local previews are bounded, binary and oversized text fail closed', async () => {

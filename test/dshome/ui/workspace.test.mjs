@@ -142,6 +142,37 @@ test('rejected stale write re-reads once, keeps draft and does not replay', asyn
   assert.equal(read().busy, '')
 })
 
+test('one unreadable scene does not lock out valid siblings or permit writes before a trusted detail', async () => {
+  const f = fixture(), { store, read, calls } = f
+  const good = summary(f.data), bad = { ...good, id: 'broken' }
+  f.respond = cmd => cmd.action === 'list' ? { ok: true, scenes: [bad, good] }
+    : { ok: true, scene: cmd.id === bad.id ? { ...bad, rows: [] } : { ...f.data, ...good } }
+  await store.start()
+  assert.deepEqual(read().scenes, [bad, good]); assert.equal(read().scene, null)
+  assert.equal(read().ready, false); assert.ok(read().error)
+  await store.write(demo('unverified', tr))
+  assert.deepEqual(calls.map(c => c.action), ['list', 'get'])
+  await store.refresh({ id: good.id })
+  assert.equal(read().scene.id, good.id); assert.equal(read().ready, true)
+  assert.equal(read().error, '')
+})
+
+test('save notices never cross into a different scene or survive a detail failure', async () => {
+  const f = fixture(), { store, read } = f
+  await store.start()
+  await store.write({ action: 'edit', id: 'growth', expectedRevision: 1, rowId: 'r1', row: { armor: 25 } })
+  assert.ok(read().notice.includes('v2'))
+  const other = applyCommand(null, demo('other', tr))
+  f.respond = cmd => cmd.action === 'list' ? { ok: true, scenes: [summary(f.data), summary(other)] }
+    : cmd.id === 'other' ? { ok: true, scene: { ...other, ...summary(other) } } : { ok: false, error: 'unavailable' }
+  await store.refresh({ id: 'other' })
+  assert.equal(read().scene.id, 'other'); assert.equal(read().notice, '')
+  store.feedback('', 'old receipt')
+  await store.refresh({ id: 'growth' })
+  assert.equal(read().error, 'unavailable'); assert.equal(read().notice, '')
+  assert.equal(read().ready, false)
+})
+
 test('withdrawal aborts old reads; uncertain writes are never retried on reconnect', async () => {
   const f = fixture(), { store, read } = f
   let release, signal
@@ -177,7 +208,7 @@ test('empty help never advertises an unavailable tool; generated keys remain uni
   assert.deepEqual(fields.map(f => f.key), ['col2', 'col1'])
 })
 
-test('old preview is revoked immediately on a new choice, including oversized and unreadable files', async () => {
+test('failed file choices preserve typed rows, not prior confirmation; a successful replacement needs new review', async () => {
   const { store, read, calls } = fixture()
   await store.start()
   const first = { ...begin('Import', read()), text: 'hp,armor\n1,2' }
@@ -187,14 +218,15 @@ test('old preview is revoked immediately on a new choice, including oversized an
     store.draft(first)
     await store.loadFile(file)
     assert.equal(read().draft.preview, null)
-    assert.equal(read().draft.text, '')
-    assert.equal(formMode(read()).disabled, true)
+    assert.equal(read().draft.text, first.text)
+    assert.equal(formMode(read()).confirm, true)
     assert.ok(read().error)
   }
   store.draft(first)
   const pending = Promise.withResolvers()
   const reading = store.loadFile({ name: 'B.csv', size: 16, text: () => pending.promise })
   assert.equal(read().draft.preview, null)
+  assert.equal(read().draft.text, first.text)
   assert.equal(read().draft.reading, true)
   assert.equal(formMode(read()).disabled, true)
   assert.throws(() => command(read().draft, read(), tr), /正在读取/)
@@ -221,10 +253,38 @@ test('latest file wins even when earlier reads settle last; switching sessions r
   const last = store.loadFile({ name: 'late.json', size: 8, text: () => c.promise })
   store.stop(); await store.start()
   c.resolve('cross-session'); await last
-  assert.equal(read().draft.text, '')
+  assert.equal(read().draft.text, text)
+  assert.equal(read().draft.fileName, 'B.json')
   assert.equal(read().draft.reading, false)
   assert.equal(read().draft.preview, null)
-  assert.equal(formMode(read()).disabled, true)
+  assert.equal(formMode(read()).confirm, true)
+})
+
+test('cancel or switch A → B → A during import: old text survives and no late file can overwrite either draft', async () => {
+  const a = fixture(), b = fixture()
+  await a.store.start()
+  for (const kind of ['Reuse', 'Import']) {
+    const previous = { ...begin(kind, a.read()), text: `typed in A: ${kind}`, includeRows: true }
+    a.store.draft(previous)
+    for (const cancel of [true, false]) {
+      const delayed = Promise.withResolvers()
+      const read = a.store.loadFile({ name: 'late.json', size: 40, text: () => delayed.promise })
+      assert.equal(a.read().draft.text, previous.text)
+      if (cancel) a.store.cancelFile()
+      else {
+        a.store.stop(); await b.store.start()
+        b.store.draft({ ...begin(kind, b.read()), text: 'only B' })
+        b.store.stop(); await a.store.start()
+      }
+      delayed.resolve('must never be applied'); await read
+      assert.equal(a.read().draft.text, previous.text)
+      assert.equal(a.read().draft.preview, null)
+      assert.equal(a.read().draft.reading, false)
+      assert.equal(a.read().draft.includeRows, false)
+      if (!cancel) assert.equal(b.read().draft.text, 'only B')
+      assert.ok([...a.calls, ...b.calls].every(cmd => ['get', 'list'].includes(cmd.action)))
+    }
+  }
 })
 
 test('conflict targets a notice, retains copyable previous values and disables submit', async () => {

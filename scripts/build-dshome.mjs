@@ -22,7 +22,7 @@ const inside = (base, target) => {
 const legacy = new Set(['document', 'editor-tools', 'local-file', 'local-preview', 'local-ui',
   'local-directory', 'office-preview', 'textarea'].map(base => `src/workbench/${base}.mjs`));
 
-async function bundle(source, face) {
+async function bundle(source, face, pluginVersion) {
   const client = face === 'client';
   const result = await build({
     absWorkingDir: source, entryPoints: [`src/dshome/entry/${face}.mjs`],
@@ -31,6 +31,7 @@ async function bundle(source, face) {
     charset: 'utf8', minifyWhitespace: true, legalComments: 'inline', logLevel: 'silent',
     ...(client ? {
       format: 'cjs', external: ['react'], minifySyntax: true,
+      define: { __DSHOME_VERSION__: JSON.stringify(pluginVersion) },
       banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(name)},factory(require){\nconst module = { exports: {} };` },
       footer: { js: 'return module.exports;\n}});' },
     } : { format: 'esm' }),
@@ -41,11 +42,19 @@ async function bundle(source, face) {
     const path = resolve(source, input);
     if (path === remoteInfo || inside(zod, path)) continue;
     const local = relative(source, path).replaceAll('\\', '/');
+    // Never grant a general path from the browser to host adapters, or from
+    // either face to the old workbench, layout or generated distributions.
+    if (local === 'src/dshome/adapters/wire.mjs') continue;
+    if (client && (local === 'src/dshome/adapters/index.mjs' || /^src\/dshome\/(visual|workspace|theme|switch|side|progress)\/[a-z-]+\.mjs$/.test(local))) continue;
+    if (!client && (local === 'src/dshome/adapters/host.mjs' || local === 'src/workbench/files.mjs')) continue;
     if (/^src\/dshome\/(entry|scene|data|ui)\/.+\.mjs$/.test(local) ||
         /^src\/whale\/(data|engine)\.mjs$/.test(local) || (client && legacy.has(local))) continue;
     throw Error(`未授权的 ${face} 输入：${input}`);
   }
-  const required = client ? ['ui/index', 'ui/locale', 'data/wire', 'entry/companion'] : ['data/host', 'data/wire', 'scene/index'];
+  const required = client
+    ? ['ui/index', 'ui/locale', 'data/wire', 'entry/companion', 'visual/index', 'workspace/index', 'workspace/locale', 'adapters/index', 'adapters/wire',
+      'theme/index', 'theme/palette', 'theme/styles', 'theme/fish', 'switch/index', 'side/index', 'progress/index']
+    : ['data/host', 'data/wire', 'scene/index', 'adapters/host', 'adapters/wire'];
   for (const path of required) if (!inputs.includes(`src/dshome/${path}.mjs`)) throw Error(`缺少 ${face} 输入：${path}`);
   const [output] = Object.values(result.metafile.outputs);
   const external = client ? 'react' : 'node:crypto';
@@ -76,14 +85,15 @@ export async function assemble(source = repo) {
   }
   const files = {
     'index.js': await bundle(source, 'host'),
-    'client.js': await bundle(source, 'client'),
+    'client.js': await bundle(source, 'client', manifest.version),
     'cordis.patch.yml': `- insert:\n    - id: ${name}\n      name: ${name}\n      config: {}\n`,
     'icon.svg': await asset('icon.svg'),
     'locale/en.json': await asset('locale/en.json'),
     'locale/zh.json': await asset('locale/zh.json'),
     'README.md': await read(join(repo, 'docs/DSHOME-C.md')),
     LICENSE: await read(join(repo, 'LICENSE')) + '\nZod\n' + await read(join(zod, 'LICENSE'))
-      + `\n${protocol}/remote-info\n` + await read(join(dirname(locate(`${protocol}/package.json`)), 'LICENSE')),
+      + `\n${protocol}/remote-info\n` + await read(join(dirname(locate(`${protocol}/package.json`)), 'LICENSE'))
+      + '\n' + await asset('NOTICE'),
   };
   for (const locale of ['en', 'zh']) {
     const { meta } = JSON.parse(files[`locale/${locale}.json`]);

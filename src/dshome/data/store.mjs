@@ -7,7 +7,7 @@ import { resultSchema } from './wire.mjs';
 
 export const failure = error => ({ ok: false, error });
 export const unavailable = '鲸鱼存储不可用或数据损坏，无法确认状态。请恢复存储后重新读取，勿重复提交。';
-export const closed = '当前会话不可用或已切换，请重新打开鲸鱼并核对修订。';
+export const closed = '当前会话不可用或已切换，请重新打开「工作台」并核对场景 ID 和修订号。';
 const conflict = '场景修订冲突，请重新读取并核对后再修改。';
 const changed = '场景冲突：原版场景与当前场景同名或来源已变化，请先核对两个版本，不会自动覆盖。';
 const missing = '当前会话未找到该场景，请先列出可用场景。';

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "DSHOME · Whale workbench",
-    "description": "Open Whale in a session to work with interactive scenes beside the native chat. Use DSHOME for local drafts, turn previews and reminders. Export local edits before closing. Do not enable alongside the standalone Whale preview."
+    "title": "DSHOME · Workbench",
+    "description": "DSHOME branding, light/dark colors and a chat minimap. Switch to Workbench in the header. Session navigation stays available; only the right tool panel is hidden. Use More for files and notes, or Home for local documents, turn search and reminders. Save files and export drafts before closing. Do not enable alongside earlier builds or standalone Whale."
   }
 }
