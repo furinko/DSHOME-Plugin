@@ -15,11 +15,11 @@ function facts() {
   return [frame, bridge, entry]
 }
 
-test('slot plan is additive and uses exactly the four SDK seams', () => {
+test('slot plan is additive and uses the four session seams plus one independent sidebar action', () => {
   assert.deepEqual(slots.map(s => s[0]), ['conversation.hero.frame', 'conversation.input.dock',
-    'conversation.session.header.utilities', 'conversation.hero.options'])
+    'conversation.session.header.utilities', 'conversation.hero.options', 'sidebar.session.action'])
   assert.deepEqual(slots[0], ['conversation.hero.frame', 'whale-frame', -100])
-  assert.equal(new Set(slots.map(s => s[1])).size, 4)
+  assert.equal(new Set(slots.map(s => s[1])).size, 5)
   assert.match(css, /\[data-conversation-variant="main"\]:has\(\.dswh-frame\[data-dswh-active\]\)/)
   assert.match(css, / > \[data-width-handle\] \{display:none\}/)
   assert.doesNotMatch(css, /\.dswh-work (button|input|select|nav|textarea)/)
@@ -27,7 +27,7 @@ test('slot plan is additive and uses exactly the four SDK seams', () => {
   assert.deepEqual(Object.keys(uiEn), Object.keys(uiZh))
   assert.equal(translator()('StudioEntry'), '工作台')
   assert.equal(translator(k => uiEn[k])('StudioEntry'), 'Workbench')
-  assert.equal(translator()('Open'), '打开 DSHOME 工作台')
+  assert.equal(translator()('Open'), '打开鲸鱼工作台')
   assert.equal(uiZh.whaleDestination, undefined)
   assert.match(css, /@container dswh-work \(max-width:779px\)/)
   assert.match(css, /\.dswh-canvas\[data-paired\]/)
@@ -70,13 +70,13 @@ test('left drag crosses 780px both ways: keep the studio lease and preference; r
   }
   assert.deepEqual(stopped, [])
   link.put(bridge.token, { ...bridge, status: { pendingInteraction: { kind: 'approval' } } })
-  assert.deepEqual(at(900), { show: false, hidden: false, progressId: null })
+  assert.deepEqual(at(900), { show: true, hidden: false, progressId: null, assist: true, solo: false })
   for (const item of [{ ...frame, valid: id => id === 'B' }, { ...bridge, id: 'B', ownerId: 'B', mainId: 'B' }]) {
     link.put(item.token, item)
     assert.equal(at(900).progressId, null, 'do not reuse the previous map during handoff')
   }
   link.put(entry.token, { ...entry, id: 'B' })
-  assert.deepEqual(at(900), { show: false, hidden: false, progressId: 'B' })
+  assert.deepEqual(at(900), { show: true, hidden: false, progressId: 'B' })
   link.dispose()
   assert.equal(at(900).progressId, null)
 })
@@ -93,7 +93,8 @@ test('reject embedded, ambiguous or non-live bindings; blank hero must share its
   assert.equal(matchMain([frame, bridge, entry], undefined), null)
   for (const record of [entry, bridge, frame]) assert.equal(matchMain([frame, bridge, entry, record], generation), null)
   for (const change of [{ id: 'B' }, { ownerId: 'B' }, { mainId: 'B' }, { panel: 'settings' }, { open: 'loading' },
-    { retained: false }, { frame: Symbol() }, { status: {} }, { status: { pendingInteraction: { kind: 'question' } } }]) {
+    { retained: false }, { frame: Symbol() }, { status: {} }, { status: { pendingInteraction: { kind: 'unknown' } } },
+    { status: { pendingInteraction: { kind: 'question', sessionId: 'B' } } }]) {
     assert.equal(matchMain([frame, { ...bridge, ...change }, entry], generation), null)
   }
   assert.equal(matchMain([{ ...frame, main: false }, bridge, entry], generation), null)
@@ -102,7 +103,7 @@ test('reject embedded, ambiguous or non-live bindings; blank hero must share its
   assert.equal(matchMain([hero, bridge, { ...entry, hero: true, frame: frame.token }], generation).id, 'A')
 })
 
-test('pending interactions, loss, generation changes and disposal always return to native chat', async () => {
+test('pending retains the native owner, carrier changes renew it, disposal tears it down', async () => {
   const [frame, bridge, entry] = facts()
   let generation = {}, available = true
   const stopped = []
@@ -111,27 +112,27 @@ test('pending interactions, loss, generation changes and disposal always return 
   link.toggle(entry.token)
   assert.equal(link.snapshot().active, true)
   link.put(bridge.token, { ...bridge, status: { pendingInteraction: { kind: 'approval' } } })
-  assert.equal(link.current(), null)
+  assert.equal(link.current().pending, true)
   await Promise.resolve()
-  assert.equal(link.snapshot().active, false)
+  assert.equal(link.snapshot().active, true)
   link.put(bridge.token, bridge)
-  link.toggle(entry.token)
+  const old = link.current()
   generation = {}
   link.notify()
-  assert.equal(link.snapshot().lost, true)
-  link.toggle(entry.token)
+  assert.notEqual(link.current().lease, old.lease)
   available = false
   link.notify()
+  assert.equal(link.snapshot().lost, true)
   assert.equal(link.current(), null)
-  assert.deepEqual(stopped, ['A', 'A', 'A'])
+  assert.deepEqual(stopped, ['A', 'A'])
   available = true
-  link.toggle(entry.token)
+  link.notify(); assert.equal(link.snapshot().active, true)
   link.dispose(); link.dispose()
   assert.equal(link.snapshot().binding, null)
-  assert.equal(stopped.length, 4)
+  assert.equal(stopped.length, 3)
 })
 
-test('one session binding, without a mode switch; approval stops live edits but keeps its draft', () => {
+test('one session binding, without a mode switch; approval preserves draft, switching retires edits', () => {
   const [frame, bridge, entry] = facts()
   const generation = {}, stopped = []
   const projects = createSessions(() => assert.fail('notes must not touch project files'), () => ({ getItem: () => null }))
@@ -141,8 +142,8 @@ test('one session binding, without a mode switch; approval stops live edits but 
     link.put(frame.token, { ...frame, valid: value => value === id })
     link.put(bridge.token, { ...bridge, id, ownerId: id, mainId: id })
     link.put(entry.token, { ...entry, id })
-    assert.equal(link.snapshot().active, false)
-    link.toggle(entry.token)
+    if (!stopped.length) link.toggle(entry.token)
+    assert.equal(link.current().id, id)
   }
   bind('A')
   assert.ok(!('mode' in link.snapshot()))
@@ -153,12 +154,11 @@ test('one session binding, without a mode switch; approval stops live edits but 
   store.edit(store.snapshot().selected, 'A: keep this note')
   assert.deepEqual(stopped, [])
   link.put(bridge.token, { ...bridge, status: { pendingInteraction: { kind: 'approval' } } })
-  assert.equal(link.snapshot().active, false)
-  store.edit(store.snapshot().selected, 'stale edit')
-  link.toggle(entry.token)
-  assert.equal(link.current(), null)
-  assert.deepEqual(stopped, ['A'])
+  assert.equal(link.current().pending, true)
+  assert.deepEqual(stopped, [])
   bind('B')
+  assert.deepEqual(stopped, ['A'])
+  store.edit(store.snapshot().selected, 'stale edit')
   assert.equal(projects.hasUnsaved(), true)
   assert.equal(projects.hasUnsaved('B'), false)
   assert.deepEqual(projects.session('B').snapshot().tabs, [])
@@ -193,8 +193,11 @@ test('committing the first message exchanges hero for header without dropping th
   assert.deepEqual(stopped, [])
   link.remove(bridge.token)
   await Promise.resolve()
-  assert.equal(link.snapshot().active, false)
+  assert.equal(link.snapshot().active, true, 'only the empty surface remains')
+  assert.equal(link.current(), null)
+  assert.equal(link.snapshot().binding, null)
   assert.deepEqual(stopped, ['A'])
+  link.dispose()
 })
 
 test('a second dock of the same session invalidates an active binding even inside an embedded frame', () => {
@@ -212,9 +215,8 @@ test('a second dock of the same session invalidates an active binding even insid
   assert.equal(link.snapshot().active, false)
   assert.deepEqual(stopped, ['A'])
   link.remove(second.token)
-  assert.equal(link.snapshot().active, false)
+  assert.equal(link.snapshot().active, true)
   assert.equal(link.snapshot().binding.id, 'A')
-  link.toggle(entry.token)
   assert.equal(link.current().id, 'A')
 })
 

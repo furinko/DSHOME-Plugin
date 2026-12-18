@@ -2,22 +2,29 @@ import { fishPath } from './fish.mjs';
 import { tokens } from './palette.mjs';
 import { brandCss } from './styles.mjs';
 
-function branding({ React, t, version }) {
+function branding({ React, t, version, Mode }) {
   const h = React.createElement;
   const badge = version ? `v${version}` : '';
   function Mark({ size = 24 }) {
     return h('span', {
       className: 'dh-home-mark', 'aria-hidden': true,
       style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        width: size, height: size, color: 'var(--dsw-alias-brand-primary)' },
+        width: size, height: size, flex: 'none', verticalAlign: 'middle',
+        color: 'color-mix(in srgb,var(--dsw-alias-brand-primary) 86%,var(--dsw-alias-label-primary))' },
     }, h('svg', { width: size, height: size * 17.04 / 23.16, viewBox: '0 0 23.16 17.04',
       focusable: false, fill: 'currentColor' }, h('path', { d: fishPath })));
   }
   function Name() {
-    return h('span', { className: 'dh-home-signature' },
-      h('style', null, brandCss),
-      h('span', { className: 'dh-home-word' }, t('whaleBrand', 'DSHOME')),
-      badge && h('span', { className: 'dh-home-version', title: badge }, badge));
+    return h(Mode, null, active => {
+      const studio = t('whaleStudioName', '鲸鱼工作台');
+      return h('span', { className: 'dh-home-signature' },
+        h('style', null, brandCss),
+        h('span', { className: 'dh-home-word' },
+          h('span', { className: 'dh-home-face', 'aria-hidden': active }, t('whaleBrand', 'DSHOME')),
+          h('span', { className: 'dh-home-face', 'aria-hidden': !active, 'data-compact': studio.length > 6 }, studio)),
+        badge && h('span', { className: 'dh-home-version', title: badge }, badge.split(/[-+]/, 1)[0]),
+        h('span', { className: 'dh-home-anchor', 'aria-hidden': true }));
+    });
   }
   return { Mark, Name };
 }

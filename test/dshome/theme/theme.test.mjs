@@ -31,9 +31,19 @@ test('all 21 host aliases and the minimap pair retain the original day/night val
   assert.equal(sha(fishPath), '5bee701f39229e6dbb3950e8ed7fe69aedc6de462df916ace5e84563715abc47');
 });
 
-test('brand sweep moves exactly one period, with a legible static fallback', () => {
+test('both faces fade in the same grid cell; reduced motion has no transition', () => {
+  assert.doesNotMatch(brandCss, /@starting-style|transition-delay/);
+  assert.match(brandCss, /\.dh-home-word \{[^}]*display:grid;[^}]*width:74px;[^}]*font-size:14px;/);
+  assert.match(brandCss, /\.dh-home-face \{[^}]*grid-area:1\/1;[^}]*opacity:1; filter:opacity\(1\)/);
+  assert.match(brandCss, /\.dh-home-face\[aria-hidden=true\] \{opacity:0; filter:opacity\(0\)/);
+  assert.match(brandCss, /@media \(prefers-reduced-motion:no-preference\) \{\s*\.dh-home-word > \.dh-home-face \{transition:opacity 180ms ease-in-out, filter 180ms ease-in-out\}/);
+  assert.match(brandCss, /\.dh-home-face\[data-compact=true\] \{font-size:12px\}/);
+});
+
+test('brand sweep runs once on hover and moves one period, with a legible static fallback', () => {
   assert.match(brandCss, /prefers-reduced-motion:no-preference\) and \(forced-colors:none\)/);
-  assert.match(brandCss, /animation:dh-home-sweep 3\.5s linear infinite/);
+  assert.match(brandCss, /@media \(hover:hover\)[^{}]+\{\s*@supports [^{}]+\{\s*\.dh-home-signature:hover \.dh-home-face \{[^}]+animation:dh-home-sweep [\d.]+s ease-out 1;/);
+  assert.doesNotMatch(brandCss, /infinite|rgba?\(|#[\da-f]{3,8}/i);
   const [, width] = /background-size:(\d+)%/.exec(brandCss);
   const [, start, end] = /from \{background-position:([\d.]+)%.*to \{background-position:([\d.]+)%/.exec(brandCss);
   assert.equal((start - end) * (width - 100), width * 100);
@@ -66,6 +76,9 @@ test('the main frame styles only non-empty cards and a manually expanded twelve-
   assert.match(conversationCss, /12 \* \(20px \+ var\(--dsh-content-font-delta-secondary,0px\)\)/);
   assert.match(conversationCss, /overflow-y:auto/);
   assert.match(conversationCss, /:hover,:focus-within/);
+  assert.match(conversationCss, /:focus-within \{\s*border-color:color-mix/);
+  assert.match(conversationCss, /forced-colors:active/);
+  assert.doesNotMatch(conversationCss + themeCss, /box-shadow:|--dsw-elevation|animation:/);
   assert.doesNotMatch(conversationCss, /display:none|position:fixed|!important|\[class[*^$]|data-chat-flow-kind="user"/);
   assert.match(themeCss, /\.dh-studio \.dshome-ws \.ws-card/);
   assert.match(themeCss, /\.dh-studio \.dswh-stage \.dswh-block/);
@@ -75,7 +88,7 @@ test('the main frame styles only non-empty cards and a manually expanded twelve-
 // Run with the installed SDK's own Node/ASAR runtime. This exercises real
 // SlotCore arbitration and React elements, not a browser or a rendered page.
 const sdkRoot = process.env.DSH_SDK_ROOT || process.env.DSH_INSTALL_DIR;
-const skip = !sdkRoot || !existsSync(join(sdkRoot, 'package.json')) ? 'Needs a readable rc.3 SDK (Desktop: ELECTRON_RUN_AS_NODE=1)' : false;
+const skip = !sdkRoot || !existsSync(join(sdkRoot, 'package.json')) ? 'Needs a readable rc.4 SDK (Desktop: ELECTRON_RUN_AS_NODE=1)' : false;
 function loadSdk() {
   const sdk = createRequire(join(sdkRoot, 'package.json'));
   const load = path => {
@@ -91,7 +104,7 @@ function loadSdk() {
   return { React, SlotCore };
 }
 
-test('rc.3 single-cell arbitration works in both load orders, and unloading reveals the official occupants', { skip }, t => {
+test('rc.4 single-cell arbitration works in both load orders, and unloading reveals the official occupants', { skip }, t => {
   const { React, SlotCore } = loadSdk();
   const warn = t.mock.method(console, 'warn', () => {});
   const mark = 'sidebar.brand.mark', name = 'sidebar.brand.name', hero = 'conversation.hero.brand.mark';
@@ -109,7 +122,8 @@ test('rc.3 single-cell arbitration works in both load orders, and unloading reve
       slots: { register: core.register.bind(core), inject(key, fn) { assert.ok(children[key]); return fn(); } },
       theme: { overrideTokens(id, value) { layers.set(id, value); return () => { assert.ok(layers.delete(id)); }; } },
     };
-    const options = { React, t: key => key === 'whaleBrand' ? 'DSHOME' : key, version: '0.5.0-preview.5' };
+    let english = false;
+    const options = { React, Mode: React.Fragment, t: (key, fallback) => english && key === 'whaleStudioName' ? 'Whale Desk' : fallback, version: '0.5.0-preview.8' };
     if (first) official();
     const dispose = installTheme(ctx, options);
     if (!first) official();
@@ -127,9 +141,28 @@ test('rc.3 single-cell arbitration works in both load orders, and unloading reve
       assert.equal(item.props.children.props.width, size);
       assert.equal(item.props.children.props.children.props.d, fishPath);
     }
-    const [sheet, word, badge] = active(name).component({}).props.children;
+    const signature = active(name).component({}).props.children;
+    const [sheet, word, badge] = signature(false).props.children;
+    for (const desk of [false, true, false, true]) {
+      const root = signature(desk), slot = root.props.children[1];
+      assert.equal(root.key, null); assert.equal(slot.key, null);
+      assert.equal(slot.props.className, 'dh-home-word');
+      const faces = slot.props.children;
+      assert.deepEqual(faces.map(f => [f.type, f.key, f.props.className, f.props.children, f.props['aria-hidden']]), [
+        ['span', null, 'dh-home-face', 'DSHOME', desk], ['span', null, 'dh-home-face', '鲸鱼工作台', !desk],
+      ]);
+      assert.ok(!faces[1].props['data-compact']);
+    }
+    for (english of [true, false]) {
+      const studio = signature(true).props.children[1].props.children[1];
+      assert.equal(studio.props.children, english ? 'Whale Desk' : '鲸鱼工作台');
+      assert.equal(studio.props['data-compact'], english);
+    }
+    assert.equal(badge.props.children, 'v0.5.0');
+    assert.match(brandCss, /anchor-name:--dh-home-switch/);
+    assert.match(brandCss, /position-anchor:--dh-home-switch/);
     assert.equal(sheet.props.children, brandCss);
-    assert.equal(word.props.children, 'DSHOME');
+    assert.equal(word.type, 'span');
     assert.equal(badge.props.title, `v${options.version}`);
     assert.equal(active(frame).component, original);
     dispose(); dispose();

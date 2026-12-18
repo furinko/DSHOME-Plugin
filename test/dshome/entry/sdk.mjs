@@ -18,7 +18,8 @@ import { conversationCss } from '../../../src/dshome/theme/styles.mjs';
 import { focusCss } from '../../../src/dshome/side/index.mjs';
 import { progressZh, progressEn } from '../../../src/dshome/progress/index.mjs';
 import { createWorkspace as createScenes } from '../../../src/dshome/ui/workspace.mjs';
-import { translator } from '../../../src/dshome/ui/locale.mjs';
+import { translator, uiZh, uiEn } from '../../../src/dshome/ui/locale.mjs';
+import { createModeSwitch } from '../../../src/dshome/switch/index.mjs';
 import { createWorkspace } from '../../../src/dshome/workspace/index.mjs';
 import { createVisual } from '../../../src/dshome/visual/index.mjs';
 
@@ -69,6 +70,8 @@ async function context(t, f) {
   // only from the session-scoped dock and entry after matching the main frame.
   const children = Object.fromEntries(names.map(name => [name, { kind: name === frame ? 'hoc' : 'list',
     scope: name === frame || name === 'settings.section' ? 'root' : 'session' }]));
+  names.push('sidebar.session.action');
+  children['sidebar.session.action'] = { kind: 'hoc', scope: 'root' };
   for (const key of branding) children[key] = { kind: 'single', scope: 'root' };
   core.register({ name: 'root', children }, () => null);
   const original = () => null;
@@ -118,7 +121,23 @@ async function context(t, f) {
   return { ctx, model, core, names, dictionaries, calls, theme, adopt, original };
 }
 
-test('packed client: rc.3 ThemeRuntime composes 22 light/dark pairs over a prior layer and restores it on unload', async t => {
+test('source switch: SDK React keeps both prints below a single native control; receipts ride the grip', () => {
+  for (const [locale, left, right] of [[uiZh, '聊天', '工作台'], [uiEn, 'Chat', 'Desk']]) {
+    const Switch = createModeSwitch(React, translator(key => locale[key]));
+    for (const selected of [false, true, false, true]) for (const ready of [true, false]) {
+      const [, button] = Switch({ selected, ready, inserted: true, lost: !ready }).props.children;
+      assert.equal(button.type, 'button'); assert.equal(button.props['aria-checked'], selected && ready);
+      const track = React.Children.only(button.props.children);
+      assert.equal(track.props['aria-hidden'], true);
+      const [chat, desk, grip] = track.props.children;
+      assert.deepEqual([chat.props.children, desk.props.children], [left, right]);
+      assert.match(chat.props.className, /dh-mode-chat/); assert.match(desk.props.className, /dh-mode-desk/);
+      assert.equal(grip.props.children[1].props.children, ready ? '✓' : '!');
+    }
+  }
+});
+
+test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior layer and restores it on unload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, core, theme, adopt, original } = await context(t, f);
   assert.ok(client.inject.includes('theme'));
@@ -129,8 +148,26 @@ test('packed client: rc.3 ThemeRuntime composes 22 light/dark pairs over a prior
   assert.equal(theme.getTheme().preference, 'system');
   const active = name => core.entriesOfSlot(name)[0]?.component;
   for (const name of branding) assert.equal(core.entriesOfSlot(name)[0].options.priority, -1);
-  const [, word, badge] = active(branding[1])({}).props.children;
-  assert.equal(word.props.children, 'DSHOME');
+  const signature = active(branding[1])({}).props.children;
+  const [, word, badge, anchor] = signature(false).props.children;
+  assert.equal(word.key, null);
+  assert.equal(badge.props.children, 'v0.5.0');
+  assert.equal(anchor.props.className, 'dh-home-anchor');
+  assert.equal(anchor.type, 'span');
+  assert.equal(anchor.props.onClick, undefined);
+  const [, studio, sameBadge] = signature(true).props.children;
+  assert.equal(studio.key, word.key);
+  for (const [slot, desk] of [[word, false], [studio, true]]) {
+    assert.deepEqual(slot.props.children.map(face => [face.key, face.props.children, face.props['aria-hidden']]),
+      [[null, 'DSHOME', desk], [null, '鲸鱼工作台', !desk]]);
+  }
+  assert.deepEqual(sameBadge.props, badge.props);
+  const layer = active('sidebar.session.action');
+  const children = React.createElement('button', { type: 'button', onClick: assert.fail }, 'new');
+  assert.equal(layer({ children, wide: false }), children);
+  const peers = layer({ children, wide: true }).props.children;
+  assert.equal(peers.length, 2); assert.equal(peers[0], children);
+  assert.equal(typeof peers[1].type, 'function');
   assert.equal(badge.props.title, `v${JSON.parse(readFileSync(join(bundle, 'package.json'), 'utf8')).version}`);
   assert.equal(Object.keys(tokens).length, 22);
   for (const mode of ['light', 'dark']) {
@@ -161,13 +198,13 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   const launch = () => ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
   const plugin = launch(); await plugin;
   const counts = () => names.map(name => core.entriesOfSlot(name).length);
-  assert.deepEqual(counts(), [2, 1, 1, 1, 1]);
+  assert.deepEqual(counts(), [2, 1, 1, 1, 1, 1]);
   assert.equal(dictionaries.size, 2); assert.equal(dictionaries.get('zh').whaleWhale, '鲸鱼');
   assert.equal(dictionaries.get('en').whaleWhale, 'Whale');
   assert.equal(dictionaries.get('zh').whaleStudioEntry, '工作台');
   assert.equal(dictionaries.get('en').whaleStudioEntry, 'Workbench');
-  assert.equal(dictionaries.get('zh').whaleStudioShort, '工作台');
-  assert.equal(dictionaries.get('en').whaleStudioShort, 'Work');
+  assert.equal(dictionaries.get('zh').whaleStudioName, '鲸鱼工作台');
+  assert.equal(dictionaries.get('en').whaleStudioName, 'Whale Desk');
   for (const [language, words] of [['zh', progressZh], ['en', progressEn]]) {
     assert.ok(words.mapName && words.mapHint);
     for (const [key, text] of Object.entries(words)) assert.equal(dictionaries.get(language)[key], text);
@@ -198,7 +235,7 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   model.connection.generation.set({ id: 2, host: { home: '/fixture' } });
   assert.equal((await remote.run('A', list)).value.scenes[0].id, id);
   await plugin.dispose();
-  assert.deepEqual(counts(), [1, 0, 0, 0, 0]);
+  assert.deepEqual(counts(), [1, 0, 0, 0, 0, 0]);
   assert.equal(dictionaries.size, 0);
   for (const src of [model.layout.panelInfo, model.uiSession.sessionStatus, model.connection.generation, model.sessions.list]) assert.equal(src.size(), 0);
   assert.equal(getEventListeners(browser, 'beforeunload').length, 0);
@@ -213,7 +250,7 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   assert.equal(typeof f.ctx.get('dshomeProjectFiles')?.run, 'function');
   assert.deepEqual(await project(), noFiles);
   assert.equal((await ctx.get('remote').dshomeWhale.run('A', list)).value.scenes[0].id, id);
-  assert.deepEqual(counts(), [2, 1, 1, 1, 1]);
+  assert.deepEqual(counts(), [2, 1, 1, 1, 1, 1]);
   await again.dispose();
 });
 
@@ -267,7 +304,50 @@ test('one workbench: edit a scene next to a typed note, poll, switch sessions an
   assert.equal(a.snapshot().result.metrics[0], 1350);
   const identity = inspect('A', a, [true, false]);
   assert.deepEqual(inspect('A', a, [true, false], 'mixed'), identity, 'no document: never leave an empty canvas');
-  files.newNote();
+  // Exercise the real SDK React element's action, without rendering or DOM simulation.
+  let view = { narrow: true, mode: 'scene' };
+  const setView = update => { view = update(view); };
+  const opening = { current: false };
+  const createControl = () => {
+    const header = surface({ sessionId: 'A', store: a, state: a.snapshot(), docs: files.isOpen(), view, setView, opening }).props.children[0];
+    const controls = header.props.sceneTools;
+    return controls.type(controls.props).props.children[3].props;
+  };
+  const select = createControl();
+  assert.equal(select.value, '');
+  assert.equal(select['aria-label'], '新建');
+  assert.equal(select.title, '新建');
+  const options = select.children.flat().slice(1);
+  assert.deepEqual(options.map(o => o.props.children), ['新建场景', '新建便笺', '导入场景', '创建成长示例']);
+  const choose = (control, value) => control.onChange({ target: { value } });
+  for (const kind of ['NewScene', 'Reuse', 'Example']) {
+    view = { narrow: true, mode: 'docs' };
+    choose(createControl(), kind);
+    assert.equal(view.mode, 'scene');
+    assert.equal(a.snapshot().draft.kind, kind);
+    a.draft(null);
+  }
+  const pending = begin('NewScene', a.snapshot()); a.draft(pending);
+  const locked = createControl();
+  assert.ok(!locked.disabled);
+  assert.deepEqual(locked.children.flat().slice(1).map(o => !!o.props.disabled), [true, false, true, true]);
+  choose(locked, 'Reuse'); choose(locked, 'NewNote');
+  assert.equal(view.mode, 'docs');
+  choose(createControl(), 'NewNote');
+  assert.equal(a.snapshot().draft, pending);
+  assert.equal(files.snapshot().tabs.length, 2);
+  for (let i = 2; i < 16; i++) choose(createControl(), 'NewNote');
+  const full = files.snapshot();
+  assert.equal(full.tabs.length, 16);
+  view = { narrow: true, mode: 'scene' };
+  choose(createControl(), 'NewNote');
+  assert.equal(view.mode, 'docs');
+  assert.equal(files.snapshot().selected, full.selected);
+  assert.equal(files.snapshot().tabs, full.tabs);
+  assert.deepEqual(files.snapshot().feedback, { word: 'capacity', error: true });
+  assert.equal(a.snapshot().draft, pending);
+  for (let i = 1; i < 16; i++) files.close(files.snapshot().selected);
+  a.draft(null);
   const text = 'A only: unsent note';
   files.edit(files.snapshot().selected, text);
   const note = files.snapshot().tabs[0];

@@ -4,6 +4,17 @@ const defaults = Object.freeze({ enabled: true, notifyOnTurnCompletion: true, no
   notifyOnApproval: true, notifyOnUserQuestion: true, sound: false });
 const key = 'dshome-plugin.notify.v2';
 export const switches = Object.keys(defaults);
+export const reminderGroups = {
+  endings: ['notifyOnTurnCompletion', 'notifyOnBackground'],
+  requests: ['notifyOnApproval', 'notifyOnUserQuestion'],
+  audioPrefs: ['sound'],
+};
+export function reminderStatus(prefs, muted) {
+  if (!prefs.enabled) return 'paused';
+  if (![...reminderGroups.endings, ...reminderGroups.requests].some(key => prefs[key])) return 'noEvents';
+  if (!prefs.sound) return 'silent';
+  return muted ? 'muted' : 'soundOn';
+}
 
 function preferences(browser) {
   const result = { ...defaults };

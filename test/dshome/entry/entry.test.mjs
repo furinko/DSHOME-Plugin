@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBridge, mainSession } from '../../../src/dshome/entry/bridge.mjs';
 import { createDocuments } from '../../../src/dshome/entry/documents.mjs';
-import { turnPreviews } from '../../../src/dshome/entry/turns.mjs';
+import { readFile } from 'node:fs/promises';
+import { turnPreviews, turnResults } from '../../../src/dshome/entry/turns.mjs';
 import { createReminders, notification, switches } from '../../../src/dshome/entry/reminders.mjs';
 import { zh, en } from '../../../src/dshome/entry/locale.mjs';
 import { applyTextareaEdit } from '../../../src/workbench/textarea.mjs';
@@ -33,6 +34,29 @@ test('preview bars stay bounded; filtering and paging use the same loaded turn i
   assert.equal(turnPreviews(data, '提问 0', 24).rows[0].row, data[0]);
   assert.equal(turnPreviews(data, '', 48).rows.at(-1).row, data[0]);
   assert.deepEqual(turnPreviews(data, 'absent', 24), { rows: [], more: false });
+});
+
+test('toolkit contract: localized excerpt lookup stays inside the loaded navigation index', async () => {
+  for (const [words, name, jump] of [[zh, '工具箱', '定位摘要'], [en, 'Toolkit', 'Go to excerpt']]) {
+    assert.equal(words.toolkit, name);
+    assert.equal(words.jump, jump);
+    assert.match(words.current, /已加载的摘要|loaded excerpts/);
+    assert.match(words.current, /聊天导航条|chat rail/);
+  }
+  const items = Array.from({ length: 25 }, (_, i) => ({ turn: i + 1, prompt: 'excerpt', response: '' }));
+  const result = turnResults(items, 'excerpt', 24);
+  assert.equal(result.rows.length, 24);
+  assert.equal(result.rows[0].row, items[24]);
+  assert.equal(result.more, true);
+  const src = await readFile(new URL('../../../src/dshome/entry/companion.mjs', import.meta.url), 'utf8');
+  assert.match(src, /className: 'dswh-companion-label' \}, t\('toolkit'\)/);
+  const turns = src.slice(src.indexOf('function Turns('), src.indexOf('function Office('));
+  assert.match(turns, /useChat\(chat => chat\.navigation\.items\(\)\)/);
+  assert.match(turns, /turnResults\(items, filter, limit\)/);
+  assert.match(turns, /editorShortcut\(e\) === 'next'[^\n]*jump\(\)/);
+  assert.match(turns, /const node = first\.current;[^}]*node\.parentElement\.open = true;\s*node\.focus\(\);\s*node\.scrollIntoView/);
+  assert.match(turns, /h\('summary', \{ ref: index === 0 \? first : undefined \}/);
+  assert.deepEqual(turns.match(/chat\.\w+\.\w+/g), ['chat.navigation.items']);
 });
 
 test('ambiguous or unmounted main session is never a destination', async () => {

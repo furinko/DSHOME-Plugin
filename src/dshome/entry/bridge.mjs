@@ -1,15 +1,15 @@
 import { resultSchema } from '../data/wire.mjs';
-import { mainSession as retainedSession } from '../ui/bridge.mjs';
+import { mainScope } from '../ui/bridge.mjs';
 
 // The session anchor and panel are necessary, not sufficient. The UI also
 // matches the live frame, dock and entry before it may issue a request.
 export function mainSession(list, panel) {
-  return panel?.activePanelId === null ? retainedSession(list) ?? null : null;
+  return panel?.activePanelId === null ? mainScope(list) || null : null;
 }
 
 export function createBridge(ctx, t) {
   const generation = ctx.connection.generation, list = ctx.sessions.list, panel = ctx.layout.panelInfo;
-  const current = () => mainSession(list.getSnapshot(), panel.getSnapshot());
+  const current = () => panel.getSnapshot()?.activePanelId === null ? mainScope(list.getSnapshot()) : false;
   const listeners = new Set();
   let namespace, closed = false, epoch = new AbortController();
   let session = current(), connection = generation.getSnapshot();
@@ -84,6 +84,8 @@ export function createBridge(ctx, t) {
     return matched ? value : failure('entryInvalid', unknown);
   }
   run.available = available;
+  run.scope = current;
+  run.owns = id => current() === id;
   run.subscribe = fn => {
     if (!closed) listeners.add(fn);
     return () => listeners.delete(fn);

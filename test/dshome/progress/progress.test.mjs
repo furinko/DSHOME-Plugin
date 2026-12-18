@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createProgress, progressZh, progressEn } from '../../../src/dshome/progress/index.mjs'
-import { batch, category, geometry, hit, jump, keyTarget, position, project, scrub, wheelPixels } from '../../../src/dshome/progress/model.mjs'
+import { createProgress, progressZh, progressEn, locationText } from '../../../src/dshome/progress/index.mjs'
+import { batch, category, geometry, hit, jump, keyTarget, position, project, rollback, scrub, wheelPixels } from '../../../src/dshome/progress/model.mjs'
 import { css } from '../../../src/dshome/progress/styles.mjs'
+import { tokens } from '../../../src/dshome/theme/palette.mjs'
 
 function near(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 0.00001, `${actual} != ${expected}`)
@@ -97,6 +98,33 @@ test('only measured seats are drawn; privacy-safe roles and turn labels distingu
   }
 })
 
+test('viewport reads measured midpoint, hover names only its own hit and gaps never invent turns', () => {
+  const m = geometry(920, 610000, 120), pos = position(m, m.range / 2)
+  const center = pos.top + m.thumb / 2
+  const bars = [project({ top: m.range / 2 + 350, height: 100, label: 'mapAnswer', turn: 11 }, m, 24)]
+  for (const dict of [progressZh, progressEn]) {
+    const t = key => dict[key]
+    assert.equal(locationText(t, m, bars, pos), `${dict.mapScroll} 50% · ${dict.mapTurn} 11 · ${dict.mapAnswer}`)
+    assert.equal(locationText(t, m, bars, pos, center), `${dict.mapTurn} 11 · ${dict.mapAnswer}`)
+    assert.equal(locationText(t, m, bars, pos, center + 8), '')
+    assert.equal(locationText(t, m, [], pos), `${dict.mapScroll} 50%`)
+    assert.equal(locationText(t, m, bars, position(m, m.range)), `${dict.mapScroll} 100%`)
+    assert.equal(locationText(t, m, [{ ...bars[0], turn: null }], pos, center), dict.mapAnswer)
+    assert.equal(locationText(t, geometry(920, 920, 120), [], { top: 0, offset: 0, percent: 0 }), dict.mapFits)
+  }
+})
+
+test('cancel can restore the original scrollTop only on the original coordinate system', () => {
+  const map = geometry(800, 9200, 140)
+  for (const top of [0, 1234.5, map.range]) {
+    const start = { range: map.range, view: map.view, top }
+    assert.equal(rollback(start, map, map.range), top)
+    assert.equal(rollback(start, geometry(800, 9200, 200), map.range), null, 'taller input')
+    assert.equal(rollback(start, geometry(800, 9600, 140), map.range + 400), null, 'prepend')
+    assert.equal(rollback(start, map, map.range + 400), null, 'pending measurement')
+  }
+})
+
 test('wheel units, browser zoom, keyboard paging, home/end and unrelated keys', () => {
   const m = geometry(800, 3000, 190)
   for (const [extra, expected] of [[{}, 2], [{ deltaMode: 1 }, 42], [{ deltaMode: 2 }, 1220],
@@ -151,6 +179,24 @@ test('main width controls retain their 24px clearance after the lane shifts the 
   }
 })
 
+test('static viewport outline against the rail and viewport wash in both palettes', t => {
+  const mix = (a, b, p) => a.map((v, i) => v * p + b[i] * (1 - p))
+  const luminance = rgb => rgb.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], .05)
+  const contrast = (a, b) => Math.max(luminance(a) / luminance(b), luminance(b) / luminance(a))
+  const [, pct] = /--dh-map-edge:color-mix\(in srgb,var\(--dsw-alias-brand-primary\) (\d+)%,var\(--dsw-alias-label-primary\)\)/.exec(css)
+  assert.match(css, /background:color-mix\(in srgb,currentColor 9%,transparent\); border:1px solid var\(--dh-map-edge\)/)
+  assert.match(css, /background:color-mix\(in srgb,var\(--dsw-alias-label-tertiary\) 5%,transparent\)/)
+  for (const mode of ['light', 'dark']) {
+    const [accent, ink, muted, base] = ['brand-primary', 'label-primary', 'label-tertiary', 'bg-base']
+      .map(key => tokens[`--dsw-alias-${key}`][mode].slice(1).match(/../g).map(v => parseInt(v, 16)))
+    const edge = mix(accent, ink, pct / 100), rail = mix(muted, base, .05), wash = mix(accent, rail, .09)
+    const min = Math.min(contrast(edge, rail), contrast(edge, wash))
+    t.diagnostic(`${mode} minimum ${min.toFixed(2)}:1`)
+    assert.ok(min >= 3)
+  }
+})
+
 test('integration source contract: no global observers, content scraping, private classes, theme literals or hidden controls', async () => {
   const src = await readFile(new URL('../../../src/dshome/progress/index.mjs', import.meta.url), 'utf8')
   assert.equal(typeof createProgress, 'function')
@@ -166,6 +212,11 @@ test('integration source contract: no global observers, content scraping, privat
   assert.match(src, /native\.contains\(port\) && port\.contains\(flow\)/)
   assert.match(src, /queue\.dispose\(\); changes\.disconnect\(\); abort\.abort\(\); detach\(\)/)
   assert.match(src, /'aria-label': t\('mapName'\)/)
+  assert.match(src, /rail\.setAttribute\('aria-valuetext', value\)/)
+  assert.match(src, /if \(name === 'pointercancel'\) cancelDrag\(\)/)
+  assert.match(src, /win\.clearTimeout\(keyTimer\)/)
+  assert.match(css, /\.dh-turn-map::before \{content:''; position:absolute; inset:0 -3px\}/)
+  assert.match(css, /\.dh-turn-map\[data-locate\]::after[^}]*pointer-events:none/)
   assert.doesNotMatch(src, /document\.|window\.|\.innerHTML|\.innerText|\.textContent(?! =)|setInterval|localStorage|fetch\(|\.click\(|dispatchEvent|\.chat\.aside/)
   assert.match(css, /@scope .*data-conversation-variant="main".* to \(\[data-conversation-content\]\)/)
   assert.match(css, /margin-right:var\(--dh-turn-lane\)/)
@@ -175,7 +226,7 @@ test('integration source contract: no global observers, content scraping, privat
 
 // Real ASAR source contract, not a simulation of layout or user gestures.
 if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
-  test('rc.3 owns the main scrollport, direct footer, width handles, ChatAside, flow and nested row anchors', async () => {
+  test('rc.4 owns the main scrollport, direct footer, width handles, ChatAside, flow and nested row anchors', async () => {
     const read = name => readFile(join(process.env.DSH_INSTALL_DIR, '..', `dsh-client-ui-${name}.tsx`), 'utf8')
     const conversation = name => read(`conversation/src/client/skeleton/${name}`)
     const chat = name => read(`chat/src/client/chat/${name}`)

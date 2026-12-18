@@ -11,8 +11,9 @@ import { download as requestCopy } from '../workspace/controls.mjs';
 export function createDocuments(t) {
   const shelves = new Map();
   let total = 0, closed = false, serial = 0;
+  const problem = key => Object.assign(Error(t(key)), { localReason: key });
   function shelf(id) {
-    if (!id || closed) throw Error(t('entryChanged'));
+    if (!id || closed) throw problem('entryChanged');
     if (!shelves.has(id)) shelves.set(id, { tabs: [], selected: null });
     return shelves.get(id);
   }
@@ -21,12 +22,13 @@ export function createDocuments(t) {
     const before = target.selected, revision = before?.doc?.getSnapshot().editRevision;
     signal.throwIfAborted();
     const capacity = () => {
-      if (total >= 24 || file.size > 32 * 1024 * 1024) throw Error(t('capacity'));
+      if (total >= 24) throw problem('capacity');
+      if (file.size > 32 * 1024 * 1024) throw problem('fileSize');
     };
     capacity();
-    const tab = { id: ++serial, name: file.name };
+    const tab = { id: ++serial, name: file.name, label: file.webkitRelativePath || file.name };
     const kind = localFormat(file.name);
-    if (kind === 'pdf' || kind === 'unsupported' || /(^|\.)svg$/i.test(file.name)) throw Error(t('unsupported'));
+    if (kind === 'pdf' || kind === 'unsupported' || /(^|\.)svg$/i.test(file.name)) throw problem('unsupported');
     if (kind === 'text') {
       tab.doc = createDocument({ path: file.name, transport: createLocalFileTransport({ file }) });
       await tab.doc.load(signal);
@@ -34,7 +36,7 @@ export function createDocuments(t) {
       tab.preview = await preparePreview(file);
     }
     signal.throwIfAborted();
-    if (closed || shelves.get(id) !== target) throw Error(t('entryChanged'));
+    if (closed || shelves.get(id) !== target) throw problem('entryChanged');
     capacity();
     target.tabs.push(tab);
     // Still make the snapshot available, but never displace a newer selection
@@ -61,52 +63,126 @@ export function createDocuments(t) {
   };
 }
 
+export function folderResults(files, filter) {
+  const query = filter.toLowerCase();
+  const matches = query ? files.filter(file => file.webkitRelativePath.toLowerCase().includes(query)) : files;
+  return { rows: matches.slice(0, 200), count: matches.length };
+}
+
+export function readFailure(error, file) {
+  if (['capacity', 'fileSize', 'unsupported', 'entryChanged'].includes(error.localReason)) return error.localReason;
+  if (error.code === 'FS_TOO_LARGE') return 'textSize';
+  if (['FS_BINARY', 'FS_ENCODING'].includes(error.code)) return 'textType';
+  return localFormat(file.name) === 'office' ? 'officeError' : 'readError';
+}
+
+export function editorShortcut(e, source) {
+  if (e.defaultPrevented || e.isComposing || e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229 || e.altKey || e.repeat) return null;
+  if (!e.metaKey && !e.ctrlKey) {
+    if (e.key === 'Enter' && source !== 'draft') return e.shiftKey ? 'previous' : 'next';
+    if (e.key === 'Escape' && !e.shiftKey && source === 'search') return 'return';
+    return null;
+  }
+  if (e.shiftKey || !!e.metaKey === !!e.ctrlKey) return null;
+  return e.key.toLowerCase() === 'f' ? 'find' : source === 'draft' && e.key.toLowerCase() === 's' ? 'export' : null;
+}
+
+export function previewLink(blob) {
+  try { return URL.createObjectURL(blob); }
+  catch { return null; }
+}
+
+export function pickMatch(matches, start, end, direction) {
+  return direction === 'previous' ? matches.findLast(item => item.end <= start) ?? matches.at(-1)
+    : matches.find(item => item.start >= end) ?? matches[0];
+}
+
+export function matchCount(total, position) {
+  return `${position ? `${position} / ` : ''}${total}${total === 10000 ? '+' : ''}`;
+}
+
+// The bounded OOXML reader appends a text-only limit notice, not a real
+// sheet/slide. Never identify a sheet by matching a localized title.
+export function officeSummary({ file, sections }, t) {
+  const kind = file.name.split('.').at(-1).toLowerCase();
+  const pages = sections.filter(section => section.limit || section.rows).map((section, index) => ({ ...section,
+    title: kind === 'xlsx' ? section.title : kind === 'pptx' ? `${t('slide')} ${index + 1}` : t('wordBody'),
+  }));
+  return { pages, truncated: pages.length < sections.length, description: t(`summary_${kind}`) };
+}
+
 export function createEditor(React, t) {
   const h = React.createElement;
-  return function Editor({ tab }) {
+  return function Editor({ tab, queries }) {
     const doc = tab.doc, input = React.useRef(null), search = React.useRef(null);
-    const [query, setQuery] = React.useState('');
+    const [query, setQuery] = React.useState(() => queries.get(tab)?.query ?? '');
+    const [position, setPosition] = React.useState(0);
     const [limit, setLimit] = React.useState(false);
     const [copy, setCopy] = React.useState('');
     const { text, dirty } = React.useSyncExternalStore(doc.subscribe, doc.getSnapshot);
     const display = React.useMemo(() => textareaProjection(text), [text]);
     const matches = React.useMemo(() => documentMatches(display.text, query), [display.text, query]);
-    function next() {
+    React.useLayoutEffect(() => {
+      const node = input.current, field = search.current, saved = queries.get(tab);
+      if (saved) {
+        node.setSelectionRange(saved.start, saved.end);
+        node.scrollTop = saved.top;
+      }
+      return () => {
+        queries.set(tab, { query: field.value, start: node.selectionStart, end: node.selectionEnd, top: node.scrollTop });
+      };
+    }, [queries, tab]);
+    function locate(direction, reveal) {
       const node = input.current;
-      const found = matches.find(item => item.start >= node.selectionEnd) ?? matches[0];
+      const found = pickMatch(matches, node.selectionStart, node.selectionEnd, direction);
       if (!found) return;
-      node.focus();
+      if (reveal) node.focus();
       node.setSelectionRange(found.start, found.end);
+      setPosition(matches.indexOf(found) + 1);
+    }
+    function viewMatch() {
+      const node = input.current, found = matches[position - 1];
+      node.focus();
+      if (found) node.setSelectionRange(found.start, found.end);
     }
     function download() {
       const name = /\.txt$/i.test(tab.name) ? tab.name : `${tab.name}.txt`;
-      requestCopy(input.current, name, text, (_, failed) => setCopy(failed ? 'wsDownloadFailed' : 'wsExported'));
+      requestCopy(input.current, name, text, (_, failed) => setCopy(failed ? 'copyFailed' : 'copyRequested'));
     }
-    return h(React.Fragment, null,
+    function shortcut(e) {
+      const action = editorShortcut(e, e.currentTarget === input.current ? 'draft' : 'search');
+      if (!action) return;
+      e.preventDefault();
+      if (action === 'find') { search.current.focus(); search.current.select(); }
+      else if (action === 'export') download();
+      else if (action === 'return') viewMatch();
+      else locate(action, false);
+    }
+    return h('div', null,
       h('div', { className: 'home-row' },
         h('input', { ref: search, type: 'search', value: query, maxLength: 256, placeholder: t('find'),
-          'aria-label': t('find'), onChange: e => setQuery(e.target.value), onKeyDown: e => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); next(); }
-          } }),
-        h('button', { type: 'button', disabled: !matches.length, onClick: next }, t('next'), ` (${matches.length})`),
-        h('small', null, t(dirty ? 'changed' : 'ok')),
-        h('button', { type: 'button', onClick: download }, t('export'))),
+          'aria-label': t('find'), 'aria-keyshortcuts': 'Control+f Meta+f',
+          autoComplete: 'off', spellCheck: false, onChange: e => { setQuery(e.target.value); setPosition(0); }, onKeyDown: shortcut }),
+        query && h('small', { role: 'status' }, matches.length ? `${t('matches')} ${matchCount(matches.length, position)}` : t('noMatch')),
+        position > 0 && h('button', { type: 'button', onClick: viewMatch }, t('viewMatch')),
+        ...['previous', 'next'].map(direction => h('button', { key: direction, type: 'button', disabled: !matches.length,
+          onClick: () => locate(direction, true) }, t(direction)))),
+      query && h('p', null, t('findHint')),
       limit && h('p', { role: 'alert' }, t('draftLimit')),
-      copy && h('p', { role: copy === 'wsDownloadFailed' ? 'alert' : 'status' }, t(copy)),
-      h('textarea', { ref: input, value: display.text, 'aria-label': t('edit'), spellCheck: false,
+      h('textarea', { ref: input, value: display.text, 'aria-label': t('edit'), spellCheck: false, onKeyDown: shortcut,
         onChange: e => {
           const next = e.target.value, max = 2 * 1024 * 1024;
           if (next.length > max) { setLimit(true); return; }
           const raw = applyTextareaEdit(doc.getSnapshot().text, next);
           if (raw.length > max / 3 && new TextEncoder().encode(raw).length > max) { setLimit(true); return; }
           setLimit(false);
+          setPosition(0);
           setCopy('');
           doc.edit(raw);
-        },
-        onKeyDown: e => {
-          if (!(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return;
-          if (e.key.toLowerCase() === 'f') { e.preventDefault(); search.current.focus(); }
-          if (e.key.toLowerCase() === 's') { e.preventDefault(); download(); }
-        } }));
+        } }),
+      h('div', { className: 'home-row' },
+        h('small', { className: 'home-grow' }, t(dirty ? 'changed' : 'ok'), ' · ', t('shortcuts')),
+        h('button', { type: 'button', className: 'home-accent', 'aria-keyshortcuts': 'Control+s Meta+s', onClick: download }, t('export'))),
+      copy && h('p', { role: copy === 'copyFailed' ? 'alert' : 'status' }, t(copy)));
   };
 }

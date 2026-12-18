@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { assemble, checksums, publish } from '../../../scripts/build-dshome.mjs';
 
 const sdk = process.env.DSH_SDK_ROOT || process.env.DSH_INSTALL_DIR;
-if (!sdk) throw Error('Set DSH_SDK_ROOT to the installed DSH 0.3.0-rc.3 SDK.');
+if (!sdk) throw Error('Set DSH_SDK_ROOT to the installed DSH 0.3.0-rc.4 SDK.');
 const executable = /[\\/]app\.asar[\\/]/.test(sdk) ? process.env.DSH_NODE_EXECUTABLE : process.execPath;
 if (!executable) throw Error('ASAR SDK needs DSH_NODE_EXECUTABLE');
 const temp = await realpath(tmpdir());
@@ -29,8 +29,12 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
-assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.3');
-assert.equal(pkg.version, '0.5.0-preview.5');
+assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.4');
+assert.equal(pkg.version, '0.5.0-preview.13');
+assert.match(files['client.js'], /正在切换会话/);
+assert.match(files['client.js'], /dswh-assist-bar/);
+assert.match(JSON.parse(files['locale/zh.json']).meta.description, /左栏版本号右侧的开关/);
+assert.match(JSON.parse(files['locale/en.json']).meta.description, /switch to the right of the version in the left sidebar/);
 assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-theme'));
 assert.match(files.LICENSE, /FishLogo[\s\S]+Copyright \(c\) 2026 DeepSeek[\s\S]+Permission is hereby granted/);
 assert.ok(files['README.md'].includes(pkg.version));
@@ -50,11 +54,18 @@ assert.match(files['client.js'], /dh-studio-entry/);
 assert.doesNotMatch(files['client.js'], /__DSHOME_VERSION__|\.toggleSidebar\(|\.toggleExpanded\(|\.setTheme\(|\.closeRightbar\(|\.setSidebar\(|\.setRightbar\(|data-side="sidebar"|shell\.leading|--dsh-windows-sidebar-width|grid-template-columns: 0px minmax/);
 for (const marker of [pkg.version, 'dh-mode-switch', 'dh-home-signature', 'sidebar.brand.name', 'conversation.hero.brand.mark',
   '[data-side="rightbar"]', '@scope ([data-conversation-content]', 'grid-column: 2 / -1;', '> [data-rightbar-col] { display: none !important; }',
-  'dh-turn-map', 'dh-map-thumb', 'dh-mode-plate', 'StudioShort', 'mapName',
-  'home-turn-map', 'home-notices', '返回聊天并打开终端', '返回聊天并打开网页', '更多：项目文件、便笺']) {
+  'dh-turn-map', 'dh-map-thumb', 'dh-mode-grip', 'dh-mode-lamp', 'dh-mode-caption', 'sidebar.session.action', '鲸鱼工作台', 'mapName',
+  'dh-map-tip', 'dh-studio-panes', 'dswh-switch', 'dswh-create', 'ws-launchers', 'dswh-companion-label',
+  '工作区布局', 'Pane layout', '场景有未完成操作', 'Unfinished scene action', '文件与便笺', 'Files & notes',
+  '新建场景', 'New scene', '导入场景', 'Import scene', '返回聊天', 'Back to chat',
+  'home-turn-map', 'home-notices', '文件布局', 'File layout', '新建笔记', 'ws-layout-tools',
+  '项目文件', 'Project files', '新建便笺', 'New note', '工具箱', 'Toolkit', '定位摘要', 'Go to excerpt']) {
   assert.ok(files['client.js'].includes(marker), marker);
 }
-assert.doesNotMatch(files['client.js'], /dh-mode-thumb|\.dh-mode-rail/);
+for (const file of ['client.js', 'README.md', 'locale/zh.json', 'locale/en.json']) {
+  assert.doesNotMatch(files[file], /返回聊天并打开(?:终端|网页)|Back to chat and open (?:terminal|page)|更多：文件布局、网页和终端|More: file layout, web and terminal|wsMoreTools|ws-tray-body|Back to more tools|返回更多工具/);
+}
+assert.doesNotMatch(files['client.js'], /dh-mode-thumb|\.dh-mode-rail|dh-mode-plate|dh-mode-option|dh-mode-launch|dh-studio-brand/);
 assert.doesNotMatch(files['index.js'], /dh-turn-map|dh-map-thumb|dh-mode-switch|dh-home-signature|\btheme\.overrideTokens\b|dswh-frame/);
 for (const side of ['client.js', 'index.js']) assert.match(files[side], /dshomeProjectFiles/);
 const first = await publish(join(trial, 'A'), files);

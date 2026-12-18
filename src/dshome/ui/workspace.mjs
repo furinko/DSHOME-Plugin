@@ -59,8 +59,9 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     try { reply = await run(sessionId, cmd, controller.signal) } catch { reply = { disconnected: true } }
     if (!current(controller)) return
     if (reply?.disconnected || reply?.aborted) {
+      const owner = active
       stop()
-      lost()
+      lost(owner)
       return
     }
     if (reply?.uncertain) {
@@ -140,7 +141,9 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
         : state.scenes.map(item => item.id === id ? summary : item)
       const view = cmd.action === 'create' ? {} : cmd.action === 'append'
         ? { ...state.view, filter: '', selectedId: next.rowIds[scene.rows.length] } : state.view
-      patch({ ...changed(next, view), scenes, draft: null, notice: `${tr('Saved')} · v${revision}` })
+      const receipt = `${tr(cmd.action === 'undo' ? 'Undone' : 'Saved')} · v${revision}`
+      patch({ ...changed(next, view), scenes, draft: null,
+        notice: canUndo ? `${receipt} · ${tr('CanUndo')}` : receipt })
     } catch (error) {
       // A malformed success may already have committed. Never treat inability
       // to validate/evaluate the response as an explicit business rejection.
@@ -164,9 +167,18 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     patch({ draft, error: '', notice: '' })
     const valid = () => active && alive() && state.draft === draft
     try {
-      if (file.size > 2097152) throw new Error(`${tr('Check')} · ≤ 2 MiB`)
-      const text = await file.text()
-      if (valid()) patch({ draft: { ...draft, text, fileName: file.name, reading: false } })
+      const limit = draft.kind === 'Reuse' ? 2 : 1
+      if (file.size > limit * 1048576) throw new Error(`${tr('Check')} · ≤ ${limit} MiB`)
+      const bytes = await file.arrayBuffer()
+      if (!valid()) return
+      // File.text() silently substitutes U+FFFD, even outside the preview.
+      // Reject malformed bytes, not valid UTF-8 containing a literal U+FFFD.
+      let text
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+      catch { throw new Error(tr('InvalidUtf8')) }
+      // Keep only one level, never the preview, parsed rows or opt-in.
+      const previous = draft.text ? { text: draft.text, fileName: draft.fileName } : undefined
+      if (valid()) patch({ draft: { ...draft, text, fileName: file.name, previous, reading: false } })
     } catch (error) {
       if (valid()) patch({ draft: stopReading(draft), error: error.message || tr('Check') })
     }
@@ -202,14 +214,23 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     try {
       const result = resolveAction(state.scene, state.view, ticket.actions[index])
       if (result.command) return write(result.command)
-      patch(changed(state.scene, result.viewState))
+      patch({ ...changed(state.scene, result.viewState), notice: tr('Applied') })
     } catch (error) { patch({ error: error.message || tr('Invalid') }) }
   }
   return {
     snapshot: () => state,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
-    start() { active = true; return refresh({ force: true }) },
+    start(owner = true) { active = owner; return refresh({ force: true }) },
     stop, refresh, write, interact, confirm, loadFile,
+    dismiss(ticket) {
+      if (!active || !ticket || state.proposal !== ticket) return
+      cancelProgram()
+      patch({ proposal: null })
+    },
+    restoreInput(draft) {
+      if (!active || state.busy || state.draft !== draft || draft?.reading || !draft?.previous) return
+      patch({ draft: { ...draft, ...draft.previous, previous: undefined, preview: null, includeRows: false }, error: '' })
+    },
     cancelFile() {
       if (active && state.draft?.reading) patch({ draft: stopReading(state.draft) })
     },
@@ -223,8 +244,16 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
       patch({ draft: value, proposal: null, notice: '', error: '', manual: '' })
     },
     feedback(error = '', notice = '', manual = '') { patch({ error, notice, manual }) },
+    clearFilter() {
+      // A custom card can filter a layout with no list/table to clear it.
+      if (!active || !alive() || state.busy || !state.ready || state.unknown || !state.view.filter || !clean()) return
+      try {
+        const { viewState } = resolveAction(state.scene, state.view, { type: 'filter', value: '' })
+        patch({ ...changed(state.scene, viewState), notice: '', error: '' })
+      } catch (error) { patch({ error: error.message || tr('Invalid') }) }
+    },
     compare(compareIds) {
-      if (!clean()) return
+      if (!active || !alive() || state.busy || !state.ready || state.unknown || !clean()) return
       const view = { ...state.view }
       if (compareIds) view.compareIds = compareIds
       else delete view.compareIds

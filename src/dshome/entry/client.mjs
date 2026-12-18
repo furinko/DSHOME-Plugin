@@ -25,7 +25,6 @@ export async function apply(ctx) {
       const value = translate(key);
       return value && value !== key ? value : fallback;
     };
-    yield installTheme(ctx, { React, t, version: __DSHOME_VERSION__ });
     const bridge = createBridge(ctx, t);
     yield () => bridge.dispose();
     const remote = mountRemote(ctx, REMOTE_WHALE, bridge);
@@ -41,6 +40,7 @@ export async function apply(ctx) {
     yield () => companion.dispose();
     const workbench = installWorkbench(ctx, { run: bridge.run, React, t, visual: createVisual(React), workspace, companion });
     yield () => workbench.dispose();
+    yield installTheme(ctx, { React, t, version: __DSHOME_VERSION__, Mode: workbench.Mode });
     const guard = event => {
       if (workbench.hasUnsaved() || workspace.hasUnsaved() || companion.hasUnsaved()) {
         event.preventDefault();

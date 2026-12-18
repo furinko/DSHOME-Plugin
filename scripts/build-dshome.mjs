@@ -78,7 +78,7 @@ export async function assemble(source = repo) {
   const manifest = JSON.parse(await asset('manifest.json'));
   const keys = ['name', 'version', 'description', 'private', 'type', 'license', 'engines', 'exports', 'dsh'];
   if (Object.keys(manifest).some(key => !keys.includes(key)) || manifest.name !== name ||
-      manifest.type !== 'module' || manifest.engines?.dsh !== '0.3.0-rc.3' ||
+      manifest.type !== 'module' || manifest.engines?.dsh !== '0.3.0-rc.4' ||
       manifest.dsh?.bundle?.patch !== './cordis.patch.yml' || manifest.dsh.client?.platform !== 'web' ||
       manifest.exports?.['.'] !== './index.js' || manifest.exports['./client'] !== './client.js') {
     throw Error('单包清单不符合精确版本、入口或无钩子约定');

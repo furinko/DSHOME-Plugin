@@ -11,9 +11,10 @@ import { createGatewayCarrier } from '../../fixtures/gateway-carrier.mjs';
 import { selection, source, stores } from '../entry/support.mjs';
 import { applyWorkspace } from '../../../src/dshome/adapters/host.mjs';
 import { createWorkspaceAdapter, mountWorkspace } from '../../../src/dshome/adapters/index.mjs';
+import { createSessions } from '../../../src/dshome/workspace/model.mjs';
 
 const sdk = createRequire(join(process.env.DSH_SDK_ROOT, 'package.json'));
-assert.equal(sdk('./package.json').version, '0.3.0-rc.3');
+assert.equal(sdk('./package.json').version, '0.3.0-rc.4');
 const { Context } = sdk('@deepseek-ai/cordis');
 const { TypertRegistry } = sdk('@deepseek-ai/dsh-typert-registry');
 const { TypertGatewayService } = sdk('@deepseek-ai/dsh-api-gateway');
@@ -206,6 +207,24 @@ test('approval, session switch A → B → A and carrier change revoke outstandi
   const { generation } = model.connection;
   const sources = [sessionStatus, live, model.sessions.list, model.layout.panelInfo, generation];
   const before = sources.map(s => s.size());
+  const stores = createSessions(() => api, () => ({ getItem: () => null }));
+  const store = stores.session('A');
+  store.start(); store.newNote(); store.edit(store.snapshot().selected, 'draft');
+  gate = { started: Promise.withResolvers(), resume: Promise.withResolvers() };
+  const opening = store.open(name);
+  const readSignal = await gate.started.promise;
+  const prior = sessionStatus.getSnapshot();
+  sessionStatus.set(new Map([['A', { pendingInteraction: { kind: 'question' } }]]));
+  sessionStatus.set(prior);
+  gate.resume.resolve(); await opening;
+  assert.equal(readSignal.aborted, true);
+  assert.equal(store.snapshot().feedback.word, 'INTERRUPTED');
+  assert.equal(store.snapshot().stale, false);
+  assert.equal(store.snapshot().tabs[0].text, 'draft');
+  assert.equal(store.snapshot().tabs.length, 1);
+  gate = null; await store.open(name);
+  assert.equal(store.snapshot().tabs[1].text, initial);
+  assert.deepEqual(sources.map(s => s.size()), before);
   for (const invalidate of [
     () => { model.sessions.list.set(selection('B')); model.sessions.list.set(selection('A')); },
     () => { const prior = sessionStatus.getSnapshot(); sessionStatus.set(new Map([['A', { pendingInteraction: {} }]])); sessionStatus.set(prior); },

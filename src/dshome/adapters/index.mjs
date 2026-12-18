@@ -62,27 +62,36 @@ export function createWorkspaceAdapter(ctx, sessionId) {
     const session = sessions?.binding?.(sessionId)?.session;
     const carrier = generation?.getSnapshot();
     if (!sessionId || !list || !panel || !carrier || carrier.signal?.aborted) fail('UNAVAILABLE');
-    const valid = () => !disposed && current() === sessionId && generation.getSnapshot() === carrier
+    const owner = () => !disposed && current() === sessionId && generation.getSnapshot() === carrier
       && !carrier.signal?.aborted && session?.sessionId === sessionId
       && sessions.binding(sessionId)?.session === session
-      && session.getSnapshot().sessionId === sessionId && session.getSnapshot().openState === 'open' && !session.getSnapshot().removed
-      && status?.getSnapshot().get(sessionId)?.pendingInteraction == null;
+      && session.getSnapshot().sessionId === sessionId && session.getSnapshot().openState === 'open' && !session.getSnapshot().removed;
+    const valid = () => owner() && status?.getSnapshot().get(sessionId)?.pendingInteraction == null;
     if (!valid()) fail('STALE');
-    return { session, carrier, valid };
+    return { session, carrier, valid, owner };
   }
 
   async function execute(request) {
-    const { session, carrier, valid } = capture();
+    const { session, carrier, valid, owner } = capture();
     const endpoint = mounts.get(ctx)?.endpoint;
     if (!endpoint?.remote?.run) fail('UNAVAILABLE');
     const abort = new AbortController();
     const signal = AbortSignal.any([abort.signal, epoch.signal, endpoint.signal, carrier.signal].filter(Boolean));
-    let saving = false;
+    let saving = false, interrupted = false, detached = false;
     const check = () => {
-      if (signal.aborted || !valid() || mounts.get(ctx)?.endpoint !== endpoint) fail(saving ? 'UNCERTAIN' : 'STALE');
+      if (signal.aborted || !valid() || mounts.get(ctx)?.endpoint !== endpoint) {
+        if (saving) fail('UNCERTAIN');
+        if (interrupted && !detached && owner() && mounts.get(ctx)?.endpoint === endpoint) fail('INTERRUPTED');
+        fail('STALE');
+      }
     };
     // Observe only in-flight operations, including a round trip A → B → A.
-    const sync = () => { if (!valid()) abort.abort(); };
+    const sync = () => {
+      if (valid()) return;
+      if (owner()) interrupted = true;
+      else detached = true;
+      abort.abort();
+    };
     const off = [generation, list, panel, session, status].filter(Boolean).map(source => source.subscribe(sync));
     async function invoke(cmd) {
       check();

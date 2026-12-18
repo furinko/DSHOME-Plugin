@@ -31,6 +31,66 @@ const setup = (overrides = {}) => {
   return { manager, store, leave, data, calls };
 };
 
+test('direct reveal switches panes without replaying discovery, duplicate opens or losing notes', async () => {
+  const pending = Promise.withResolvers(), reads = [];
+  const { store, calls } = setup({ read(path) { reads.push(path); return pending.promise; } });
+  store.newNote();
+  const note = active(store);
+  store.edit(note.id, 'unfinished');
+  assert.equal(store.snapshot().pane, 'editor');
+  store.drawer('layout');
+  const first = store.revealFiles();
+  store.revealFiles();
+  await first;
+  assert.equal(store.snapshot().pane, 'files');
+  assert.equal(store.snapshot().drawer, '');
+  const job = store.open('readme');
+  await store.open('readme');
+  assert.deepEqual(reads, ['readme']);
+  pending.resolve(read('readme'));
+  await job;
+  assert.equal(store.snapshot().pane, 'editor');
+  store.revealFiles();
+  assert.equal(store.snapshot().pane, 'files');
+  assert.deepEqual(calls, [['create', 'A'], ['list', 'A', '']]);
+  store.select(note.id);
+  assert.equal(store.snapshot().pane, 'editor');
+  store.resumeFiles();
+  assert.equal(store.snapshot().pane, 'files');
+  store.resumeDocument(note.id);
+  assert.equal(store.snapshot().pane, 'editor');
+  assert.equal(active(store).text, 'unfinished');
+});
+
+test('resuming path input cancels a late open without replacing search text or the current pane', async () => {
+  const pending = Promise.withResolvers();
+  const { store } = setup({ read: () => pending.promise });
+  store.newNote();
+  const note = active(store);
+  await store.revealFiles();
+  const job = store.open('late');
+  store.cancelOpen();
+  store.query('新');
+  pending.resolve(read('late'));
+  await job;
+  assert.equal(store.snapshot().pane, 'files');
+  assert.equal(store.snapshot().query, '新');
+  assert.equal(store.snapshot().opening, '');
+  assert.equal(active(store), note);
+});
+
+test('a rejected listing is not replayed on reveal and an explicit retry can recover', async () => {
+  let count = 0;
+  const { store } = setup({ list: () => ++count === 1 ? fail('DENIED') : folder() });
+  await store.revealFiles();
+  await store.revealFiles();
+  assert.equal(store.snapshot().feedback.word, 'DENIED');
+  assert.equal(count, 1);
+  await store.browse();
+  assert.equal(store.snapshot().feedback, null);
+  assert.equal(count, 2);
+});
+
 test('canvas allocates only actual file modules; layout settings and idle tools never reserve a pane', async () => {
   const { store, calls } = setup();
   assert.equal(store.isOpen(), false);

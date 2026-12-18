@@ -1,26 +1,48 @@
+import { seatWidth } from '../switch/index.mjs';
+
 // Only mounted with the expanded name. Keep the native collapse toggle and
 // logo button (including its drag region and New Session gesture) intact.
 export const brandCss = `
 .dh-home-signature {
-  display:inline-flex; align-items:baseline; gap:6px; min-width:0; max-width:100%;
+  --dh-word:color-mix(in srgb,var(--dsw-alias-brand-primary) 52%,var(--dsw-alias-label-primary));
+  display:inline-flex; align-items:center; gap:3px; min-width:0; max-width:100%;
   white-space:nowrap; line-height:1; letter-spacing:normal; user-select:none;
 }
 .dh-home-signature .dh-home-word {
-  flex:none; font-size:18px; font-weight:600; letter-spacing:.04em;
-  color:var(--dsw-alias-brand-primary);
+  display:grid; align-items:center; flex:0 1 auto; width:74px; min-width:0; text-align:left;
+  font-size:14px; font-weight:650; letter-spacing:normal;
+  color:var(--dh-word);
 }
+.dh-home-word > .dh-home-face {
+  grid-area:1/1; min-width:0; overflow:hidden; text-overflow:ellipsis; opacity:1; filter:opacity(1);
+}
+.dh-home-word > .dh-home-face[aria-hidden=true] {opacity:0; filter:opacity(0)}
+.dh-home-word > .dh-home-face[data-compact=true] {font-size:12px}
 .dh-home-signature .dh-home-version {
-  min-width:0; padding:2px 6px; border-radius:999px; overflow:hidden; text-overflow:ellipsis;
+  flex:none; box-sizing:border-box; width:44px; text-align:center; padding:2px 0; border-radius:5px; pointer-events:auto;
   background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary);
-  font:500 10px/1 ui-monospace,monospace;
+  font:500 10.5px/1.25 ui-monospace,monospace; font-variant-numeric:tabular-nums;
 }
-@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+/* Only the non-interactive reservation lives inside the native brand. The
+   rules go away with it: absent a brand, keep the HOC control in its own row. */
+@supports (position-anchor:--dh-home-switch) and (left:anchor(left)) {
+  .dh-home-anchor {display:block; flex:none; width:${seatWidth}px; height:24px; anchor-name:--dh-home-switch}
+  .dh-mode-seat[data-brand-seat=true] {
+    position:absolute; position-anchor:--dh-home-switch; position-visibility:anchors-visible;
+    left:anchor(left); top:calc(anchor(center) - 15px); z-index:1;
+  }
+}
+/* Squaring each face's contribution keeps the crossover faint (25% each).
+   Identical timing preserves complementary progress even on rapid reversals. */
+@media (prefers-reduced-motion:no-preference) {
+  .dh-home-word > .dh-home-face {transition:opacity 180ms ease-in-out, filter 180ms ease-in-out}
+}
+@media (hover:hover) and (prefers-reduced-motion:no-preference) and (forced-colors:none) {
   @supports (background-clip:text) {
-    .dh-home-signature .dh-home-word {
-      background-image:linear-gradient(100deg,var(--dsw-alias-brand-primary) 40%,
-        rgba(214,228,255,.95) 50%,var(--dsw-alias-brand-primary) 60%);
+    .dh-home-signature:hover .dh-home-face {
+      background-image:linear-gradient(100deg,var(--dh-word) 40%,var(--dsw-alias-label-primary) 50%,var(--dh-word) 60%);
       background-size:260% 100%; background-position:180% 0; background-clip:text;
-      -webkit-text-fill-color:transparent; animation:dh-home-sweep 3.5s linear infinite;
+      -webkit-text-fill-color:transparent; animation:dh-home-sweep 1.1s ease-out 1;
     }
   }
 }
@@ -46,16 +68,19 @@ export const conversationCss = `
 @scope ([data-conversation-content][data-conversation-variant="main"])
   to ([data-conversation-content],[data-composer-seat]) {
   ${chat} ${cards} {
-    box-sizing:border-box; border-radius:16px;
-    background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l2);
-    box-shadow:var(--dsw-elevation-soft,none);
+    box-sizing:border-box; border-radius:12px;
+    background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1);
   }
   ${chat} ${plate} {padding:10px 14px}
   ${chat} ${think} {padding:8px 14px}
   ${chat} ${cards}:is(:hover,:focus-within) {
-    box-shadow:var(--dsw-elevation-soft,0 0 0 transparent),
-      0 0 0 1px color-mix(in srgb,var(--dsw-alias-brand-primary) 36%,transparent),
-      0 0 18px color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent);
+    border-color:var(--dsw-alias-border-l2);
+  }
+  ${chat} ${cards}:focus-within {
+    border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 60%,var(--dsw-alias-border-l2));
+  }
+  @media (forced-colors:active) {
+    ${chat} ${cards}:focus-within {border-color:Highlight}
   }
   ${chat} ${think}:not([data-expanded]) {height:auto; contain:layout}
   ${chat} ${think}[data-expanded] [data-open] > [data-disclosure-header],
@@ -73,21 +98,15 @@ export const conversationCss = `
 // the Host's geometry or aliases. The scene and project share the same plate.
 export const themeCss = `
 .dh-studio {
-  --dh-canvas:color-mix(in srgb,var(--dh-base) 95%,var(--dh-ink));
-  --dh-wash:color-mix(in srgb,var(--dh-base) 88%,var(--dh-accent));
-  --dh-radius:16px;
-  --dh-shadow:0 2px 7px color-mix(in srgb,var(--dh-ink) 4%,transparent);
+  --dh-canvas:color-mix(in srgb,var(--dh-base) 97%,var(--dh-ink));
+  --dh-wash:color-mix(in srgb,var(--dh-base) 90%,var(--dh-accent));
+  --dh-radius:12px;
+  --dh-shadow:none;
 }
-.dh-studio .dh-studio-brand {letter-spacing:.04em; color:var(--dh-strong)}
-.dh-studio .dh-studio-brand svg {background:var(--dh-wash); border-radius:8px}
-.dh-studio .dswh-stage .dswh-block,.dh-studio .dshome-ws .ws-card,.dh-studio .dswh-stage > .dswh-empty {
-  background:var(--dh-surface); border-color:var(--dh-edge);
+.dh-studio .dswh-stage .dswh-block,.dh-studio .dshome-ws .ws-card {
+  background:var(--dh-surface); border-color:var(--dh-line);
 }
 .dh-studio .dswh-stage .dswh-block:focus-within,.dh-studio .dshome-ws .ws-card:focus-within {
   border-color:color-mix(in srgb,var(--dh-accent) 58%,var(--dh-line));
-}
-.dh-studio .dswh-stage .dswh-block:hover,.dh-studio .dshome-ws .ws-card:hover {
-  box-shadow:var(--dh-shadow),0 0 0 1px color-mix(in srgb,var(--dh-accent) 36%,transparent),
-    0 0 18px color-mix(in srgb,var(--dh-accent) 14%,transparent);
 }
 `;

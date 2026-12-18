@@ -30,6 +30,11 @@ export function scrub(map, y, grab) {
   return map.travel > 0 ? map.range * clamp((y - grab) / map.travel, 1) : 0
 }
 
+// A resize or prepend can invalidate the grab before its next frame paints.
+export function rollback(start, map, liveRange) {
+  return start.range === liveRange && start.range === map.range && start.view === map.view ? start.top : null
+}
+
 export function wheelPixels(event, page, line) {
   if (event.ctrlKey || event.metaKey || !Number.isFinite(event.deltaY)) return 0
   const unit = event.deltaMode === 1 ? (line > 0 ? line : 16) : event.deltaMode === 2 ? page : 1

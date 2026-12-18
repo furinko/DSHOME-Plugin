@@ -13,8 +13,24 @@ const paths = {
   refresh: 'M20 6v6h-6M4 18v-6h6M5 8a8 8 0 0 1 15 4M4 12a8 8 0 0 0 15 4',
   compare: 'M8 4H3v16h5M16 4h5v16h-5M8 12h8M13 9l3 3-3 3',
   close: 'M6 6l12 12M6 18 18 6',
+  back: 'M20 12H4M10 6l-6 6 6 6',
   more: 'M5 12h.4m6.6 0h.4m6.6 0h.4',
 };
+
+export const composing = event => event.isComposing || event.nativeEvent?.isComposing ||
+  event.keyCode === 229 || event.nativeEvent?.keyCode === 229;
+
+// Move only focus; Enter/Space remain native activation. In particular, arrow
+// navigation never starts discovery, opens a file or selects another draft.
+export function moveButton(e, vertical = false) {
+  if (composing(e) || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey ||
+      e.target.parentElement !== e.currentTarget) return;
+  const target = e.key === (vertical ? 'ArrowUp' : 'ArrowLeft') ? e.target.previousElementSibling
+    : e.key === (vertical ? 'ArrowDown' : 'ArrowRight') ? e.target.nextElementSibling
+    : e.key === 'Home' ? e.currentTarget.firstElementChild
+    : e.key === 'End' ? e.currentTarget.lastElementChild : null;
+  if (target && !target.disabled) { e.preventDefault(); e.stopPropagation(); target.focus(); }
+}
 
 export function controls(h, tr) {
   function icon(name, size = 16) {
@@ -25,19 +41,22 @@ export function controls(h, tr) {
   function button(word, glyph, onClick, props = {}, compact = false) {
     const label = tr(word);
     return h('button', { type: 'button', title: label, 'aria-label': label, onClick, ...props },
-      glyph && icon(glyph), !compact && label);
+      glyph && icon(glyph), typeof compact === 'string'
+        ? [h('span', { key: 'full', className: 'ws-full' }, label),
+          h('span', { key: 'short', className: 'ws-short' }, tr(compact))]
+        : !compact && label);
   }
   return { icon, button };
 }
 
 // A browser download is a request for a copy, not proof of a save.
-export function download(node, name, text, report) {
+export function download(node, name, text, report, receipt = 'exported') {
   try {
     const a = node.ownerDocument.createElement('a');
     a.download = name;
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
     a.href = url;
     try { a.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-    report('exported');
+    report(receipt);
   } catch { report('downloadFailed', true); }
 }
