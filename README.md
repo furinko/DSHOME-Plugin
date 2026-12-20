@@ -1,41 +1,31 @@
 # DSHOME-Plugin
 
-## Current local candidate: 聊天保持、统一开关、侧栏泄漏修复
+## 左侧栏模式控件：同行并排的单按钮拨动切换（当前源码）
 
-聊天恢复上轮品牌改动前的布局与原生按钮表现；两种模式的拨片开关统一固定右上角。鲸鱼品牌只显示在工作台顶部，修复收起侧栏的文字/图标透出。独立候选，未部署；见 [行为与验证边界](docs/CHAT-PRESERVE-2026-11-02.md)。
+展开左侧会话栏后，原生「新建会话」按钮保留余下宽度，右侧 8px 间距处同行并排一枚 104×38 的「聊天／工作台」（英文 Chat／Desk）单拨动按钮，两者同顶同底。整个按钮就是同一个原生按钮热区：软品牌淡底、一条冷板岩边线，白纸片（深色为抬高的海军蓝片）随当前模式滑到一侧；两个标签始终可见，选中标签改用 DSHOME 字标墨蓝、字重 600，字前带一颗 5px 同色墨点，未选标签为次级墨色。点击已选侧、未选侧、纸片、内边距或外侧扩展带任意位置都会翻转到另一模式；双击是两次独立按下，按住鼠标未抬起不切换。聚焦后按 Space / Enter 每次按下切换一次，不再有方向键或 Home／End 漫游。没有状态提示时实时状态区仅对读屏可见、不占高，包装高约 41px；有提示时在工具栏下方另起整行并可在宽度内换行，不挤压按钮或原生「新建会话」。没有原生新建会话行时回退为同一 104×38 按钮的内联形态，状态提示仅对读屏可见。原生品牌行、折叠按钮与版本号保持不变，左栏收起时只保留原生入口。
 
-## Current local candidate: 常驻鲸鱼品牌与拨动开关
+以下 2026-11-02 的候选记录为历史资料，不再代表当前源码。
 
-操作区上方常驻 Logo 与“鲸鱼工作台”，旁边为聊天/工作台拨动开关；左侧仅保留工具入口。位置稳定，支持键盘，复用现有标题行并在窄窗避让。源码候选，未部署；见 [验证与限制](docs/BRAND-SWITCH-2026-11-02.md)。
-
-## Current local candidate: 本机文件夹、格式预览与鲸鱼窄工具栏
+## Historical candidate: 本机文件夹、格式预览与鲸鱼窄工具栏
 
 左侧保留鲸鱼 Logo，工作区/会话收进抽屉；模块栏合并、操作区可专注放大。本机文件与文件夹分开添加，支持常用格式本地预览。完整 Office 编辑尚未实现。独立候选，未部署；见 [能力、证据与限制](docs/LOCAL-FORMATS-NAVIGATION-2026-11-02.md)。
 
-## Current local candidate: 文件树与拖动交互整理
+## Historical candidate: 文件树与拖动交互整理
 
 本机文件融入文件树；操作区拖入与原生聊天附件分流；模块使用指针拖动、距离阈值、落点与跟随提示、Esc 取消。参考淋雨家工作台的文件/预览分工与紧凑标题。独立候选，未部署；见 [范围与验证](docs/FILES-DOCKING-2026-11-02.md)。
 
-## Current local candidate: 直接拖动与本机文件
+## Historical candidate: 直接拖动与本机文件
 
 模块标题和标签可直接停靠；本机文本文件可选择或拖入，具有浏览器写入句柄时保存回原文件，否则明确导出副本。独立候选，未部署。请阅读 [能力与验证边界](docs/DRAG-LOCAL-FILES-2026-11-02.md)。
 
-## Current local candidate: 日常交互优化
+## Historical candidate: 日常交互优化
 
 打开文件、搜索操作和新建内容直接可达；布局管理集中到一个入口，标签带独立关闭按钮，焦点与冲突措辞整理。独立候选，未装载。范围、证据与限制见 [交互优化记录](docs/INTERACTION-2026-11-02.md)。
 
 
-## Current local candidate: fixed Chat / Workbench switch and mode-aware brand
+## Historical 2026-11-02 records: early mode-switch candidates (superseded)
 
-The **聊天 / 工作台** buttons now share one root-owned, top-right position and one stable DOM node across modes, sessions, narrow panes and global pages. No dedicated mode row is added. The sidebar brand reads **DSHOME** in Chat and **鲸鱼工作台** in Workbench, reverting when switched back; internal mode IDs and storage keys are unchanged.
-
-This refinement is **source-only, not loaded**. Actual SDK/Chromium tests cover matching coordinates, no control overlap, conditional branding and retained document/web/chat drafts. See [evidence and limits](docs/FIXED-MODE-BRAND-2026-11-02.md). Earlier acceptance and source-stage notes below do not accept this refinement.
-
-## Previous source-stage record: inline mode switch
-
-The original/workbench mode switch now shares the existing native conversation utilities (Hero options for blank sessions) or the workspace header. The separate 52px shell toolbar is removed, and the product-facing workbench title is **鲸鱼工作台**. Global pages retain a compact fallback, without a new layout row. Mode IDs and persisted layout keys are unchanged.
-
-This 2026-11-02 candidate is **source-only, not loaded**. Focused SDK/Chromium geometry and switching checks pass; broad Windows regressions still include symlink and PTY-cleanup failures. Previous Linux acceptance below does **not** accept this change. See [scope, evidence and remaining limits](docs/WHALE-TOOLBAR-2026-11-02.md).
+Earlier notes here described experimental switch placements and an inline header switch; those candidates were never the current production layout and are preserved in git history only. The current source places the single 104×38 toggle button beside the native New Session button on the same toolbar row in the expanded left sidebar, as described at the top of this file. Historical limits and verification notes remain in [fixed-mode record](docs/FIXED-MODE-BRAND-2026-11-02.md), [toolbar record](docs/WHALE-TOOLBAR-2026-11-02.md) and [chat-preserve record](docs/CHAT-PRESERVE-2026-11-02.md); they do not accept the current source.
 
 ## Previous baseline: whole-window modular workbench
 

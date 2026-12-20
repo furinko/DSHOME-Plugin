@@ -121,18 +121,65 @@ async function context(t, f) {
   return { ctx, model, core, names, dictionaries, calls, theme, adopt, original };
 }
 
-test('source switch: SDK React keeps both prints below a single native control; receipts ride the grip', () => {
-  for (const [locale, left, right] of [[uiZh, '聊天', '工作台'], [uiEn, 'Chat', 'Desk']]) {
+test('source switch: SDK React renders one native pressed button with decorative thumb/labels/badge and a sibling live status', () => {
+  for (const [locale, left, right, name] of [[uiZh, '聊天', '工作台', '模式：聊天／工作台'], [uiEn, 'Chat', 'Desk', 'Mode: Chat / Desk']]) {
     const Switch = createModeSwitch(React, translator(key => locale[key]));
-    for (const selected of [false, true, false, true]) for (const ready of [true, false]) {
-      const [, button] = Switch({ selected, ready, inserted: true, lost: !ready }).props.children;
-      assert.equal(button.type, 'button'); assert.equal(button.props['aria-checked'], selected && ready);
-      const track = React.Children.only(button.props.children);
-      assert.equal(track.props['aria-hidden'], true);
-      const [chat, desk, grip] = track.props.children;
-      assert.deepEqual([chat.props.children, desk.props.children], [left, right]);
-      assert.match(chat.props.className, /dh-mode-chat/); assert.match(desk.props.className, /dh-mode-desk/);
-      assert.equal(grip.props.children[1].props.children, ready ? '✓' : '!');
+    for (const selected of [false, true, false, true]) for (const ready of [true, false]) for (const inserted of [true, false]) {
+      for (const inline of [false, true]) {
+        const tree = Switch({ selected, ready, inserted, lost: !ready, inline });
+        assert.equal(tree.type, React.Fragment);
+        const [seat, status] = React.Children.toArray(tree.props.children);
+        assert.equal(seat.type, 'span'); assert.equal(seat.props.className, 'dh-mode-seat');
+        assert.equal(seat.props['data-inline'], inline ? 'true' : undefined);
+        assert.equal(seat.props.role, undefined); assert.equal(seat.props['aria-label'], undefined);
+        const [style, btn] = React.Children.toArray(seat.props.children);
+        assert.equal(style.type, 'style');
+        assert.equal(btn.type, 'button'); assert.equal(btn.props.type, 'button'); assert.equal(btn.props.className, 'dh-mode-button');
+        const mode = ready && selected ? 'desk' : 'chat';
+        assert.equal(btn.props['data-mode'], mode);
+        assert.equal(btn.props['aria-pressed'], mode === 'desk');
+        assert.equal(btn.props['aria-label'], name); assert.equal(btn.props['aria-label'], locale.whaleModeLabel);
+        assert.equal(btn.props.disabled, !ready);
+        assert.equal(btn.props.role, undefined); assert.equal(btn.props['aria-checked'], undefined);
+        const chunks = [];
+        if (!ready) chunks.push(locale.whaleLost);
+        if (inserted) chunks.push(locale.whaleInserted);
+        const statusText = chunks.join(' ');
+        const suffix = [inserted ? locale.whaleInsertedShort : '', statusText].filter(Boolean).join(' ');
+        const expectedDesc = (mode === 'desk' ? locale.whaleModeDeskNext : locale.whaleModeChatNext) + (suffix ? ' ' + suffix : '');
+        assert.equal(btn.props['aria-description'], expectedDesc); assert.equal(btn.props.title, expectedDesc);
+        assert.equal(typeof btn.props.onClick, 'function'); assert.equal(typeof btn.props.onKeyDown, 'function');
+        const btnKids = React.Children.toArray(btn.props.children);
+        assert.ok(btnKids.length === 2 || btnKids.length === 3);
+        const thumb = btnKids[0], labels = btnKids[1], badge = btnKids[2];
+        assert.equal(thumb.type, 'span'); assert.equal(thumb.props.className, 'dh-mode-thumb'); assert.equal(thumb.props['aria-hidden'], true);
+        assert.equal(React.Children.count(thumb.props.children), 0);
+        assert.equal(labels.type, 'span'); assert.equal(labels.props.className, 'dh-mode-labels');
+        const labelSpans = React.Children.toArray(labels.props.children);
+        assert.equal(labelSpans.length, 2);
+        assert.deepEqual(labelSpans.map(span => [span.type, span.props.className, span.props['data-mode'], span.props.children]), [
+          ['span', 'dh-mode-label', 'chat', left], ['span', 'dh-mode-label', 'desk', right],
+        ]);
+        const expectedBadge = !ready ? '!' : inserted ? '✓' : '';
+        if (expectedBadge) {
+          assert.equal(badge.type, 'span'); assert.equal(badge.props.className, 'dh-mode-badge');
+          assert.equal(badge.props['aria-hidden'], true); assert.equal(badge.props.children, expectedBadge);
+        } else {
+          assert.equal(badge, undefined);
+        }
+        assert.equal(status.type, 'span'); assert.equal(status.props.className, 'dh-mode-status');
+        assert.equal(status.props.role, 'status'); assert.equal(status.props['aria-live'], 'polite'); assert.equal(status.props['aria-atomic'], 'true');
+        assert.equal(status.props['data-inline'], inline ? 'true' : undefined);
+        if (statusText) {
+          const [glyph, text] = React.Children.toArray(status.props.children);
+          assert.equal(glyph.props.className, 'dh-mode-status-glyph'); assert.equal(glyph.props['aria-hidden'], true);
+          assert.equal(glyph.props.children, !ready ? '!' : '✓');
+          assert.equal(text.props.className, 'dh-mode-status-text');
+          assert.equal(text.props.children, statusText);
+        } else {
+          assert.equal(React.Children.count(status.props.children), 0);
+        }
+      }
     }
   }
 });
@@ -149,12 +196,9 @@ test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior
   const active = name => core.entriesOfSlot(name)[0]?.component;
   for (const name of branding) assert.equal(core.entriesOfSlot(name)[0].options.priority, -1);
   const signature = active(branding[1])({}).props.children;
-  const [, word, badge, anchor] = signature(false).props.children;
+  const [, word, badge] = signature(false).props.children;
   assert.equal(word.key, null);
   assert.equal(badge.props.children, 'v0.5.0');
-  assert.equal(anchor.props.className, 'dh-home-anchor');
-  assert.equal(anchor.type, 'span');
-  assert.equal(anchor.props.onClick, undefined);
   const [, studio, sameBadge] = signature(true).props.children;
   assert.equal(studio.key, word.key);
   for (const [slot, desk] of [[word, false], [studio, true]]) {
@@ -165,11 +209,13 @@ test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior
   const layer = active('sidebar.session.action');
   const children = React.createElement('button', { type: 'button', onClick: assert.fail }, 'new');
   assert.equal(layer({ children, wide: false }), children);
-  const peers = layer({ children, wide: true }).props.children;
+  const wrap = layer({ children, wide: true });
+  assert.equal(wrap.type, 'div'); assert.equal(wrap.props.className, 'dh-mode-session');
+  const peers = wrap.props.children;
   assert.equal(peers.length, 2); assert.equal(peers[0], children);
   assert.equal(typeof peers[1].type, 'function');
   assert.equal(badge.props.title, `v${JSON.parse(readFileSync(join(bundle, 'package.json'), 'utf8')).version}`);
-  assert.equal(Object.keys(tokens).length, 22);
+  assert.equal(Object.keys(tokens).length, 39);
   for (const mode of ['light', 'dark']) {
     adopt(mode);
     const { active } = theme.getTheme();
@@ -205,6 +251,25 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   assert.equal(dictionaries.get('en').whaleStudioEntry, 'Workbench');
   assert.equal(dictionaries.get('zh').whaleStudioName, '鲸鱼工作台');
   assert.equal(dictionaries.get('en').whaleStudioName, 'Whale Desk');
+  assert.equal(dictionaries.get('zh').whaleMode, '模式'); assert.equal(dictionaries.get('en').whaleMode, 'Mode');
+  assert.equal(dictionaries.get('zh').whaleModeLabel, '模式：聊天／工作台');
+  assert.equal(dictionaries.get('en').whaleModeLabel, 'Mode: Chat / Desk');
+  assert.equal(dictionaries.get('zh').whaleModeChatNext, '当前模式：聊天。按一下切换到鲸鱼工作台。');
+  assert.equal(dictionaries.get('en').whaleModeChatNext, 'Current mode: Chat. Press to switch to Whale Desk.');
+  assert.equal(dictionaries.get('zh').whaleModeDeskNext, '当前模式：鲸鱼工作台。按一下切换到聊天。');
+  assert.equal(dictionaries.get('en').whaleModeDeskNext, 'Current mode: Whale Desk. Press to switch to Chat.');
+  assert.equal(dictionaries.get('zh').whaleChatCurrent, '当前模式：聊天。');
+  assert.equal(dictionaries.get('en').whaleChatCurrent, 'Current mode: Chat.');
+  assert.equal(dictionaries.get('zh').whaleChatSwitch, '切换到聊天。');
+  assert.equal(dictionaries.get('en').whaleChatSwitch, 'Switch to Chat.');
+  assert.equal(dictionaries.get('zh').whaleDeskCurrent, '当前模式：鲸鱼工作台。');
+  assert.equal(dictionaries.get('en').whaleDeskCurrent, 'Current mode: Whale Desk.');
+  assert.equal(dictionaries.get('zh').whaleDeskSwitch, '切换到鲸鱼工作台。');
+  assert.equal(dictionaries.get('en').whaleDeskSwitch, 'Switch to Whale Desk.');
+  assert.equal(dictionaries.get('zh').whaleInsertedShort, '已插入。');
+  assert.equal(dictionaries.get('en').whaleInsertedShort, 'Inserted.');
+  assert.equal(dictionaries.get('zh').entryOffline, '鲸鱼连接不可用，请恢复连接后核对修订。');
+  assert.equal(dictionaries.get('en').entryOffline, 'Whale is disconnected. Check the revision after reconnecting.');
   for (const [language, words] of [['zh', progressZh], ['en', progressEn]]) {
     assert.ok(words.mapName && words.mapHint);
     for (const [key, text] of Object.entries(words)) assert.equal(dictionaries.get(language)[key], text);

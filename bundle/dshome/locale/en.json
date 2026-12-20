@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSHOME · Workbench",
-    "description": "DSHOME branding, light/dark colors and a chat minimap. Use the switch to the right of the version in the left sidebar to open Whale Desk or return to chat. Session navigation stays available; only the right tool panel is hidden. Open project files or create notes from the toolbar. Switch panes or view both beside a scene. Toolkit offers local documents, loaded turn excerpts and reminders. Save files and export drafts before closing. Do not enable alongside earlier builds or standalone Whale."
+    "description": "DSHOME branding, light/dark colors and a chat minimap. With the left sidebar expanded, a single 104×38 Chat / Desk toggle button sits beside New Session on the same row: click anywhere on the button to open Whale Desk or return to chat. A white paper thumb slides across the soft brand field, the selected label turns ink blue with a 5px ink pip, and both labels stay visible. The live status takes no space when empty and appears on its own row below the toolbar when there is a message. Session navigation stays available; only the right tool panel is hidden. Open project files or create notes from the toolbar. Switch panes or view both beside a scene. Toolkit offers local documents, loaded turn excerpts and reminders. Save files and export drafts before closing. Do not enable alongside earlier builds or standalone Whale."
   }
 }

@@ -22,8 +22,7 @@ function branding({ React, t, version, Mode }) {
         h('span', { className: 'dh-home-word' },
           h('span', { className: 'dh-home-face', 'aria-hidden': active }, t('whaleBrand', 'DSHOME')),
           h('span', { className: 'dh-home-face', 'aria-hidden': !active, 'data-compact': studio.length > 6 }, studio)),
-        badge && h('span', { className: 'dh-home-version', title: badge }, badge.split(/[-+]/, 1)[0]),
-        h('span', { className: 'dh-home-anchor', 'aria-hidden': true }));
+        badge && h('span', { className: 'dh-home-version', title: badge }, badge.split(/[-+]/, 1)[0]));
     });
   }
   return { Mark, Name };

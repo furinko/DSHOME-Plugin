@@ -1,5 +1,3 @@
-import { seatWidth } from '../switch/index.mjs';
-
 // Only mounted with the expanded name. Keep the native collapse toggle and
 // logo button (including its drag region and New Session gesture) intact.
 export const brandCss = `
@@ -23,15 +21,6 @@ export const brandCss = `
   background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary);
   font:500 10.5px/1.25 ui-monospace,monospace; font-variant-numeric:tabular-nums;
 }
-/* Only the non-interactive reservation lives inside the native brand. The
-   rules go away with it: absent a brand, keep the HOC control in its own row. */
-@supports (position-anchor:--dh-home-switch) and (left:anchor(left)) {
-  .dh-home-anchor {display:block; flex:none; width:${seatWidth}px; height:24px; anchor-name:--dh-home-switch}
-  .dh-mode-seat[data-brand-seat=true] {
-    position:absolute; position-anchor:--dh-home-switch; position-visibility:anchors-visible;
-    left:anchor(left); top:calc(anchor(center) - 15px); z-index:1;
-  }
-}
 /* Squaring each face's contribution keeps the crossover faint (25% each).
    Identical timing preserves complementary progress even on rapid reversals. */
 @media (prefers-reduced-motion:no-preference) {
@@ -53,17 +42,27 @@ export const brandCss = `
 `;
 
 // The host retains ownership of each row, all disclosure state, translation,
-// paging, sticky headers, and scroll follow. No forced click or DOM observer.
-// The scope ends at embedded conversations and at the native composer.
+// paging, sticky headers, and scroll follow. The scope ends at embedded
+// conversations and at the native composer.
 // Match one Seat, never both the Seat and its child command/checkpoint. A
 // running turn-process returns null but can still have an empty Slot anchor.
 const kinds = ['tool-call', 'context', 'system-prompt', 'command', 'manual-compaction', 'compaction', 'turn-process'];
+const kindList = `:is(${kinds.map(kind => `[data-chat-flow-kind="${kind}"]`).join(',')})`;
 const outer = ':not([data-chat-flow-kind] [data-chat-flow-kind])';
-const plate = `:is(${kinds.map(kind => `[data-chat-flow-kind="${kind}"]`).join(',')})${outer}` +
-  ':not([hidden],[data-turn-process-hidden],:empty,:has(> [data-slot="conversation.chat.node"]:empty))';
+const nonEmpty = ':not([hidden],[data-turn-process-hidden],:empty,:has(> [data-slot="conversation.chat.node"]:empty))';
+const plate = `${kindList}${outer}${nonEmpty}`;
 const think = `[data-chat-flow-kind="assistant-step"]${outer} [data-variant="think"][data-state]`;
 const cards = `:is(${plate},${think})`;
 const chat = '.dswh-frame > .dswh-original [data-conversation-scroll]';
+// Merge enhancement is driven by attributes written by src/dshome/ui/merge:
+// the controller turns each run of >=2 mergeable rows into one real summary
+// button inside the head row, and marks every member. No chained :has()
+// sibling selectors remain here; preview.22's shared-card chain is removed.
+// The boosted selectors only raise specificity above rc.4's long :not()
+// sibling-gap chains, so the overrides work without !important.
+const mergeScope = `${chat} [data-chat-flow]`;
+const mergeSummary = `${mergeScope} ${'[data-dshm-summary]'.repeat(6)}`;
+const mergeMember = `${mergeScope} ${'[data-dshm-member]'.repeat(6)}`;
 export const conversationCss = `
 @scope ([data-conversation-content][data-conversation-variant="main"])
   to ([data-conversation-content],[data-composer-seat]) {
@@ -73,6 +72,81 @@ export const conversationCss = `
   }
   ${chat} ${plate} {padding:10px 14px}
   ${chat} ${think} {padding:8px 14px}
+  /* One compact summary button per merged run. The visible card is its
+     ::before backdrop: it starts at the button and grows over the flat detail
+     rows by --dshm-details (their measured height, 0 when collapsed), so the
+     whole run is one continuous rounded card while every detail row stays
+     transparent and borderless. The button isolates its own stacking context
+     (z-index:0 + isolation:isolate) so the negative-z backdrop paints above
+     host/page ancestor backgrounds yet below the button's own text; with
+     z-index:auto an opaque rc.4 conversation root background covers it.
+     The backdrop is pointer-events:none, and every non-head member plus the
+     head's native content gets its own z-index:1 layer: native detail text
+     and expanded bodies must paint above the backdrop, and hover/click there
+     must reach the native content rather than the summary button. */
+  ${mergeSummary} {
+    position:relative; z-index:0; isolation:isolate; box-sizing:border-box; display:flex; align-items:center; gap:6px;
+    width:calc(100% + 28px); height:34px; min-height:34px; max-height:34px;
+    margin:-10px -14px 0; padding:0 14px; appearance:none; -webkit-appearance:none;
+    border:0; border-radius:12px; background:none; color:var(--dsw-alias-label-secondary);
+    font:inherit; font-size:var(--dsh-content-font-size-secondary,13px);
+    line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));
+    text-align:left; cursor:pointer; user-select:none; overflow:visible;
+  }
+  ${mergeSummary}::before {
+    content:""; position:absolute; z-index:-1; pointer-events:none; top:0; right:0; left:0;
+    height:calc(100% + var(--dshm-details,0px));
+    box-sizing:border-box; border:1px solid var(--dsw-alias-border-l1); border-radius:12px;
+    background:var(--dsw-alias-bg-layer-1);
+  }
+  ${mergeSummary} [data-dshm-arrow] {
+    display:inline-flex; align-items:center; justify-content:center; flex:none; width:14px; height:14px;
+    color:var(--dsw-alias-label-tertiary);
+  }
+  ${mergeSummary} [data-dshm-arrow] svg { display:block; width:12px; height:12px; transform-origin:50% 50%; }
+  ${mergeSummary}[aria-expanded="true"] [data-dshm-arrow] svg { transform:rotate(90deg); }
+  ${mergeSummary} [data-dshm-summary-text] {
+    flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    font-weight:500; font-variant-numeric:tabular-nums; color:var(--dsw-alias-label-secondary);
+  }
+  @media (hover:hover) {
+    ${mergeSummary}:hover::before {
+      border-color:var(--dsw-alias-border-l2);
+      background-color:var(--dsw-alias-bg-layer-2);
+      background-image:linear-gradient(var(--dsw-alias-interactive-bg-hover),var(--dsw-alias-interactive-bg-hover));
+    }
+    ${mergeSummary}:hover [data-dshm-summary-text] { color:var(--dsw-alias-label-primary); }
+  }
+  ${mergeSummary}:focus-visible {
+    outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 72%,var(--dsw-alias-label-primary));
+    outline-offset:-2px;
+  }
+  ${mergeSummary}:focus-visible::before { border-color:var(--dsw-alias-border-l2); }
+  /* Flat details: every non-head member loses its own card chrome and gap.
+     The head keeps the summary button as its first child and keeps the host's
+     own row gap; the button's negative margins pull it over the head padding. */
+  ${mergeMember}:not([data-dshm-head]) {
+    position:relative; z-index:1;
+    box-sizing:border-box; margin:0; border:0; border-radius:0; background:transparent; padding:6px 14px;
+  }
+  ${mergeMember}[data-dshm-collapsed]:not([data-dshm-head]) {
+    height:0; min-height:0; max-height:0; margin:0; padding:0; overflow:hidden;
+    border:0; border-radius:0; background:transparent;
+  }
+  ${mergeMember}[data-dshm-head] {
+    box-sizing:border-box; border:0; border-radius:0; background:transparent;
+    height:auto; max-height:none; padding:10px 14px 6px; overflow:visible;
+  }
+  ${mergeMember}[data-dshm-head][data-dshm-collapsed] {
+    height:34px; min-height:34px; max-height:34px; padding:10px 14px; overflow:hidden;
+  }
+  /* The button is in normal flow above the head's native content; the slot is
+     display:contents, so lift both the slot's native root and any direct
+     non-summary child. This keeps head details above the button's backdrop. */
+  ${mergeMember}[data-dshm-head] > :not([data-dshm-summary]),
+  ${mergeMember}[data-dshm-head] > :not([data-dshm-summary]) > * {
+    position:relative; z-index:1;
+  }
   ${chat} ${cards}:is(:hover,:focus-within) {
     border-color:var(--dsw-alias-border-l2);
   }
@@ -81,6 +155,9 @@ export const conversationCss = `
   }
   @media (forced-colors:active) {
     ${chat} ${cards}:focus-within {border-color:Highlight}
+    ${mergeSummary}::before {border:1px solid CanvasText; background:Canvas; background-image:none}
+    ${mergeSummary}:hover::before {border-color:Highlight; background:Canvas; background-image:none}
+    ${mergeSummary}:focus-visible {outline:2px solid Highlight; outline-offset:-2px}
   }
   ${chat} ${think}:not([data-expanded]) {height:auto; contain:layout}
   ${chat} ${think}[data-expanded] [data-open] > [data-disclosure-header],

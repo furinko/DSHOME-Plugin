@@ -2,8 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createProgress, progressZh, progressEn, locationText } from '../../../src/dshome/progress/index.mjs'
-import { batch, category, geometry, hit, jump, keyTarget, position, project, rollback, scrub, wheelPixels } from '../../../src/dshome/progress/model.mjs'
+import { createProgress, progressZh, progressEn, locationText, reading } from '../../../src/dshome/progress/index.mjs'
+import { batch, category, dragInput, dragLayout, dragMode, drawingIndex, geometry, hit, jump, keyTarget, measuredWindow, position, project, rollback, scrub, wheelPixels } from '../../../src/dshome/progress/model.mjs'
 import { css } from '../../../src/dshome/progress/styles.mjs'
 import { tokens } from '../../../src/dshome/theme/palette.mjs'
 
@@ -163,6 +163,318 @@ test('only dirty batches measure; no idle animation or stale callbacks after dis
   assert.equal(scheduled.length, 4)
 })
 
+test('drag uses the latest point in the shared drawing batch; release flushes once, cancellation drops it', () => {
+  const frames = [], seeks = [], draws = []
+  const queue = batch(fn => frames.push(fn), () => {}, (first, structure) => {
+    motion.flush()
+    draws.push([first, structure, seeks.at(-1)])
+  })
+  const motion = dragInput(() => queue.request(), y => seeks.push(y))
+  motion.start(20)
+  motion.flush(20) // a click already jumped on pointerdown
+  assert.deepEqual(seeks, [])
+  motion.move(25); motion.move(35); queue.request(14, true); motion.move(40)
+  assert.equal(frames.length, 1)
+  assert.deepEqual(seeks, [])
+  frames.shift()()
+  assert.deepEqual(draws, [[14, true, 40]])
+  motion.move(60); motion.flush(70); motion.clear() // up before the next frame
+  frames.shift()()
+  assert.deepEqual(seeks, [40, 70])
+  motion.start(10); motion.move(80); motion.clear() // Esc, cancel, capture loss or blur
+  frames.shift()()
+  assert.deepEqual(seeks, [40, 70])
+  motion.start(90); motion.move(120); queue.dispose(); motion.clear()
+  frames.shift()()
+  assert.deepEqual(seeks, [40, 70])
+  assert.equal(draws.length, 3)
+})
+
+test('long drag: one seek per moving frame and a bounded SVG window, at both input rates', t => {
+  const m = geometry(1200, 610000, 200)
+  const rows = Array.from({ length: 6000 }, (_, i) => ({
+    bar: project({ top: i * 100, height: 90, label: ['mapAnswer', 'mapTool', 'mapYou'][i % 3] }, m, 36),
+  }))
+  const picture = drawingIndex(rows)
+  // preview.13 used the complete paths on every transform and scrubbed on
+  // every sample. Compare the same projected marks and coordinates, not FPS.
+  const full = [[], [], []]
+  for (const { bar } of rows) full[bar.lane].push(bar.path)
+  const original = full.map(lane => lane.join(''))
+  const count = paths => paths.join('').split('M').length - 1
+  assert.equal(count(original), 6000)
+  for (const samples of [1, 8]) {
+    const frames = [], old = [], seeks = []
+    const queue = batch(fn => frames.push(fn), () => {}, () => motion.flush())
+    const motion = dragInput(() => queue.request(), y => seeks.push(scrub(m, y, 20)))
+    motion.start(20)
+    let peak = 0, pages = 0, last
+    for (let f = 0; f < 120; f++) {
+      for (let s = 1; s <= samples; s++) {
+        const y = 20 + m.travel * (f + s / samples) / 120
+        old.push(scrub(m, y, 20))
+        motion.move(y)
+      }
+      assert.equal(frames.length, 1)
+      frames.shift()()
+      assert.equal(seeks.length, f + 1)
+      assert.equal(seeks[f], old.at(-1))
+      const { offset } = position(m, seeks[f])
+      const paths = picture.paths(offset, m.strip)
+      if (paths !== last) pages++
+      last = paths
+      peak = Math.max(peak, count(paths))
+      for (const { bar } of rows) {
+        if (bar.bottom >= offset && bar.top <= offset + m.strip) assert.ok(paths[bar.lane].includes(bar.path))
+      }
+    }
+    motion.flush(20 + m.travel)
+    assert.equal(seeks.length, 120)
+    assert.equal(seeks.at(-1), m.range)
+    assert.ok(peak < 400 && pages < 60)
+    t.diagnostic(`${samples} samples/frame: seek calls ${old.length} -> ${seeks.length}; max SVG subpaths ${count(original)} -> ${peak}; ${pages} pages / 120 frames`)
+  }
+})
+
+test('buffered transforms equal the original per frame through page changes, reversals and resize', () => {
+  const map = geometry(1030, 850300, 160)
+  const rows = Array.from({ length: 3300 }, (_, i) => ({ bar: project({ top: i * 250, height: 215, label: 'mapYou' }, map, 26) }))
+  const picture = drawingIndex(rows)
+  const seeks = []
+  const motion = dragInput(() => {}, y => {
+    const top = scrub(map, y, 7)
+    seeks.push(top)
+    return top
+  })
+  motion.start(-1)
+  for (const fraction of [0, 0.001, 0.01, 0.7, 0.65, 1, 0.95, 0.34, 0]) {
+    const y = 7 + fraction * map.travel
+    motion.move(y - 1); motion.move(y)
+    assert.equal(motion.pending, y)
+    const top = motion.flush()
+    assert.equal(top, seeks.at(-1))
+    assert.equal(motion.pending, null)
+    assert.equal(motion.flush(), undefined)
+    const { offset } = position(map, top)
+    for (const strip of [map.strip, 151]) {
+      const paths = picture.paths(offset, strip)
+      const shift = picture.shift(offset)
+      assert.ok(shift <= 0 && shift >= -2 * strip)
+      near(-picture.origin + shift, -offset)
+      for (const { bar } of rows) {
+        if (bar.bottom >= offset && bar.top <= offset + strip) assert.ok(paths[bar.lane].includes(bar.path))
+      }
+    }
+  }
+  assert.equal(seeks.length, 9)
+})
+
+test('live pages spend their overscan ahead of motion without dropping tall marks or reversing late', t => {
+  const m = geometry(1200, 610000, 200)
+  const rows = Array.from({ length: 6000 }, (_, i) => ({
+    bar: project({ top: i * 100, height: i === 369 ? 80000 : 90, label: ['mapTool', 'mapYou', 'mapAnswer'][i % 3] }, m, 36),
+  }))
+  const run = (live, steps) => {
+    const picture = drawingIndex(rows)
+    let previous = [], writes = 0, chars = 0
+    for (const fraction of steps) {
+      const { offset } = position(m, m.range * fraction)
+      const paths = picture.paths(offset, m.strip, live)
+      const shift = picture.shift(offset)
+      near(-picture.origin + shift, -offset)
+      assert.ok(shift <= 0 && shift >= -2 * m.strip)
+      for (let i = 0; i < paths.length; i++) {
+        if (paths[i] !== previous[i]) { writes++; chars += paths[i].length }
+      }
+      previous = paths
+      for (const { bar } of rows) {
+        if (bar.bottom >= offset && bar.top <= offset + m.strip) assert.ok(paths[bar.lane].includes(bar.path))
+      }
+    }
+    return { writes, chars }
+  }
+  const straight = Array.from({ length: 120 }, (_, i) => (i + 1) / 120)
+  const fast = [0, .9, .13, .82, .05, .38, .67, .5, .1, 1, .005, .95, .2]
+  for (const steps of [straight, straight.toReversed(), fast]) {
+    const original = run(false, steps), live = run(true, steps)
+    t.diagnostic(JSON.stringify({ original, live }))
+    assert.ok(live.chars < original.chars * 0.7)
+    if (steps.length === 120) assert.ok(live.writes < original.writes * 0.7)
+  }
+})
+
+test('incremental index keeps a clean page and rebuilds only dirty blocks on growth, edits and removal', t => {
+  const m = geometry(1200, 610000, 200)
+  let reads = 0
+  const rows = Array.from({ length: 6000 }, (_, i) => ({
+    mark: project({ top: i * 100, height: 90, label: 'mapTool', turn: i }, m, 36),
+    get bar() { reads++; return this.mark },
+  }))
+  const picture = drawingIndex(rows)
+  const firstPage = picture.paths(0, m.strip)
+  reads = 0
+  for (let i = 0; i < 60; i++) {
+    rows.at(-1).mark = project({ top: 599900, height: 90 + i, label: 'mapTool' }, m, 36)
+    picture.refresh(rows, rows.length - 1)
+    assert.equal(picture.paths(0, m.strip), firstPage)
+    assert.equal(picture.bars.at(-1), rows.at(-1).mark)
+  }
+  t.diagnostic(`60 tail updates: ${reads} row visits`)
+  assert.ok(reads > 0 && reads <= 60 * 64)
+  const check = first => {
+    picture.refresh(rows, first)
+    assert.deepEqual(picture.bars, rows.map(row => row.mark).filter(Boolean))
+    for (const offset of [0, 600, 16000, 34000, 36000]) {
+      const lanes = picture.paths(offset, m.strip, true)
+      for (const { mark } of rows) if (mark && mark.bottom >= offset && mark.top <= offset + m.strip) {
+        assert.ok(lanes[mark.lane].includes(mark.path))
+      }
+    }
+  }
+  rows.splice(127, 1); check(127)
+  rows[200].mark = null; check(200)
+  const last = rows.pop(); check(rows.length)
+  rows.push(last); check(rows.length - 1)
+  rows.at(-1).mark = { top: 3, bottom: 16, path: 'moved', lane: 0 }; check(rows.length - 1)
+  rows.length = 128; check(128)
+  rows.length = 0; check(0)
+  assert.deepEqual(picture.paths(0, m.strip), ['', '', ''])
+})
+
+test('isolated flow resize seeks current measured rows, not a stale height or a guessed tail', () => {
+  const count = 6000
+  for (const gap of [0, 100, 7200]) {
+    const marks = Array.from({ length: count }, (_, i) => {
+      const top = i * 6 + (i > 1830 ? gap : 0)
+      return { top, bottom: top + 5, turn: i }
+    })
+    for (const offset of [0, 32000, 10976, 21655, 35240 + gap, 750]) {
+      let reads = 0
+      const partial = measuredWindow(count, offset, 760, i => { reads++; return marks[i] })
+      assert.ok(reads < 145)
+      assert.deepEqual(partial.rows.map(row => row.bar), marks.filter(bar => bar.bottom >= partial.top && bar.top <= partial.bottom))
+    }
+  }
+  for (const invalid of [null, { top: 0, bottom: 8000 }]) {
+    assert.equal(measuredWindow(count, 1000, 760, i => i === 178 ? invalid : { top: i * 6, bottom: i * 6 + 5 }), null)
+    const rows = [{ bar: { top: 1, bottom: 5 } }, { bar: invalid }]
+    assert.equal(drawingIndex(rows).flat, false)
+  }
+  assert.equal(measuredWindow(count, 3000, 760, i => ({ top: i * 6 + 8000, bottom: i * 6 + 8005 })), null)
+})
+
+test('a streaming edit inside a live page does not rebase the two unchanged SVG lanes', () => {
+  const m = geometry(1200, 600200, 200)
+  const rows = Array.from({ length: 6000 }, (_, i) => ({
+    bar: project({ top: i * 100, height: 90, label: ['mapYou', 'mapAnswer', 'mapTool'][i % 3] }, m, 36),
+  }))
+  const picture = drawingIndex(rows), { offset } = position(m, m.range)
+  const before = picture.paths(offset, m.strip, true), origin = picture.origin
+  rows.at(-1).bar = project({ top: 599900, height: 91, label: 'mapTool' }, m, 36)
+  picture.refresh(rows, rows.length - 1)
+  const after = picture.paths(offset - 9.5, m.strip, true)
+  assert.equal(picture.origin, origin)
+  assert.notEqual(after[0], before[0]); assert.deepEqual(after.slice(1), before.slice(1))
+})
+
+test('whole hidden blocks never terminate a page; collapse and reveal preserve the complete hit and paint order', () => {
+  for (const live of [false, true]) {
+    const rows = Array.from({ length: 384 }, () => ({ bar: false }))
+    const picture = drawingIndex(rows)
+    for (const [first, count] of [[0, 0], [64, 64], [64, 128], [64, 0], [0, 192], [0, 384], [0, 0], [64, 256], [64, 0]]) {
+      for (let i = first; i < rows.length; i++) {
+        const top = i < first ? i : i - count
+        rows[i].bar = i >= first && i < first + count ? false : { top, bottom: top + 1, lane: 0, path: `m${i};` }
+      }
+      picture.refresh(rows, first)
+      const bars = rows.map(row => row.bar).filter(Boolean)
+      assert.deepEqual(picture.bars, bars)
+      assert.equal(picture.flat, true)
+      for (const offset of [40, 0, 57, 126, 39, 270]) {
+        const [path] = picture.paths(offset, 55, live)
+        const visible = bars.filter(bar => bar.bottom >= offset && bar.top <= offset + 55)
+        for (const bar of visible) assert.ok(path.includes(bar.path), `${live} ${first}:${count} missing ${bar.path}`)
+        const current = new Set(bars.map(bar => bar.path))
+        for (const mark of path.match(/m\d+;/g) ?? []) assert.ok(current.has(mark), `stale ${mark}`)
+        const measured = measuredWindow(rows.length, offset, 55, i => rows[i].bar)
+        assert.deepEqual(measured?.rows.map(row => row.bar) ?? [], bars.filter(bar => bar.bottom >= offset - 2 && bar.top <= offset + 57))
+      }
+    }
+  }
+})
+
+test('only a proven offscreen dirty suffix can wait; use the new native range even during streaming', () => {
+  const map = geometry(900, 610000, 120)
+  const rows = [{ bar: { top: 10 } }, { bar: { top: map.picture - 300 } }, { bar: null }]
+  const plan = (first, y, total = 610000, top = 0) => dragLayout(map, rows, first, 900, total, y, 4, top)
+  assert.equal(plan(2, null), map)
+  assert.equal(plan(2, 4, 610090).range, map.range + 90)
+  assert.equal(plan(2, map.travel + 4, 610090), null, 'pending drag enters dirty strip')
+  assert.equal(plan(2, null, 610000, map.range), null, 'native position entered dirty strip')
+  assert.equal(plan(2, 4, 609990), null, 'shrink')
+  for (const first of [0, 1, 3]) assert.equal(plan(first, 4), null)
+  rows[1].clip = true
+  assert.equal(plan(2, 4), null)
+})
+
+test('capture locks mode and rejects short or motionless measurements in both languages', () => {
+  assert.deepEqual(dragMode({}), { live: true, measure: false })
+  const event = { shiftKey: true }
+  const mode = dragMode(event)
+  event.ctrlKey = true
+  assert.deepEqual(mode, { live: true, measure: true })
+  assert.deepEqual(dragMode(event), { live: false, measure: true })
+  assert.deepEqual(dragMode({ ctrlKey: true }), { live: false, measure: true })
+  const metrics = { fps: 47.25, p95: 28.81, slow: 3.02, draw95: 1.23 }
+  for (const dict of [progressZh, progressEn]) {
+    const t = key => dict[key]
+    const run = { live: true, moves: 2, distance: 237.8, ends: 17 }
+    assert.match(dict.mapCadence, /rAF.*GPU/)
+    assert.ok(reading(t, run, null).includes(dict.mapShort))
+    assert.ok(reading(t, { ...run, moves: 1 }, metrics).includes(dict.mapShort))
+    assert.match(reading(t, run, metrics), /Shift.*238 px.*47.3 Hz.*>33.3 ms: 3.0%\n.*p95 28.8 ms.*p95 1.23 ms.*scrollend ×17/)
+    assert.match(reading(t, { ...run, live: false }, metrics), /^Ctrl/)
+  }
+})
+
+test('live branch avoids forced readback and layout feedback; probe and final seek stay capture-scoped', async () => {
+  const src = await readFile(new URL('../../../src/dshome/progress/index.mjs', import.meta.url), 'utf8')
+  assert.match(src, /if \(drag\.measure && !drag\.probe\).*?startTiming\(win\)/s)
+  assert.match(src, /port\.addEventListener\('scrollend', run.count, \{ passive: true \}\)/)
+  assert.match(src, /port\.removeEventListener\('scrollend', drag.count\)\s+drag.probe.cancel\(\)/)
+  assert.match(src, /position\(map, motion\.flush\(\) \?\? layout\?\.scrollTop \?\? port\.scrollTop\)/)
+  assert.match(src, /port\.scrollTo\(\{ top, behavior: 'instant' \}\)\s+return top/)
+  assert.match(src, /if \(e\.key === 'Escape'.*?cancelDrag\(\).*?e\.ctrlKey/s)
+  assert.match(src, /alignGrab\(next, port\.getBoundingClientRect\(\)\.top \+ 8\).*?map = next.*?motion\.flush\(e\.clientY\)/s)
+  assert.match(src, /win\.setTimeout\(hideReport, 14000\)/)
+  assert.match(css, /\.dh-map-report \{white-space:pre-wrap; overflow-wrap:anywhere/)
+  assert.match(css, /\[data-drag=live\] svg \{height:300%; will-change:transform/)
+  const feedback = src.split('function describe')[1].split('if (drag?.live) {')[1].split('} else')[0]
+  assert.match(src, /className: 'dh-map-follow', ref: thumb[^\n]+\n\s+h\('div', \{ className: 'dh-map-thumb' \}\),\s+h\('span', \{ className: 'dh-map-line'.*?h\('span', \{ className: 'dh-map-tip'/s)
+  assert.match(css, /\.dh-map-line \{position:absolute; inset:50% -2px auto/)
+  assert.match(css, /\[data-drag=live\] \.dh-map-tip \{top:50%\}/)
+  assert.match(feedback, /if \(line.hidden\) line.hidden = false.*tip.style.transform !== correction/s)
+  assert.doesNotMatch(feedback, /style\.top|setProperty|line\.style\.transform/)
+})
+
+test('window keeps crossing rows, ignores hidden marks and refreshes changed paths without stale lanes', () => {
+  const tall = { top: 2, bottom: 10000, lane: 0, path: 'long' }
+  const edge = { top: 4990, bottom: 5001, lane: 1, path: 'edge' }
+  const row = { bar: edge }
+  const rows = [{ bar: tall }, { bar: null }, row]
+  const picture = drawingIndex(rows)
+  assert.deepEqual(picture.bars, [tall, edge])
+  const mid = picture.paths(5000, 100)
+  assert.deepEqual(mid, ['long', 'edge', ''])
+  assert.equal(picture.paths(4999, 100), mid)
+  assert.deepEqual(picture.paths(9000, 100), ['long', '', ''])
+  assert.deepEqual(picture.paths(0, 100), ['long', '', ''])
+  assert.deepEqual(picture.paths(5000, 100), mid)
+  row.bar = { ...edge, path: 'new', lane: 2 }
+  assert.deepEqual(drawingIndex(rows).paths(5000, 100), ['long', '', 'new'])
+  assert.deepEqual(drawingIndex([]).paths(0, 100), ['', '', ''])
+})
+
 test('main width controls retain their 24px clearance after the lane shifts the scrollport', () => {
   for (const [side, sign] of [['left', '-'], ['right', '+']]) {
     const rule = css.split(`:scope:has(.dswh-frame > .dh-turn-map[data-live]:not([data-studio])) > [data-width-handle="${side}"] {`)[1]?.split('}')[0]
@@ -214,6 +526,10 @@ test('integration source contract: no global observers, content scraping, privat
   assert.match(src, /'aria-label': t\('mapName'\)/)
   assert.match(src, /rail\.setAttribute\('aria-valuetext', value\)/)
   assert.match(src, /if \(name === 'pointercancel'\) cancelDrag\(\)/)
+  assert.match(src, /if \(e\.pointerId === drag\.id\) motion\.move\(e\.clientY\)/)
+  assert.match(src, /if \(name === 'pointerup'\) motion\.flush\(e\.clientY\)\s+release\(\)/)
+  assert.match(src, /motion\.clear\(\)\s+drag = null/)
+  assert.match(src, /motion\.flush\(\)\s+const pos = position\(map, port\.scrollTop\)\s+const paths = picture\.paths\(pos\.offset, map\.strip\)/)
   assert.match(src, /win\.clearTimeout\(keyTimer\)/)
   assert.match(css, /\.dh-turn-map::before \{content:''; position:absolute; inset:0 -3px\}/)
   assert.match(css, /\.dh-turn-map\[data-locate\]::after[^}]*pointer-events:none/)
@@ -235,7 +551,11 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
     assert.match(body, /data-conversation-scroll="">\s*\{sessionId === undefined \? null : <Views \/>\}\s*\{composerSeat\}/)
     assert.match(body, /data-composer-seat=""/)
     assert.match(await conversation('ConversationWidthControls'), /data-width-handle=\{props\.side\}/)
-    assert.match(await chat('ChatView'), /<ChatAside [^>]*\/>[\s\S]*?data-chat-flow=""/)
+    assert.match(await chat('ChatView'), /<ChatAside [^>]*\/>[\s\S]*?data-chat-flow=""[\s\S]*?renderSlot\('conversation.chat.flow'[\s\S]*?data-text-interaction-surface/)
+    assert.match(await chat('ChatFlow'), /\.\.\.rows, \.\.\.leadingRows, \.\.\.openingRows,[\s\S]*<RunningStatus/)
+    assert.match(await chat('RunningStatus'), /data-chat-running data-holding=/)
+    const viewport = await readFile(join(process.env.DSH_INSTALL_DIR, '..', 'dsh-client-ui-chat/src/client/chat/use-chat-viewport.ts'), 'utf8')
+    assert.ok(viewport.includes(':scope > [data-slot="conversation.chat.flow"]'))
     const node = await chat('ChatNodeSeat')
     for (const marker of ['flow-key', 'flow-kind', 'group-part', 'turn']) assert.ok(node.includes(`data-chat-${marker}=`))
     assert.match(node, /data-turn-process-hidden=\{processHidden/)

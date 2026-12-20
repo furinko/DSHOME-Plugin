@@ -5,6 +5,7 @@ import { translator } from './locale.mjs'
 import { css } from './styles.mjs'
 import { createModeSwitch } from '../switch/index.mjs'
 import { createProgress } from '../progress/index.mjs'
+import { connect as connectMerge } from './merge/index.mjs'
 import { conversationCss } from '../theme/styles.mjs'
 import { focusCss } from '../side/index.mjs'
 
@@ -191,8 +192,14 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
 
   // The brand is itself a New Session button. Use a separate, sibling seat
   // so even a disabled switch is never inside that button's event path.
+  // The action slot is a supported HOC extension point: in wide mode our own
+  // wrapper is one grid item — native New Session keeps the flexible first
+  // column untouched and the single 104x38 toggle button sits beside it in
+  // column 2 (8px gap, same 38px top/bottom). The status region is a sibling
+  // grid item on row 2 only while it has text. The collapsed rail (wide=false)
+  // renders only the native children; no host CSS/DOM is changed.
   function SessionAction({ wide, children }) {
-    return wide ? h(React.Fragment, null, children, h(Control)) : children
+    return wide ? h('div', { className: 'dh-mode-session' }, children, h(Control)) : children
   }
 
   // A minimap failure should remove only the minimap; a studio failure closes
@@ -331,6 +338,7 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
 
   function Frame({ children, hero, usePanelInfo }) {
     const token = useRecord()
+    const locale = useLocale()
     const parent = React.useContext(FrameContext)
     const conversation = usePanelInfo(s => s.activePanelId === null)
     const [{ main: mainFrame, size }, setFrame] = useState({ main: true, size: 0 })
@@ -366,6 +374,14 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
       measure()
       return () => { resize.disconnect(); observe.disconnect() }
     }, [token, hero])
+    // Native process-row merge lives only inside this Frame's own subtree and
+    // is fully restored by the returned disposer on unmount, reflow or locale
+    // change. The locale snapshot is a dependency so labels follow zh/en.
+    useLayoutEffect(() => {
+      const node = root.current, host = native.current
+      if (!node || !host) return
+      return connectMerge({ root: node, native: host, t, locale })
+    }, [root, native, t, locale])
     const snapshot = useLink()
     const { binding } = snapshot
     const view = framePresentation(snapshot, token, hero, size, split, conversation && !parent && mainFrame)
@@ -379,7 +395,7 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
       const node = root.current
       const work = node.querySelector('.dswh-work')
       const focus = node.ownerDocument.activeElement
-      if (!work || work.contains(focus) || button.current === focus) return
+      if (!work || work.contains(focus) || button.current === focus || button.current?.parentElement?.contains(focus)) return
       if ((opening && focus === node.ownerDocument.body) || (hidden && native.current?.contains(focus))) work.focus({ preventScroll: true })
     }, [show, hidden, assist, transition])
     // Preserve the native scroll body and input through every studio update.

@@ -1,0 +1,115 @@
+// Pure planning for DSHOME's process-row merge. No DOM, React, locale state or
+// host internals live here: the controller feeds one descriptor per direct
+// child of a flow container and receives the groups to enhance.
+
+// The seven outer process kinds DSHOME may fold into a summary row. Everything
+// else (user/assistant prose, question-reply, running status, native group
+// wrappers, turn tails, retries, errors, window chrome) stays a boundary.
+export const MERGE_KINDS = Object.freeze([
+  'tool-call', 'context', 'system-prompt', 'command',
+  'manual-compaction', 'compaction', 'turn-process',
+]);
+
+// Locale keys registered by src/dshome/entry/locale.mjs. The locale file is
+// the single dictionary; the planner only names the keys it needs.
+export const KIND_LABEL_KEYS = Object.freeze({
+  'tool-call': 'mergeKindToolCall',
+  'context': 'mergeKindContext',
+  'system-prompt': 'mergeKindSystemPrompt',
+  'command': 'mergeKindCommand',
+  'manual-compaction': 'mergeKindManualCompaction',
+  'compaction': 'mergeKindCompaction',
+  'turn-process': 'mergeKindTurnProcess',
+});
+
+const KIND_SET = new Set(MERGE_KINDS);
+
+/**
+ * Whether one flow-container child can participate in a merged group.
+ * A row is eligible only when it is a visible, non-empty outer process row and
+ * is not a reasoning host. Reasoning (`[data-variant="think"]`) never folds.
+ * @param {object} row descriptor built by the controller (or a test)
+ * @returns {boolean}
+ */
+export function isMergeable(row) {
+  if (!row || row.boundary === true) return false;
+  if (row.think === true) return false;
+  if (!KIND_SET.has(row.kind)) return false;
+  if (row.nested === true || row.concealed === true || row.empty === true) return false;
+  if (row.hidden === true || row.ariaHidden === true || row.turnProcessHidden === true) return false;
+  return true;
+}
+
+/**
+ * Count kinds in first-appearance order so the summary order is stable while
+ * members are appended at the tail.
+ * @param {readonly {kind: string}[]} rows eligible run members
+ * @returns {{kind: string, count: number}[]}
+ */
+export function summarizeParts(rows) {
+  const order = [];
+  const counts = new Map();
+  for (const row of rows) {
+    if (!counts.has(row.kind)) { counts.set(row.kind, 0); order.push(row.kind); }
+    counts.set(row.kind, counts.get(row.kind) + 1);
+  }
+  return order.map(kind => ({ kind, count: counts.get(kind) }));
+}
+
+/**
+ * Localized compact summary label: item count plus category breakdown, for
+ * example `4 项 · 上下文 ×2 / 工具调用` or `4 items · Context ×2 / Tool call`.
+ * `t(key, fallback)` is the plugin's translator; unknown kinds fall back to
+ * their raw host kind so a future host kind still reads sensibly.
+ * @param {{kind: string, count: number}[]} parts
+ * @param {(key: string, fallback?: string) => string} t
+ * @returns {string}
+ */
+export function summarize(parts, t) {
+  const translate = typeof t === 'function' ? t : (_key, fallback) => fallback;
+  const read = (key, fallback) => {
+    let value;
+    try { value = translate(key, fallback); } catch (_error) { value = fallback; }
+    return value && value !== key ? value : fallback;
+  };
+  const total = parts.reduce((sum, part) => sum + part.count, 0);
+  const unit = read('mergeCountUnit', '项');
+  const labels = parts.map(part => {
+    const label = read(KIND_LABEL_KEYS[part.kind] ?? '', part.kind);
+    return part.count > 1 ? `${label} ×${part.count}` : label;
+  });
+  return `${total} ${unit} · ${labels.join(' / ')}`;
+}
+
+/**
+ * Group consecutive eligible rows inside ONE flow container. Runs shorter
+ * than two are ignored; every other element (including hidden rows, thinking
+ * hosts, prose, running status and native group wrappers) breaks the chain.
+ * @param {readonly {key: string, kind?: string}[]} rows descriptors in DOM order
+ * @param {string} scope container identity (`main` or `group:<groupKey>`)
+ * @returns {{scope: string, anchor: string, members: {index: number, key: string, kind: string}[], keys: string[], count: number, parts: {kind: string, count: number}[]}[]}
+ */
+export function planContainer(rows, scope = 'main') {
+  const groups = [];
+  let run = [];
+  const flush = () => {
+    if (run.length < 2) { run = []; return; }
+    const parts = summarizeParts(run);
+    groups.push({
+      scope,
+      anchor: run[0].key,
+      members: run.map(row => ({ index: row.index, key: row.key, kind: row.kind })),
+      keys: run.map(row => row.key),
+      count: run.length,
+      parts,
+    });
+    run = [];
+  };
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    if (isMergeable(row)) run.push({ ...row, index, key: String(row.key), kind: row.kind });
+    else flush();
+  }
+  flush();
+  return groups;
+}

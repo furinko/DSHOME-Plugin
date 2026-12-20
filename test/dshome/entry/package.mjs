@@ -30,11 +30,17 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.4');
-assert.equal(pkg.version, '0.5.0-preview.13');
+assert.equal(pkg.version, '0.5.0-preview.27');
 assert.match(files['client.js'], /正在切换会话/);
 assert.match(files['client.js'], /dswh-assist-bar/);
-assert.match(JSON.parse(files['locale/zh.json']).meta.description, /左栏版本号右侧的开关/);
-assert.match(JSON.parse(files['locale/en.json']).meta.description, /switch to the right of the version in the left sidebar/);
+assert.match(JSON.parse(files['locale/zh.json']).meta.description, /「新建会话」右侧同行并排一枚 104×38 的「聊天／工作台」单拨动按钮；整个按钮任意位置点一下即可进入鲸鱼工作台或返回聊天/);
+assert.match(JSON.parse(files['locale/en.json']).meta.description, /a single 104×38 Chat \/ Desk toggle button sits beside New Session on the same row: click anywhere on the button to open Whale Desk or return to chat/);
+assert.doesNotMatch(files['locale/zh.json'], /第二行|两段拨动|蓝色选中片|选中片标出|按钮右侧|版本号右侧|右侧的开关/);
+assert.doesNotMatch(files['locale/en.json'], /two-segment|second row below New Session|blue selected plate|right of the toggle|right of the version|version in the left sidebar/i);
+assert.match(files['README.md'], /「新建会话」右侧同行并排一枚 104×38 的「聊天／工作台」（Chat／Desk）单拨动按钮/);
+assert.match(files['README.md'], /整个按钮就是同一个原生按钮热区/);
+assert.match(files['README.md'], /没有状态提示时实时状态区仅对读屏可见、不占高；有提示时在工具栏下方另起整行并在宽度内换行/);
+assert.doesNotMatch(files['README.md'], /100×30|两段拨动|蓝色选中片|下方的第二行|按钮右侧|版本号右边|版本号右侧|滑块在右、灯暗|滑块在左、灯亮|CSS 锚点时开关在新会话同行/);
 assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-theme'));
 assert.match(files.LICENSE, /FishLogo[\s\S]+Copyright \(c\) 2026 DeepSeek[\s\S]+Permission is hereby granted/);
 assert.ok(files['README.md'].includes(pkg.version));
@@ -50,11 +56,11 @@ for (const file of ['client.js', 'index.js']) {
 }
 assert.deepEqual([...new Set(Array.from(files['client.js'].matchAll(/\brequire\("([^"]+)"\)/g), m => m[1]))], ['react']);
 assert.doesNotMatch(files['client.js'], /node:crypto|node:fs|createWorkbenchFiles\(/);
-assert.match(files['client.js'], /dh-studio-entry/);
+assert.match(files['client.js'], /dh-mode-session/);
 assert.doesNotMatch(files['client.js'], /__DSHOME_VERSION__|\.toggleSidebar\(|\.toggleExpanded\(|\.setTheme\(|\.closeRightbar\(|\.setSidebar\(|\.setRightbar\(|data-side="sidebar"|shell\.leading|--dsh-windows-sidebar-width|grid-template-columns: 0px minmax/);
-for (const marker of [pkg.version, 'dh-mode-switch', 'dh-home-signature', 'sidebar.brand.name', 'conversation.hero.brand.mark',
+for (const marker of [pkg.version, 'dh-mode-seat', 'dh-mode-button', 'dh-mode-thumb', 'dh-mode-labels', 'dh-mode-label', 'dh-mode-badge', 'dh-mode-status', 'dh-mode-status-glyph', '--dshome-mode-field', '--dshome-mode-ink', '--dshome-mode-focus', '--dshome-mode-disabled-field', '模式：聊天／工作台', 'Mode: Chat / Desk', '当前模式：聊天。按一下切换到鲸鱼工作台。', 'Current mode: Whale Desk. Press to switch to Chat.', 'dh-home-signature', 'sidebar.brand.name', 'conversation.hero.brand.mark',
   '[data-side="rightbar"]', '@scope ([data-conversation-content]', 'grid-column: 2 / -1;', '> [data-rightbar-col] { display: none !important; }',
-  'dh-turn-map', 'dh-map-thumb', 'dh-mode-grip', 'dh-mode-lamp', 'dh-mode-caption', 'sidebar.session.action', '鲸鱼工作台', 'mapName',
+  'dh-turn-map', 'dh-map-thumb', '--dshome-mode-thumb', '--dshome-mode-on-ink', '--dshome-mode-hover-field', '--dshome-mode-active-border', 'sidebar.session.action', '鲸鱼工作台', 'mapName',
   'dh-map-tip', 'dh-studio-panes', 'dswh-switch', 'dswh-create', 'ws-launchers', 'dswh-companion-label',
   '工作区布局', 'Pane layout', '场景有未完成操作', 'Unfinished scene action', '文件与便笺', 'Files & notes',
   '新建场景', 'New scene', '导入场景', 'Import scene', '返回聊天', 'Back to chat',
@@ -65,7 +71,7 @@ for (const marker of [pkg.version, 'dh-mode-switch', 'dh-home-signature', 'sideb
 for (const file of ['client.js', 'README.md', 'locale/zh.json', 'locale/en.json']) {
   assert.doesNotMatch(files[file], /返回聊天并打开(?:终端|网页)|Back to chat and open (?:terminal|page)|更多：文件布局、网页和终端|More: file layout, web and terminal|wsMoreTools|ws-tray-body|Back to more tools|返回更多工具/);
 }
-assert.doesNotMatch(files['client.js'], /dh-mode-thumb|\.dh-mode-rail|dh-mode-plate|dh-mode-option|dh-mode-launch|dh-studio-brand/);
+assert.doesNotMatch(files['client.js'], /dh-mode-control|dh-mode-pill|dh-mode-option|--dshome-seg-|\.dh-mode-rail|dh-mode-plate|dh-mode-switch|dh-mode-track|dh-mode-grip|dh-mode-lamp|dh-mode-caption|dh-mode-launch|dh-studio-brand/);
 assert.doesNotMatch(files['index.js'], /dh-turn-map|dh-map-thumb|dh-mode-switch|dh-home-signature|\btheme\.overrideTokens\b|dswh-frame/);
 for (const side of ['client.js', 'index.js']) assert.match(files[side], /dshomeProjectFiles/);
 const first = await publish(join(trial, 'A'), files);

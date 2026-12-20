@@ -212,7 +212,10 @@ test('only studio surfaces receive local styles; the switch owns its styles even
     assert.throws(() => scoped(css + leak), assert.AssertionError)
   }
   assert.doesNotMatch(css + studio, /\.dswh-toggle|\.dh-studio-entry/)
-  assert.match(modeSwitchCss, /\.dh-studio-entry\.dh-mode-switch/)
+  for (const selector of ['.dh-mode-session {', '.dh-mode-seat {', '.dh-mode-button {', '.dh-mode-button::before {', '.dh-mode-thumb {', '.dh-mode-labels {', '.dh-mode-label {', '.dh-mode-badge {', '.dh-mode-status {', '.dh-mode-status-glyph {', '.dh-mode-status-text {']) {
+    assert.ok(modeSwitchCss.includes(selector), `missing r4 selector ${selector}`)
+  }
+  assert.doesNotMatch(modeSwitchCss, /dh-mode-(control|option|pill|switch|track|grip|lamp|caption)|--dshome-seg-|aria-checked|aria-pressed|\[data-theme/)
   assert.match(css, /:focus-visible/)
   assert.match(css, /prefers-reduced-motion:\s*no-preference/)
   for (const name of ['ink', 'muted', 'accent', 'line', 'edge', 'base', 'surface', 'canvas', 'wash', 'hover', 'radius', 'shadow']) {
@@ -226,7 +229,7 @@ test('chat retains native cards; only the live studio receives focus CSS; entry 
   assert.match(ui, /h\('style', null, sheets\[show \? 1 : 0\]\)/)
   assert.match(ui, /const ModeSwitch = createModeSwitch\(React, tr\)/)
   assert.equal(ui.match(/h\(ModeSwitch,/g)?.length, 1)
-  assert.match(ui, /return wide \? h\(React.Fragment, null, children, h\(Control\)\) : children/)
+  assert.match(ui, /return wide \? h\('div', \{ className: 'dh-mode-session' \}, children, h\(Control\)\) : children/)
   assert.match(ui, /selected: active, ready: active \|\| !!binding, button/)
   assert.match(ui, /children\(useSyncExternalStore\(link.subscribe, \(\) => link.snapshot\(\).active\)\)/)
   assert.match(ui, /onToggle: \(\) => binding \? link.toggle\(binding.entry.token, binding\) : link.leave\(snapshot\)/)
