@@ -71,6 +71,18 @@ export function connect({ root, native, t } = {}) {
     return rowIdMemo.get(el);
   }
 
+  // Read only the lifecycle state rc.4 publishes on the row's own status root:
+  // ToolRow/QuestionToolRow (`[data-inspect-scope][data-state]`) or a code
+  // tool's outer ProgramCallRow (`[data-program-call][data-state]`, which is
+  // matched first in tree order when expanded sub-calls also carry states).
+  // Never read row text, arguments or output; non-tool and legacy rows without
+  // such a root stay neutral.
+  function toolState(el, kind) {
+    if (kind !== 'tool-call') return '';
+    const statusRoot = el.querySelector('[data-program-call][data-state], [data-inspect-scope][data-state]');
+    return statusRoot?.getAttribute('data-state') || '';
+  }
+
   function describe(el) {
     const kind = el.getAttribute('data-chat-flow-kind') || '';
     const slot = el.querySelector(':scope > [data-slot="conversation.chat.node"]');
@@ -84,6 +96,7 @@ export function connect({ root, native, t } = {}) {
       kind,
       think: el.querySelector('[data-variant="think"]') !== null,
       nested: el.parentElement?.closest('[data-chat-flow-kind]') !== null,
+      state: toolState(el, kind),
       hidden,
       ariaHidden,
       turnProcessHidden,
@@ -172,7 +185,7 @@ export function connect({ root, native, t } = {}) {
     text.setAttribute('data-dshm-summary-text', '');
     button.append(arrow, text);
     const rec = {
-      button, text, arrow, scope: '', keys: new Set(), members: [], head: null, parts: [], count: 0,
+      button, text, arrow, scope: '', keys: new Set(), members: [], head: null, parts: [], states: [], count: 0,
       open: false, masks: new Map(), container: null, onClick: null,
     };
     rec.onClick = () => {
@@ -215,8 +228,14 @@ export function connect({ root, native, t } = {}) {
     const { button } = rec;
     const expanded = rec.open ? 'true' : 'false';
     if (button.getAttribute('aria-expanded') !== expanded) button.setAttribute('aria-expanded', expanded);
-    const text = summarize(rec.parts, label);
+    const text = summarize(rec.parts, label, rec.states);
     if (rec.text.textContent !== text) rec.text.textContent = text;
+    const status = rec.states[0]?.state ?? '';
+    if (status) {
+      if (button.getAttribute('data-dshm-status') !== status) button.setAttribute('data-dshm-status', status);
+    } else if (button.hasAttribute('data-dshm-status')) {
+      button.removeAttribute('data-dshm-status');
+    }
     const hint = label(rec.open ? 'mergeCollapse' : 'mergeExpand', rec.open ? '收起明细' : '展开明细');
     if (button.title !== hint) button.title = hint;
     const controls = rec.members.map(el => el.id).filter(Boolean).join(' ');
@@ -331,6 +350,7 @@ export function connect({ root, native, t } = {}) {
       rec.keys = new Set(group.keys);
       rec.members = group.members.map(member => member.el);
       rec.parts = group.parts.map(part => ({ ...part }));
+      rec.states = group.states.map(item => ({ ...item }));
       rec.count = group.count;
       rec.container = group.container;
       rec.head = rec.members[0];
@@ -409,7 +429,7 @@ export function connect({ root, native, t } = {}) {
       childList: true, subtree: true, attributes: true,
       attributeFilter: ['hidden', 'aria-hidden', 'data-turn-process-hidden', 'data-chat-flow-kind',
         'data-chat-group-key', 'data-chat-group-part', 'data-chat-flow-key', 'data-chat-anchor-key',
-        'data-chat-node-key', 'data-step-process-content', 'data-chat-flow'],
+        'data-chat-node-key', 'data-step-process-content', 'data-chat-flow', 'data-state'],
     });
     bodyObserver.observe(body, { attributes: true, attributeFilter: ['data-conversation-session', 'data-conversation-variant'] });
     reconcile();

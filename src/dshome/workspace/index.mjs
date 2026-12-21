@@ -1,6 +1,6 @@
 import { createWorkspaceAdapter } from '../adapters/index.mjs';
 import { createSessions, isOpen, unsaved } from './model.mjs';
-import { encodeLayout, maxWidth, minWidth, presets } from './layout.mjs';
+import { effectiveWidth, encodeLayout, formatPercent, presets, widthRange, widthView } from './layout.mjs';
 import { composing, controls, download, moveButton } from './controls.mjs';
 import { createEditor } from './editor.mjs';
 import { translator } from './locale.mjs';
@@ -123,7 +123,7 @@ export function createWorkspace({ React, ctx, t }) {
           entries.length > limit && button('more', null, () => setLimit(limit + 100))));
   }
 
-  function Layout({ store, value, busy }) {
+  function Layout({ store, value, view, busy }) {
     const input = useRef(null);
     const change = next => store.layout('set', next);
     const save = event => download(event.currentTarget, 'dshome-layout.json', encodeLayout(value), store.report, 'layoutExported');
@@ -137,9 +137,10 @@ export function createWorkspace({ React, ctx, t }) {
             ['left', 'right', 'hidden'].map(side => h('option', { value: side, key: side }, tr(side))))),
         h('label', { className: 'ws-row' }, h('input', { type: 'checkbox', checked: value.wrap,
           onChange: e => change({ wrap: e.target.checked }) }), tr('wrap')),
-        h('label', { className: 'ws-row ws-expand' }, `${tr('width')} ${value.width}%`,
-          h('input', { type: 'range', min: minWidth, max: maxWidth, value: value.width, disabled: value.side === 'hidden',
-            'aria-label': tr('width'), onChange: e => change({ width: Number(e.target.value) }) }))),
+        h('label', { className: 'ws-row ws-expand' }, `${tr('width')} ${formatPercent(view.value)}%`,
+          h('input', { type: 'range', min: view.min, max: view.max, step: view.split ? 0.01 : 1, value: view.value,
+            disabled: value.side === 'hidden', 'aria-label': tr('width'),
+            onChange: e => store.resizeWidth(Number(e.target.value)) }))),
       h('div', { className: 'ws-row' },
         button('saveLayout', 'save', () => store.layout('save'), { disabled: busy, className: 'ws-primary' }),
         button('restore', null, () => store.layout('restore')), button('reset', null, () => store.layout('reset'))),
@@ -154,6 +155,8 @@ export function createWorkspace({ React, ctx, t }) {
   function FileLayout({ store, state, children }) {
     const trigger = useRef(null);
     const expanded = state.drawer === 'layout';
+    const view = widthView(state.layout, { tree: state.tree, selected: state.selected, stageWidth: state.stageWidth,
+      fitted: state.widthFit });
     return h('div', { className: 'ws-layout', onFocusCapture: () => store.resumeDocument(state.selected),
       onKeyDown: e => {
         if (e.key !== 'Escape' || !expanded || composing(e)) return;
@@ -161,27 +164,37 @@ export function createWorkspace({ React, ctx, t }) {
       } },
       h('div', { className: 'ws-layout-tools' }, children,
         button('layout', 'layout', () => store.drawer('layout'), { ref: trigger, 'aria-expanded': expanded }, true)),
-      expanded && h(Layout, { store, value: state.layout, busy: state.importing }));
+      expanded && h(Layout, { store, value: state.layout, view, busy: state.importing }));
   }
 
-  function Splitter({ value, store }) {
+  function Splitter({ value, view, store }) {
     const drag = useRef(null);
     const sign = value.side === 'right' ? -1 : 1;
-    const resize = size => store.layout('set', { width: Math.min(maxWidth, Math.max(minWidth, Math.round(size))) });
     const end = () => { drag.current = null; };
     return h('div', { className: 'ws-splitter', role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical',
-      title: tr('width'), 'aria-label': tr('width'), 'aria-valuemin': minWidth, 'aria-valuemax': maxWidth,
-      'aria-valuenow': value.width, 'aria-valuetext': `${value.width}%`, onDoubleClick: () => resize(presets.split.width),
+      title: tr('width'), 'aria-label': tr('width'), 'aria-valuemin': formatPercent(view.min),
+      'aria-valuemax': formatPercent(view.max), 'aria-valuenow': formatPercent(view.value),
+      'aria-valuetext': `${formatPercent(view.value)}%`,
+      onDoubleClick: () => store.layout('set', { width: presets.split.width }),
       onKeyDown: e => {
-        const width = { ArrowLeft: value.width - sign, ArrowRight: value.width + sign, Home: minWidth, End: maxWidth }[e.key];
-        if (width !== undefined) { e.preventDefault(); resize(width); }
+        const width = { ArrowLeft: view.value - sign, ArrowRight: view.value + sign, Home: view.min, End: view.max }[e.key];
+        if (width !== undefined) { e.preventDefault(); store.resizeWidth(width); }
       }, onPointerDown: e => {
         if (e.button !== 0 || !e.isPrimary) return;
+        const total = e.currentTarget.parentElement?.getBoundingClientRect().width || 0;
+        if (!(total > 0)) return;
+        store.measureStage(total);
+        const range = widthRange(total);
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { id: e.pointerId, x: e.clientX, start: value.width, total: e.currentTarget.parentElement.clientWidth };
+        drag.current = { id: e.pointerId, x: e.clientX, raw: effectiveWidth(view.value, total),
+          total, min: range.min, max: range.max };
       }, onPointerMove: e => {
         const move = drag.current;
-        if (move?.id === e.pointerId && move.total) resize(move.start + sign * (e.clientX - move.x) * 100 / move.total);
+        if (move?.id !== e.pointerId || !move.total) return;
+        const next = move.raw + sign * (e.clientX - move.x) * 100 / move.total;
+        move.x = e.clientX;
+        move.raw = Math.min(move.max, Math.max(move.min, next));
+        store.resizeWidth(move.raw);
       }, onPointerCancel: end, onPointerUp: end, onLostPointerCapture: end });
   }
 
@@ -210,13 +223,26 @@ export function createWorkspace({ React, ctx, t }) {
     const state = useSyncExternalStore(store.subscribe, store.snapshot);
     const previous = useRef({ focus: state.focus, tree: state.tree });
     const origin = useRef(null);
+    const grid = useRef(null);
+    const open = isOpen(state);
     useLayoutEffect(() => store.start(), [store]);
+    useLayoutEffect(() => {
+      const node = grid.current;
+      if (!open || !node) return;
+      const measure = () => store.measureStage(node.getBoundingClientRect().width);
+      measure();
+      if (typeof ResizeObserver !== 'function') return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(node);
+      return () => observer.disconnect();
+    }, [store, open, state.tree, !!state.selected]);
     useLayoutEffect(() => {
       previous.current = { focus: state.focus, tree: state.tree };
       if (!state.opening) origin.current = null;
     });
-    if (!isOpen(state)) return null;
+    if (!open) return null;
     const { layout, tree, selected, pane } = state;
+    const view = widthView(layout, { tree, selected, stageWidth: state.stageWidth, fitted: state.widthFit });
     const focus = previous.current.focus === state.focus ? null : state.focus;
     const afterClose = doc => {
       const next = store.snapshot();
@@ -233,9 +259,10 @@ export function createWorkspace({ React, ctx, t }) {
       tree && !!selected && h('div', { className: 'ws-switch', role: 'group', 'aria-label': tr('workspace') },
         button('files', 'files', store.revealFiles, { 'aria-pressed': pane === 'files' }),
         button('documents', 'file', () => store.select(selected), { 'aria-pressed': pane === 'editor' })),
-      h('div', { className: 'ws-grid', 'data-side': side, 'data-pane': pane, style: { '--ws-width': `${layout.width}%` } },
+      h('div', { ref: grid, className: 'ws-grid', 'data-side': side, 'data-pane': pane,
+        style: { '--ws-width': `${formatPercent(view.value)}%` } },
         tree && h(Explorer, { state, store, origin, focus: !previous.current.tree || (focus?.files && focus) }),
-        tree && !!selected && h(Splitter, { value: layout, store }),
+        tree && !!selected && h(Splitter, { value: layout, view, store }),
         !!selected && h(Editor, { store, state, focus, afterClose, origin: origin.current })));
   }
 

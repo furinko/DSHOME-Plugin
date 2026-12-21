@@ -1,6 +1,6 @@
 import { applyTextareaEdit } from '../../workbench/textarea.mjs';
 import { isText, listDirectory, scanProject, searchProject, textLimit, validateReceipt } from './files.mjs';
-import { decodeLayout, layoutLimit, layoutStore, presets } from './layout.mjs';
+import { decodeLayout, effectiveWidth, layoutLimit, layoutStore, maxWidth, minWidth, presets, widthView } from './layout.mjs';
 
 const maxTabs = 16;
 // Only an actual module gets canvas space. Tool trays and feedback are header siblings.
@@ -17,7 +17,8 @@ const reason = error => errors.has(error?.code) ? error.code : 'FAILED';
 // reads and discovery have a second ticket so even A → B → A cannot apply a stale reply.
 function sessionStore(makeAdapter, layouts, touch) {
   const listeners = new Set();
-  let state = { tabs: [], selected: null, focus: null, pane: 'files', layout: presets.split, tree: false, drawer: '', folder: null, results: null,
+  let state = { tabs: [], selected: null, focus: null, pane: 'files', layout: presets.split, widthFit: null, stageWidth: 0,
+    tree: false, drawer: '', folder: null, results: null,
     query: '', listing: '', opening: '', external: '', receipt: '', feedback: null, discard: null, importing: false, stale: false };
   let active = false, disposed = false, loaded = false, adapter;
   let epoch = 0, lists = 0, opens = 0, imports = 0, serial = 0, note = 0;
@@ -290,9 +291,9 @@ function sessionStore(makeAdapter, layouts, touch) {
     if (valid(lease) && ticket === handoff) { stay(); onOpened?.(); }
   }
 
-  function applyLayout(value, word) {
+  function applyLayout(value, word, keepFit = false) {
     if (state.tree && value.side === 'hidden') hideTree();
-    patch({ layout: value, importing: false, feedback: word ? { word } : null });
+    patch({ layout: value, ...(keepFit ? {} : { widthFit: null }), importing: false, feedback: word ? { word } : null });
   }
   function layout(action, value) {
     if (!active) return;
@@ -308,8 +309,43 @@ function sessionStore(makeAdapter, layouts, touch) {
         if (!saved) return report('noLayout', true);
         applyLayout(saved, 'layoutRestored');
       } else if (action === 'reset') applyLayout(presets.split, 'layoutReset');
-      else if (action === 'set') applyLayout(decodeLayout(JSON.stringify({ ...state.layout, ...value })));
+      else if (action === 'set') {
+        const keepWidth = !value || typeof value !== 'object' || !Object.hasOwn(value, 'width');
+        applyLayout(decodeLayout(JSON.stringify({ ...state.layout, ...value })), null, keepWidth);
+      }
     } catch { report('layoutUnavailable', true); }
+  }
+  function measureStage(width) {
+    const total = Number(width);
+    if (!active || !Number.isFinite(total) || total <= 0 || total === state.stageWidth) return;
+    patch({ stageWidth: total });
+  }
+  // Pointer drags and range steps may land between integer saved percentages.
+  // Keep the exact effective percentage for the rendered pane while persisting
+  // the nearest valid integer preference. Clamped no-ops do not rewrite it.
+  function resizeWidth(percentValue) {
+    if (!active) return;
+    const target = Number(percentValue);
+    if (!Number.isFinite(target)) return;
+    stay(); imports++;
+    const view = widthView(state.layout, { tree: state.tree, selected: state.selected, stageWidth: state.stageWidth,
+      fitted: state.widthFit });
+    const clear = state.importing || state.feedback ? { importing: false, feedback: null } : {};
+    if (!view.split) {
+      const width = Math.round(Math.min(maxWidth, Math.max(minWidth, target)));
+      if (state.layout.width === width && state.widthFit === null) {
+        if (Object.keys(clear).length) patch(clear);
+        return;
+      }
+      patch({ ...clear, layout: { ...state.layout, width }, widthFit: null });
+      return;
+    }
+    const fit = effectiveWidth(target, state.stageWidth);
+    if (fit === view.value) {
+      if (Object.keys(clear).length) patch(clear);
+      return;
+    }
+    patch({ ...clear, layout: { ...state.layout, width: Math.round(fit) }, widthFit: fit });
   }
   async function importLayout(file) {
     if (!active || !file) return;
@@ -332,6 +368,7 @@ function sessionStore(makeAdapter, layouts, touch) {
     dirty: () => state.tabs.some(unsaved),
     start, stop, report, drawer, toggleTree, revealFiles, query, browse, reconnect, open, cancelOpen, newNote, select,
     resumeDocument, resumeFiles, edit, save, close, compare, resolve, external, cancelAutoLeave: stay, layout, importLayout,
+    measureStage, resizeWidth,
     dismissReceipt() { if (active) patch({ receipt: '' }); },
     cancelClose() { if (active) patch({ discard: null }); },
     dispose() { stop(); disposed = true; listeners.clear(); adapter?.dispose(); },

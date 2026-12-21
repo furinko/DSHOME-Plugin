@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { KIND_LABEL_KEYS, MERGE_KINDS, isMergeable, planContainer, summarize, summarizeParts } from '../../../src/dshome/ui/merge/plan.mjs';
+import { KIND_LABEL_KEYS, MERGE_KINDS, TOOL_STATE_LABEL_KEYS, TOOL_STATE_ORDER, isMergeable, planContainer, summarize, summarizeParts, summarizeStates } from '../../../src/dshome/ui/merge/plan.mjs';
 import { createMergeState } from '../../../src/dshome/ui/merge/state.mjs';
 import { en, zh } from '../../../src/dshome/entry/locale.mjs';
 
@@ -43,6 +43,65 @@ test('runs of at least two adjacent mergeable rows become one group; lone rows s
   assert.deepEqual(groups.map(group => group.keys), [['a', 'b'], ['c', 'd', 'e']]);
   assert.ok(groups.every(group => group.scope === 'group:g1'));
   assert.deepEqual(groups[1].parts, [{ kind: 'system-prompt', count: 1 }, { kind: 'command', count: 1 }, { kind: 'tool-call', count: 1 }]);
+});
+
+test('every abnormal tool state has paired zh/en copy and is counted only on tool-call rows in priority order', () => {
+  assert.deepEqual(TOOL_STATE_ORDER, ['error', 'stopped', 'running', 'preparing']);
+  for (const state of TOOL_STATE_ORDER) {
+    const key = TOOL_STATE_LABEL_KEYS[state];
+    assert.ok(key && key.startsWith('mergeState'), state);
+    assert.ok(zh[key] && en[key] && zh[key] !== en[key], `${state} must be localized in both languages`);
+  }
+  const rows = [
+    row('a', 'tool-call', { state: 'preparing' }),
+    row('b', 'tool-call', { state: 'running' }),
+    row('c', 'context', { state: 'error' }), // other kinds never carry tool state into the summary
+    row('d', 'tool-call', { state: 'error' }),
+    row('e', 'tool-call', { state: 'ok' }),
+    row('f', 'tool-call', { state: 'error' }),
+    row('g', 'tool-call', { state: 'stopped' }),
+    row('h', 'tool-call', { state: 'future-state' }), // unknown states stay neutral, never guessed as errors
+    row('i', 'tool-call'),
+  ];
+  assert.deepEqual(summarizeStates(rows), [
+    { state: 'error', count: 2 }, { state: 'stopped', count: 1 }, { state: 'running', count: 1 }, { state: 'preparing', count: 1 },
+  ]);
+  const groups = planContainer(rows);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].count, 9);
+  assert.deepEqual(groups[0].states, summarizeStates(rows));
+  // A lone abnormal row never becomes a group: adjacent >= 2 still applies.
+  assert.deepEqual(planContainer([row('solo', 'tool-call', { state: 'error' })]), []);
+  // State does not turn a boundary into a mergeable row or bridge across it.
+  assert.deepEqual(planContainer([row('x', 'tool-call', { state: 'running' }), row('u', 'user'), row('y', 'tool-call', { state: 'error' })]), []);
+});
+
+test('summary text spells out abnormal tool states in zh/en without exposing row content', () => {
+  const rows = [
+    row('a', 'tool-call', { state: 'error', title: 'SECRET-ARG-1', output: 'SECRET-OUTPUT-1' }),
+    row('b', 'tool-call', { state: 'error' }),
+    row('c', 'tool-call', { state: 'stopped' }),
+    row('d', 'tool-call', { state: 'running' }),
+    row('e', 'tool-call', { state: 'preparing' }),
+    row('f', 'context', { state: 'error' }),
+  ];
+  const [group] = planContainer(rows);
+  assert.deepEqual(group.states, [
+    { state: 'error', count: 2 }, { state: 'stopped', count: 1 }, { state: 'running', count: 1 }, { state: 'preparing', count: 1 },
+  ]);
+  const zhText = summarize(group.parts, tr(zh), group.states);
+  const enText = summarize(group.parts, tr(en), group.states);
+  assert.equal(zhText, '6 项 · 工具调用 ×5 / 上下文 · 失败 ×2 · 已停止 ×1 · 运行中 ×1 · 准备中 ×1');
+  assert.equal(enText, '6 items · Tool call ×5 / Context · Failed ×2 · Stopped ×1 · Running ×1 · Preparing ×1');
+  for (const text of [zhText, enText]) {
+    for (const secret of ['SECRET-ARG', 'SECRET-OUTPUT']) assert.ok(!text.includes(secret), 'row content never enters the summary');
+  }
+  // The status-free call shape (and an all-ok/neutral group) keeps the old label.
+  assert.equal(summarize(group.parts, tr(en)), '6 items · Tool call ×5 / Context');
+  assert.equal(summarize(group.parts, tr(en), []), '6 items · Tool call ×5 / Context');
+  const neutral = planContainer([row('ok1', 'tool-call', { state: 'ok' }), row('ok2', 'tool-call')]);
+  assert.deepEqual(neutral[0].states, []);
+  assert.equal(summarize(neutral[0].parts, tr(zh), neutral[0].states), '2 项 · 工具调用 ×2');
 });
 
 test('the user example counts categories in first-appearance order and appends keep counts exact', () => {

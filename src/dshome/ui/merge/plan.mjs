@@ -22,7 +22,23 @@ export const KIND_LABEL_KEYS = Object.freeze({
   'turn-process': 'mergeKindTurnProcess',
 });
 
+// Tool lifecycle states that must stay visible when a tool run folds into one
+// summary. rc.4 publishes them on the ToolRow / ProgramCallRow root inside the
+// tool-call seat; `ok` (and a missing state on legacy or non-tool rows) stays
+// neutral. The order is both display order and severity priority, so the first
+// state present is the dominant one.
+export const TOOL_STATE_ORDER = Object.freeze(['error', 'stopped', 'running', 'preparing']);
+
+// Locale keys registered by src/dshome/entry/locale.mjs, paired in zh and en.
+export const TOOL_STATE_LABEL_KEYS = Object.freeze({
+  error: 'mergeStateError',
+  stopped: 'mergeStateStopped',
+  running: 'mergeStateRunning',
+  preparing: 'mergeStatePreparing',
+});
+
 const KIND_SET = new Set(MERGE_KINDS);
+const STATE_SET = new Set(TOOL_STATE_ORDER);
 
 /**
  * Whether one flow-container child can participate in a merged group.
@@ -57,15 +73,38 @@ export function summarizeParts(rows) {
 }
 
 /**
+ * Count abnormal tool lifecycle states in priority order. Only `tool-call`
+ * rows participate; other process kinds ignore `state`, and `ok`, a missing
+ * state or an unknown future state stays neutral (never guessed as an error).
+ * Counts feed status words in the summary only; no tool name, argument, output
+ * or other native row content is read here.
+ * @param {readonly {kind?: string, state?: string}[]} rows eligible run members
+ * @returns {{state: string, count: number}[]}
+ */
+export function summarizeStates(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    if (row.kind !== 'tool-call' || !STATE_SET.has(row.state)) continue;
+    counts.set(row.state, (counts.get(row.state) ?? 0) + 1);
+  }
+  return TOOL_STATE_ORDER.filter(state => counts.has(state)).map(state => ({ state, count: counts.get(state) }));
+}
+
+/**
  * Localized compact summary label: item count plus category breakdown, for
  * example `4 项 · 上下文 ×2 / 工具调用` or `4 items · Context ×2 / Tool call`.
+ * Abnormal tool states are appended after the kind breakdown, for example
+ * `3 items · Tool call ×3 · Failed ×1 · Running ×1`. The status words are the
+ * only extra content: they make failures, stopped, running and preparing calls
+ * visible while the group stays folded, without exposing native row text.
  * `t(key, fallback)` is the plugin's translator; unknown kinds fall back to
  * their raw host kind so a future host kind still reads sensibly.
  * @param {{kind: string, count: number}[]} parts
  * @param {(key: string, fallback?: string) => string} t
+ * @param {{state: string, count: number}[]} [states] from summarizeStates()
  * @returns {string}
  */
-export function summarize(parts, t) {
+export function summarize(parts, t, states = []) {
   const translate = typeof t === 'function' ? t : (_key, fallback) => fallback;
   const read = (key, fallback) => {
     let value;
@@ -78,7 +117,12 @@ export function summarize(parts, t) {
     const label = read(KIND_LABEL_KEYS[part.kind] ?? '', part.kind);
     return part.count > 1 ? `${label} ×${part.count}` : label;
   });
-  return `${total} ${unit} · ${labels.join(' / ')}`;
+  const base = `${total} ${unit} · ${labels.join(' / ')}`;
+  const statusLabels = (Array.isArray(states) ? states : []).map(item => {
+    const label = read(TOOL_STATE_LABEL_KEYS[item.state] ?? '', item.state ?? '');
+    return `${label} ×${item.count}`;
+  });
+  return statusLabels.length > 0 ? `${base} · ${statusLabels.join(' · ')}` : base;
 }
 
 /**
@@ -87,7 +131,7 @@ export function summarize(parts, t) {
  * hosts, prose, running status and native group wrappers) breaks the chain.
  * @param {readonly {key: string, kind?: string}[]} rows descriptors in DOM order
  * @param {string} scope container identity (`main` or `group:<groupKey>`)
- * @returns {{scope: string, anchor: string, members: {index: number, key: string, kind: string}[], keys: string[], count: number, parts: {kind: string, count: number}[]}[]}
+ * @returns {{scope: string, anchor: string, members: {index: number, key: string, kind: string}[], keys: string[], count: number, parts: {kind: string, count: number}[], states: {state: string, count: number}[]}[]}
  */
 export function planContainer(rows, scope = 'main') {
   const groups = [];
@@ -102,6 +146,7 @@ export function planContainer(rows, scope = 'main') {
       keys: run.map(row => row.key),
       count: run.length,
       parts,
+      states: summarizeStates(run),
     });
     run = [];
   };

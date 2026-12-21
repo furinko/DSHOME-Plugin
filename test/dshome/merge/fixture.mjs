@@ -4,6 +4,10 @@
 //   ChatNodeSeat.tsx    .flowItem + data-chat-flow-kind/key/anchor-key/turn/group-part
 //   ChatGroupSeat.tsx   .root[data-chat-group-key] + .content[data-step-process-content][data-chat-flow]
 //   ReasoningRow.tsx    [data-variant="think"][data-state] inside AssistantMarkdown
+//   ToolRow.tsx:459     [data-inspect-scope][data-variant][data-tool][data-state] root,
+//                       optional visually hidden status, then DisclosureRow
+//   ToolCallTree.tsx    .callRow wrapper; ProgramCallRow.tsx:99 [data-program-call][data-state]
+//                       root for code tools, with nested ToolRow sub-calls when open
 //   ContextInjectionRow / SystemPromptRow / DisclosureRow primitive markup
 // The class names come from the real compiled rc.4 CSS extracted at test time;
 // native disclosure/think toggles are emulated in the page runtime.
@@ -62,6 +66,54 @@ export function plate(kind, id, opts = {}) {
     (hidden ? ' hidden' : '') + (turnHidden ? ' data-turn-process-hidden=""' : '') +
     (ariaHidden ? ' aria-hidden="true"' : '') + (emptySeat ? ' data-probe-empty="1"' : '');
   return `<div ${attrs}>${slotAnchor(emptySeat ? '' : plateDisc(kind, id, title))}</div>`;
+}
+
+const TOOL_HOST_STATUS = { preparing: '正在准备', running: '运行中', error: '失败', stopped: '已停止' };
+const disclosureIcon = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8h10M8 3v10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+
+function toolDisclosure(title, summary, body) {
+  return `<div class="WnIAvG_root" data-probe-disclosure="plate"${body === null ? '' : ` data-probe-body="${esc(body)}"`}>` +
+    `<div class="WnIAvG_header" data-disclosure-header>` +
+    `<div class="WnIAvG_row" data-disclosure-row data-expandable role="button" tabindex="0" aria-expanded="false">` +
+    `<span class="WnIAvG_leading" aria-hidden="true">${disclosureIcon}</span>` +
+    `<span class="WnIAvG_title">${esc(title)}</span>` +
+    `<span class="iFrn8G_sep" aria-hidden="true"></span>` +
+    `<span class="iFrn8G_source" data-probe-native-summary>${esc(summary)}</span>` +
+    `</div></div></div>`;
+}
+
+// Real rc.4 ToolRow root inside the standard ChatNodeSeat flow item. `summary`
+// is native row text (for errors rc.4 shows the first output line there); the
+// merge summary must never copy it. `output` is mounted only when the native
+// disclosure opens, like ToolRow's lazily rendered expanded content.
+export function toolPlate(id, opts = {}) {
+  const { state = 'ok', tool = 'read', variant = 'others', title = '工具调用', summary = '读取配置', output = null } = opts;
+  const status = TOOL_HOST_STATUS[state];
+  const root = `<div class="probe-toolrow" style="display:flex;flex-direction:column" data-inspect-scope data-variant="${esc(variant)}" data-tool="${esc(tool)}" data-state="${esc(state)}">` +
+    (status ? `<span class="probe-visually-hidden">${esc(status)}</span>` : '') +
+    toolDisclosure(title, summary, output) +
+    `</div>`;
+  const attrs = `class="V4vHZW_flowItem" data-probe-id="${esc(id)}" data-probe-kind="plate" data-probe-toolrow="1" data-chat-anchor-key="${esc(id)}" data-chat-flow-key="${esc(id)}" data-chat-node-key="${esc(id)}" data-chat-flow-kind="tool-call" data-chat-turn="1"`;
+  return `<div ${attrs}>${slotAnchor(`<div class="probe-call-row" data-chat-anchor-key="call:${esc(id)}" data-chat-call-id="${esc(id)}">${root}</div>`)}</div>`;
+}
+
+// Real rc.4 code-tool shape: the outer ProgramCallRow root owns the row state;
+// its nested sub-call ToolRows carry their own data-state when mounted. The
+// nested row here is intentionally `ok` while the outer root may be non-ok so
+// the controller must read the row's outer status root, not the first nested
+// toolview.
+export function programPlate(id, opts = {}) {
+  const { state = 'running', tool = 'run_code', title = '工具调用', summary = '运行代码 ARG-CODE-801', nestedState = 'ok' } = opts;
+  const status = TOOL_HOST_STATUS[state];
+  const nestedStatus = TOOL_HOST_STATUS[nestedState];
+  const nested = `<div data-probe-subcalls hidden><div class="probe-toolrow" data-inspect-scope data-variant="others" data-tool="read" data-state="${esc(nestedState)}">` +
+    (nestedStatus ? `<span class="probe-visually-hidden">${esc(nestedStatus)}</span>` : '') +
+    toolDisclosure(title, '嵌套读取', null) + `</div></div>`;
+  const root = `<div class="probe-program-call" data-program-call="${esc(tool)}" data-state="${esc(state)}">` +
+    (status ? `<span class="probe-visually-hidden">${esc(status)}</span>` : '') +
+    toolDisclosure(title, summary, '程序输出正文 PROGRAM-OUTPUT-SECRET-802') + nested + `</div>`;
+  const attrs = `class="V4vHZW_flowItem" data-probe-id="${esc(id)}" data-probe-kind="plate" data-probe-program="1" data-chat-anchor-key="${esc(id)}" data-chat-flow-key="${esc(id)}" data-chat-node-key="${esc(id)}" data-chat-flow-kind="tool-call" data-chat-turn="1"`;
+  return `<div ${attrs}>${slotAnchor(`<div class="probe-call-row" data-chat-anchor-key="call:${esc(id)}" data-chat-call-id="${esc(id)}">${root}</div>`)}</div>`;
 }
 
 function thinkBodyHtml(id, lines = 36) {
@@ -213,6 +265,27 @@ export function buildFixture() {
   scenarios.push(section('locale', mainContent(mainFrame(
     plate('context', 'lc-a', { title: '本地化上下文 1' }) + plate('tool-call', 'lc-b', { title: '本地化工具 2' })
   ), { session: 's-locale' })));
+  // Real rc.4 ToolRow roots carrying every lifecycle state, mixed with a
+  // neutral context row. Native row text/output must never leak into a summary.
+  scenarios.push(section('tool-states', mainContent(mainFrame(
+    toolPlate('ts-ok1', { state: 'ok', tool: 'read', summary: '读取配置 ARG-READ-771' }) +
+    toolPlate('ts-run', { state: 'running', tool: 'bash', summary: '执行检查命令 ARG-RUN-772' }) +
+    toolPlate('ts-err1', { state: 'error', tool: 'edit', summary: 'ENOENT-SECRET-ERROR-LINE 找不到目标文件', output: 'TOOL-OUTPUT-SECRET-7731' }) +
+    toolPlate('ts-stop', { state: 'stopped', tool: 'bash', summary: '已中断的命令 ARG-STOP-774' }) +
+    toolPlate('ts-prep', { state: 'preparing', tool: 'search', summary: '准备搜索 ARG-PREP-775' }) +
+    toolPlate('ts-ok2', { state: 'ok', tool: 'read', summary: '读取结果 ARG-READ-776' }) +
+    plate('context', 'ts-ctx', { title: '上下文注入' })
+  ), { session: 's-tool-states' })));
+  // Starts with one running tool row (lone rows never fold); the browser test
+  // appends partners dynamically and flips only data-state attributes.
+  scenarios.push(section('tool-dynamic', mainContent(mainFrame(
+    toolPlate('td-a', { state: 'running', tool: 'bash', summary: '正在运行命令 ARG-DYN-A', output: 'DYN-OUTPUT-A' })
+  ), { session: 's-tool-dynamic' })));
+  // Code-tool ProgramCallRow root with a nested ok ToolRow sub-call.
+  scenarios.push(section('tool-program', mainContent(mainFrame(
+    programPlate('tp-code', { state: 'running', nestedState: 'ok' }) +
+    toolPlate('tp-other', { state: 'ok', tool: 'read', summary: '读取配置 ARG-PROG-803' })
+  ), { session: 's-tool-program' })));
   return scenarios.join('\n');
 }
 
@@ -248,7 +321,12 @@ export function pageRuntime() {
       for (var i = 0; i < 16; i++) lines.push('上下文正文第 ' + (i + 1) + ' 行：可读的注入内容 CONTEXT-BODY-LINE-' + (i + 1));
       rootEl.insertAdjacentHTML('beforeend', '<div class="iFrn8G_body" data-probe-platebody data-context-injection-body><div style="white-space:pre-wrap">' + lines.join('\n') + '</div></div>');
     } else {
-      rootEl.insertAdjacentHTML('beforeend', '<div data-probe-platebody data-probe-toolbody style="box-sizing:border-box;min-height:96px;padding:4px 0 0 22px;overflow:hidden">工具输出正文：命令执行完成 TOOL-BODY-VISIBLE</div>');
+      var box = document.createElement('div');
+      box.setAttribute('data-probe-platebody', '');
+      box.setAttribute('data-probe-toolbody', '');
+      box.style.cssText = 'box-sizing:border-box;min-height:96px;padding:4px 0 0 22px;overflow:hidden';
+      box.textContent = rootEl.getAttribute('data-probe-body') || '工具输出正文：命令执行完成 TOOL-BODY-VISIBLE';
+      rootEl.appendChild(box);
     }
   }
   function handle(row) {

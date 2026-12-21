@@ -117,6 +117,11 @@ export const conversationCss = `
     }
     ${mergeSummary}:hover [data-dshm-summary-text] { color:var(--dsw-alias-label-primary); }
   }
+  /* Abnormal tool states are always spelled out in the summary text (never
+     colour-only); the error tint is additional emphasis on top of that label. */
+  ${mergeSummary}[data-dshm-status="error"] [data-dshm-summary-text] {
+    color:var(--dsw-alias-state-error-primary);
+  }
   ${mergeSummary}:focus-visible {
     outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 72%,var(--dsw-alias-label-primary));
     outline-offset:-2px;

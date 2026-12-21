@@ -18,7 +18,7 @@ import { build } from 'esbuild';
 import { conversationCss } from '../../../src/dshome/theme/styles.mjs';
 import { tokens as themeTokens } from '../../../src/dshome/theme/palette.mjs';
 import { en, zh } from '../../../src/dshome/entry/locale.mjs';
-import { buildFixture, group, pageRuntime, plate, TOKENS } from './fixture.mjs';
+import { buildFixture, group, pageRuntime, plate, toolPlate, TOKENS } from './fixture.mjs';
 import { extractRc4Css, repoRoot, sdkAvailability } from './rc4-css.mjs';
 
 const availability = sdkAvailability();
@@ -305,6 +305,7 @@ async function measure(target, scenario) {
       return {
         tag: el.tagName, type: el.getAttribute('type'), rect: rectOf(el), attrs: attrsOf(el),
         ariaExpanded: el.getAttribute('aria-expanded'), title: el.getAttribute('title'), ariaControls: el.getAttribute('aria-controls'),
+        status: el.getAttribute('data-dshm-status'),
         text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
         parentId: parent?.getAttribute('data-probe-id'), parentKind: parent?.getAttribute('data-probe-kind'),
         parentFirstChild: parent?.firstElementChild === el, parentLastChild: parent?.lastElementChild === el,
@@ -345,6 +346,39 @@ async function measure(target, scenario) {
 }
 
 const rowById = (m, id) => m.rows.find(row => row.id === id);
+
+// Native row text and output used in the tool-state fixtures. None of these
+// strings may ever appear in a merge summary.
+const TOOL_CONTENT_LEAKS = ['ARG-', 'SECRET', 'ENOENT', 'TOOL-OUTPUT', 'PROGRAM-OUTPUT', 'DYN-OUTPUT'];
+
+function assertStatusSummary(button, expectedText) {
+  assert.equal(button.tag, 'BUTTON');
+  assert.equal(button.text, expectedText);
+  for (const leak of TOOL_CONTENT_LEAKS) {
+    assert.ok(!button.text.includes(leak), `summary must not expose native row content (${leak})`);
+  }
+}
+
+// Read the row's own rc.4 status root and a signature of its children.
+async function toolRootState(target, scenario, id) {
+  return target.evaluate(({ scenario, id }) => {
+    const sec = document.querySelector(`[data-scenario="${scenario}"]`);
+    const row = sec.querySelector(`[data-probe-id="${id}"]`);
+    const root = row.querySelector('[data-program-call][data-state], [data-inspect-scope][data-state]');
+    return { state: root.getAttribute('data-state'), html: root.innerHTML, children: root.children.length };
+  }, { scenario, id });
+}
+
+// Flip only the attribute React would update on the status root; children stay untouched.
+async function setToolState(target, scenario, id, state) {
+  return target.evaluate(({ scenario, id, state }) => {
+    const sec = document.querySelector(`[data-scenario="${scenario}"]`);
+    const row = sec.querySelector(`[data-probe-id="${id}"]`);
+    const root = row.querySelector('[data-program-call][data-state], [data-inspect-scope][data-state]');
+    root.setAttribute('data-state', state);
+    return root.getAttribute('data-state');
+  }, { scenario, id, state });
+}
 
 before(async () => {
   if (skip) return;
@@ -1777,6 +1811,342 @@ test('mutation negative control: breaking the collapsed-member clip makes the sa
     record('negativeControl', { mutation: 'collapsed non-head member clip changed from height:0/overflow:hidden to height:auto/overflow:visible', mutatedCollapsedVisibleHeight: visible, realCollapsedVisibleHeight: 34, expectedResult: 'same <=40px assertion fails on mutant' });
     await mutant.locator('[data-scenario="original"]').screenshot({ path: join(evidenceDir, 'mutant-collapsed-clip.png') });
     evidence.screenshots.push(join(evidenceDir, 'mutant-collapsed-clip.png'));
+  } finally {
+    await mutant.close();
+  }
+});
+
+test('tool lifecycle states stay visible in collapsed summaries, survive keyboard expansion, and update from data-state attributes alone', { skip, timeout: 30000 }, async () => {
+  const scenario = 'tool-states';
+  const neutralZh = '7 项 · 工具调用 ×6 / 上下文';
+  const initialZh = `${neutralZh} · 失败 ×1 · 已停止 ×1 · 运行中 ×1 · 准备中 ×1`;
+  const initialEn = '7 items · Tool call ×6 / Context · Failed ×1 · Stopped ×1 · Running ×1 · Preparing ×1';
+  const ids = ['ts-ok1', 'ts-run', 'ts-err1', 'ts-stop', 'ts-prep', 'ts-ok2', 'ts-ctx'];
+  const snapshots = {};
+  for (const id of ids.slice(0, 6)) snapshots[id] = await toolRootState(page, scenario, id);
+
+  await mount(page, scenario, zh);
+  await settle();
+  let m = await measure(page, scenario);
+  assert.equal(m.buttons.length, 1);
+  let btn = m.buttons[0];
+  assertStatusSummary(btn, initialZh);
+  assert.equal(btn.ariaExpanded, 'false');
+  assert.equal(btn.title, '展开明细');
+  assert.equal(btn.parentId, 'ts-ok1');
+  assert.equal(btn.status, 'error', 'error is the dominant abnormal state');
+  assert.equal(btn.textColor, 'rgb(217, 45, 32)', 'error summary text carries the host error tint in addition to the status words');
+  assert.equal(await page.getByRole('button', { name: initialZh, exact: true }).count(), 1, 'computed accessible name includes every state');
+  for (const [index, id] of ids.entries()) {
+    const row = rowById(m, id);
+    assert.ok(row, `${id} is measured`);
+    assert.equal(row.attrs.member, true, `${id} is a member`);
+    assert.equal(row.attrs.collapsed, true, `${id} is collapsed`);
+    assert.equal(row.attrs.head, index === 0, `${id} head flag`);
+    if (index === 0) {
+      assert.equal(row.attrs.inertAttr, false, 'head stays operable so the summary button works');
+      assert.equal(row.slotAttrs.inertAttr, true, 'head native ToolRow content is masked while collapsed');
+      assert.equal(row.style.height, '34px');
+    } else {
+      assert.ok(row.attrs.inertAttr && row.attrs.inertProp, `${id} is inert`);
+      assert.equal(row.attrs.ariaHidden, null, 'host aria-hidden is never rewritten');
+      assert.equal(row.style.height, '0px');
+    }
+  }
+  await screenshot('tool-states-collapsed', `[data-scenario="${scenario}"]`);
+
+  // Keyboard focus, Enter/Space toggling and inert restoration keep working on
+  // a status-aware summary; the status words stay in the summary while open too.
+  const summary = page.locator(`[data-scenario="${scenario}"] [data-dshm-summary]`);
+  await summary.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await settle();
+  const focused = (await measure(page, scenario)).buttons[0];
+  assert.equal(focused.isActive, true);
+  assert.equal(focused.focusVisible, true, 'keyboard focus shows the standard focus-visible outline');
+  assert.equal(focused.style.outlineStyle, 'solid');
+  assert.equal(focused.style.outlineWidth, '2px');
+  assert.notEqual(focused.style.outlineColor, 'rgba(0, 0, 0, 0)');
+  await page.keyboard.press('Enter');
+  await settle();
+  m = await measure(page, scenario);
+  assertStatusSummary(m.buttons[0], initialZh);
+  assert.equal(m.buttons[0].ariaExpanded, 'true');
+  assert.equal(m.buttons[0].isActive, true);
+  assert.equal(m.buttons[0].status, 'error');
+  assert.equal(m.buttons[0].textColor, 'rgb(217, 45, 32)');
+  assert.ok(m.buttons[0].detailsVar !== '0px' && m.buttons[0].detailsVar !== '0', 'open details height is measured');
+  for (const id of ids) {
+    const row = rowById(m, id);
+    assert.equal(row.attrs.inertAttr, false, `${id} inert restored while open`);
+    assert.equal(row.slotAttrs.inertAttr, false, `${id} slot inert restored while open`);
+    assert.ok(row.rect.height > 0, `${id} is visible while open`);
+  }
+  await page.keyboard.press('Space');
+  await settle();
+  m = await measure(page, scenario);
+  assertStatusSummary(m.buttons[0], initialZh);
+  assert.equal(m.buttons[0].ariaExpanded, 'false');
+  assert.equal(m.buttons[0].isActive, true, 'Space collapse keeps focus on the summary');
+  for (const id of ids.slice(1)) {
+    const row = rowById(m, id);
+    assert.equal(row.attrs.inertAttr, true, `${id} inert after collapse`);
+    assert.equal(row.style.height, '0px');
+  }
+  assert.equal(rowById(m, 'ts-ok1').slotAttrs.inertAttr, true);
+  await page.keyboard.press('Space');
+  await settle();
+  m = await measure(page, scenario);
+  assert.equal(m.buttons[0].ariaExpanded, 'true');
+  assert.equal(m.buttons[0].isActive, true);
+  await page.keyboard.press('Enter');
+  await settle();
+  m = await measure(page, scenario);
+  assert.equal(m.buttons[0].ariaExpanded, 'false');
+  assert.equal(m.buttons[0].isActive, true);
+  assertStatusSummary(m.buttons[0], initialZh);
+
+  // Attribute-only updates: the same summary node stays collapsed and focused
+  // while its status counts and data-dshm-status follow the host data-state.
+  await page.evaluate(() => {
+    window.__probe.toolStatesButton = document.querySelector('[data-scenario="tool-states"] [data-dshm-summary]');
+  });
+  const step = async (id, state, expected, expectedStatus) => {
+    await setToolState(page, scenario, id, state);
+    await settle();
+    const after = await measure(page, scenario);
+    assert.equal(after.buttons.length, 1, `${id}->${state}: still one group`);
+    assertStatusSummary(after.buttons[0], expected);
+    assert.equal(after.buttons[0].status, expectedStatus, `${id}->${state}: dominant state`);
+    assert.equal(after.buttons[0].ariaExpanded, 'false', `${id}->${state}: stays collapsed`);
+    assert.equal(after.buttons[0].isActive, true, `${id}->${state}: focus stays on the same summary`);
+    assert.equal(await page.evaluate(() => window.__probe.toolStatesButton === document.querySelector('[data-scenario="tool-states"] [data-dshm-summary]')), true, `${id}->${state}: button identity preserved`);
+    return after;
+  };
+  let after = await step('ts-run', 'error', `${neutralZh} · 失败 ×2 · 已停止 ×1 · 准备中 ×1`, 'error');
+  assert.equal(after.buttons[0].textColor, 'rgb(217, 45, 32)');
+  after = await step('ts-err1', 'ok', `${neutralZh} · 失败 ×1 · 已停止 ×1 · 准备中 ×1`, 'error');
+  after = await step('ts-run', 'ok', `${neutralZh} · 已停止 ×1 · 准备中 ×1`, 'stopped');
+  assert.equal(after.buttons[0].textColor, 'rgb(74, 90, 120)', 'stopped summary keeps the neutral secondary text tint');
+  after = await step('ts-stop', 'running', `${neutralZh} · 运行中 ×1 · 准备中 ×1`, 'running');
+  after = await step('ts-ok2', 'error', `${neutralZh} · 失败 ×1 · 运行中 ×1 · 准备中 ×1`, 'error');
+  assert.equal(after.buttons[0].textColor, 'rgb(217, 45, 32)');
+  after = await step('ts-ok2', 'ok', `${neutralZh} · 运行中 ×1 · 准备中 ×1`, 'running');
+  after = await step('ts-prep', 'ok', `${neutralZh} · 运行中 ×1`, 'running');
+  after = await step('ts-stop', 'ok', neutralZh, null);
+  assert.equal(after.buttons[0].status, null, 'neutral summary has no status attribute');
+  assert.equal(after.buttons[0].textColor, 'rgb(74, 90, 120)', 'neutral summary text tint returns');
+  for (const id of ids.slice(0, 6)) {
+    const now = await toolRootState(page, scenario, id);
+    assert.equal(now.html, snapshots[id].html, `${id}: ToolRow children stayed identical through every state update`);
+    assert.equal(now.children, snapshots[id].children, `${id}: child count stayed identical`);
+    assert.equal(now.state, 'ok');
+  }
+  record('toolStates.zh', {
+    initial: initialZh, neutral: neutralZh, accessibleNameIncludesStates: true,
+    transitions: ['running->error', 'error->ok', 'error->ok', 'stopped->running', 'ok->error', 'error->ok', 'preparing->ok', 'running->ok'],
+    childrenUnchanged: true, finalColor: after.buttons[0].textColor,
+  });
+
+  // Dispose restores every rc.4 row; no DSHOME merge attribute or inert remains.
+  await dispose(page, scenario);
+  await settle();
+  const cleaned = await measure(page, scenario);
+  assert.equal(cleaned.buttons.length, 0);
+  assert.equal(cleaned.summaryCountInContent, 0);
+  assert.equal(cleaned.dshmAttrCountInContent, 0);
+  for (const id of ids) {
+    const row = rowById(cleaned, id);
+    assert.ok(row && row.rect.height > 0, `${id} returns as a normal visible row`);
+    assert.equal(row.attrs.member, false);
+    assert.equal(row.attrs.inertAttr, false);
+    assert.equal(row.slotAttrs.inertAttr, false);
+  }
+
+  // English reconnect gets the same summary with paired status words, both
+  // visually and in the computed accessible name.
+  for (const [id, state] of [['ts-err1', 'error'], ['ts-stop', 'stopped'], ['ts-run', 'running'], ['ts-prep', 'preparing']]) {
+    await setToolState(page, scenario, id, state);
+  }
+  await mount(page, scenario, en);
+  await settle();
+  const enMeasured = await measure(page, scenario);
+  assert.equal(enMeasured.buttons.length, 1);
+  assertStatusSummary(enMeasured.buttons[0], initialEn);
+  assert.equal(enMeasured.buttons[0].title, 'Show details');
+  assert.equal(enMeasured.buttons[0].status, 'error');
+  assert.equal(enMeasured.buttons[0].ariaExpanded, 'false');
+  assert.equal(enMeasured.buttons[0].textColor, 'rgb(217, 45, 32)');
+  assert.equal(await page.getByRole('button', { name: initialEn, exact: true }).count(), 1, 'English accessible name includes every state');
+  await screenshot('tool-states-en-collapsed', `[data-scenario="${scenario}"]`);
+  record('toolStates.en', { text: enMeasured.buttons[0].text, title: enMeasured.buttons[0].title, status: enMeasured.buttons[0].status, accessibleNameIncludesStates: true });
+  await dispose(page, scenario);
+  await settle();
+});
+
+test('a lone running tool row stays directly visible; a second adjacent row folds and data-state changes update grouping and summary live', { skip, timeout: 30000 }, async () => {
+  const scenario = 'tool-dynamic';
+  const baseline = await measure(page, scenario);
+  assert.equal(baseline.buttons.length, 0, 'baseline single row has no summary');
+  await mount(page, scenario, zh);
+  await settle();
+  let m = await measure(page, scenario);
+  assert.equal(m.buttons.length, 0, 'one abnormal tool row never folds: adjacent >= 2 still applies');
+  assert.equal(m.summaryCountInContent, 0);
+  assert.equal(m.dshmAttrCountInContent, 0, 'a lone row is untouched and directly visible');
+  const lone = rowById(m, 'td-a');
+  assert.ok(lone.rect.height > 0 && lone.text.includes('正在运行命令'), 'the running row itself is shown');
+  assert.equal(lone.attrs.inertAttr, false);
+  assert.equal(lone.slotAttrs.inertAttr, false);
+
+  // React-like append of a second real rc.4 ToolRow into the main flow anchor.
+  await page.evaluate(toolHtml => {
+    const sec = document.querySelector('[data-scenario="tool-dynamic"]');
+    const anchor = sec.querySelector('.V4vHZW_column[data-chat-flow] > [data-slot="conversation.chat.flow"]');
+    anchor.insertAdjacentHTML('beforeend', toolHtml);
+  }, toolPlate('td-b', { state: 'preparing', tool: 'search', summary: '准备搜索 ARG-DYN-B', output: 'DYN-OUTPUT-B' }));
+  await settle();
+  m = await measure(page, scenario);
+  assert.equal(m.buttons.length, 1);
+  assertStatusSummary(m.buttons[0], '2 项 · 工具调用 ×2 · 运行中 ×1 · 准备中 ×1');
+  assert.equal(m.buttons[0].status, 'running');
+  assert.equal(m.buttons[0].ariaExpanded, 'false');
+  assert.equal(m.buttons[0].parentId, 'td-a');
+  assert.ok(rowById(m, 'td-a').attrs.collapsed && rowById(m, 'td-b').attrs.collapsed);
+  assert.equal(rowById(m, 'td-b').attrs.inertAttr, true);
+  await page.evaluate(() => {
+    window.__probe.toolDynamicButton = document.querySelector('[data-scenario="tool-dynamic"] [data-dshm-summary]');
+  });
+  const transition = async (id, state, expected, expectedStatus) => {
+    await setToolState(page, scenario, id, state);
+    await settle();
+    const now = await measure(page, scenario);
+    assert.equal(now.buttons.length, 1, `${id}->${state}: still one group of two`);
+    assertStatusSummary(now.buttons[0], expected);
+    assert.equal(now.buttons[0].status, expectedStatus, `${id}->${state}: dominant state`);
+    assert.equal(now.buttons[0].ariaExpanded, 'false');
+    assert.equal(await page.evaluate(() => window.__probe.toolDynamicButton === document.querySelector('[data-scenario="tool-dynamic"] [data-dshm-summary]')), true, `${id}->${state}: same button node`);
+    return now;
+  };
+  await transition('td-a', 'error', '2 项 · 工具调用 ×2 · 失败 ×1 · 准备中 ×1', 'error');
+  await transition('td-b', 'stopped', '2 项 · 工具调用 ×2 · 失败 ×1 · 已停止 ×1', 'error');
+  let after = await transition('td-a', 'ok', '2 项 · 工具调用 ×2 · 已停止 ×1', 'stopped');
+  assert.equal(after.buttons[0].textColor, 'rgb(74, 90, 120)');
+  after = await transition('td-b', 'ok', '2 项 · 工具调用 ×2', null);
+  assert.equal(after.buttons[0].textColor, 'rgb(74, 90, 120)');
+  after = await transition('td-b', 'running', '2 项 · 工具调用 ×2 · 运行中 ×1', 'running');
+  assert.equal(after.buttons[0].textColor, 'rgb(74, 90, 120)');
+
+  // Expanding reveals the real rows again without losing the status summary.
+  const summary = page.locator('[data-scenario="tool-dynamic"] [data-dshm-summary]');
+  await summary.click();
+  await settle();
+  m = await measure(page, scenario);
+  assertStatusSummary(m.buttons[0], '2 项 · 工具调用 ×2 · 运行中 ×1');
+  assert.equal(m.buttons[0].ariaExpanded, 'true');
+  assert.equal(m.buttons[0].status, 'running');
+  assert.ok(rowById(m, 'td-a').rect.height > 0 && rowById(m, 'td-b').rect.height > 0);
+  assert.equal(rowById(m, 'td-b').attrs.inertAttr, false);
+  assert.equal(rowById(m, 'td-a').slotAttrs.inertAttr, false);
+  await summary.click();
+  await settle();
+  m = await measure(page, scenario);
+  assert.equal(m.buttons[0].ariaExpanded, 'false');
+
+  // Removing the second row dissolves the group: the lone running row becomes
+  // a normal, directly visible card with every DSHOME attribute restored.
+  await page.evaluate(() => {
+    document.querySelector('[data-scenario="tool-dynamic"] [data-probe-id="td-b"]').remove();
+  });
+  await settle();
+  m = await measure(page, scenario);
+  assert.equal(m.buttons.length, 0, 'removing the partner dissolves the group');
+  assert.equal(m.summaryCountInContent, 0);
+  assert.equal(m.dshmAttrCountInContent, 0);
+  assert.ok(rowById(m, 'td-a').rect.height > 0);
+  assert.equal(rowById(m, 'td-a').attrs.inertAttr, false);
+  assert.equal(rowById(m, 'td-a').slotAttrs.inertAttr, false);
+  assert.equal(await toolRootState(page, scenario, 'td-a').then(result => result.state), 'ok', 'the surviving lone row is the neutral member; it is directly visible again');
+  await dispose(page, scenario);
+  await settle();
+  record('toolDynamic', {
+    sequence: ['lone running: no summary, directly visible', 'append preparing: Running ×1 · Preparing ×1', 'running->error: Failed ×1 · Preparing ×1', 'preparing->stopped: Failed ×1 · Stopped ×1', 'error->ok: Stopped ×1', 'stopped->ok: neutral', 'ok->running: Running ×1', 'remove running partner: dissolved, surviving lone row visible again'],
+  });
+});
+
+test('code-tool ProgramCallRow root state is read ahead of a nested ok ToolRow sub-call', { skip, timeout: 30000 }, async () => {
+  const scenario = 'tool-program';
+  const initial = await toolRootState(page, scenario, 'tp-code');
+  assert.equal(initial.state, 'running');
+  await mount(page, scenario, zh);
+  await settle();
+  let m = await measure(page, scenario);
+  assert.equal(m.buttons.length, 1);
+  assertStatusSummary(m.buttons[0], '2 项 · 工具调用 ×2 · 运行中 ×1');
+  assert.equal(m.buttons[0].status, 'running');
+  assert.equal(m.buttons[0].parentId, 'tp-code');
+  await setToolState(page, scenario, 'tp-code', 'error');
+  await settle();
+  m = await measure(page, scenario);
+  assertStatusSummary(m.buttons[0], '2 项 · 工具调用 ×2 · 失败 ×1');
+  assert.equal(m.buttons[0].status, 'error');
+  await setToolState(page, scenario, 'tp-code', 'ok');
+  await settle();
+  m = await measure(page, scenario);
+  assertStatusSummary(m.buttons[0], '2 项 · 工具调用 ×2');
+  assert.equal(m.buttons[0].status, null);
+  const after = await toolRootState(page, scenario, 'tp-code');
+  assert.equal(after.state, 'ok');
+  assert.equal(after.html, initial.html, 'only the outer data-state attribute changed; nested sub-call stayed ok');
+  await dispose(page, scenario);
+  await settle();
+  record('toolProgram', { outerStates: ['running', 'error', 'ok'], nestedState: 'ok', summaryFollowedOuterRoot: true });
+});
+
+test('mutation negative control: dropping tool state detection turns the same status summary assertion red', { skip, timeout: 30000 }, async () => {
+  const { readFile } = await import('node:fs/promises');
+  const original = await readFile(join(repoRoot, 'src/dshome/ui/merge/index.mjs'), 'utf8');
+  const mutated = original.replace('state: toolState(el, kind),', "state: '',");
+  assert.notEqual(mutated, original, 'mutation actually removed state detection from describe()');
+  const { build: buildBundle } = await import('esbuild');
+  const bundled = await buildBundle({
+    stdin: { contents: "import { connect } from './src/dshome/ui/merge/index.mjs'; window.__DSHM_MERGE__ = { connect };", resolveDir: repoRoot, loader: 'js' },
+    plugins: [{
+      name: 'drop-tool-state',
+      setup(build) {
+        build.onLoad({ filter: /ui[\\/]merge[\\/]index\.mjs$/ }, () => ({ contents: mutated, loader: 'js' }));
+      },
+    }],
+    bundle: true, write: false, format: 'iife', platform: 'browser', target: 'es2022', logLevel: 'silent',
+  });
+  const mutant = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    const rc4Css = extractRc4Css();
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style id="probe-tokens">${TOKENS}</style><style id="rc4-native-css">${rc4Css}</style><style id="dshome-conversation-css">${conversationCss}</style></head><body>${buildFixture()}<script>(${pageRuntime.toString()})()</script></body></html>`;
+    await mutant.setContent(html, { waitUntil: 'load' });
+    await mutant.addScriptTag({ content: bundled.outputFiles[0].text });
+    await mutant.evaluate(dict => {
+      const root = document.querySelector('[data-scenario="tool-states"] > [data-conversation-content] > .dswh-frame');
+      const native = root.querySelector(':scope > .dswh-original');
+      window.__DSHM_MERGE__.connect({ root, native, t: (key, fallback) => dict[key] ?? fallback });
+    }, zh);
+    await settle(mutant);
+    const mm = await measure(mutant, 'tool-states');
+    assert.equal(mm.buttons.length, 1);
+    const neutralZh = '7 项 · 工具调用 ×6 / 上下文';
+    assertStatusSummary(mm.buttons[0], neutralZh);
+    assert.equal(mm.buttons[0].status, null);
+    assert.equal(mm.buttons[0].textColor, 'rgb(74, 90, 120)');
+    const expected = `${neutralZh} · 失败 ×1 · 已停止 ×1 · 运行中 ×1 · 准备中 ×1`;
+    let caught;
+    try { assertStatusSummary(mm.buttons[0], expected); } catch (error) { caught = error; }
+    assert.ok(caught, 'dropping state detection must make the status summary assertion fail');
+    record('statusNegativeControl', {
+      mutation: "describe() state: toolState(el, kind) -> ''",
+      mutantText: mm.buttons[0].text, mutantStatusAttr: mm.buttons[0].status, expectedText: expected,
+      expectedResult: 'the same status summary assertion fails on the mutant',
+    });
   } finally {
     await mutant.close();
   }
