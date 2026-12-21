@@ -380,6 +380,132 @@ async function setToolState(target, scenario, id, state) {
   }, { scenario, id, state });
 }
 
+// Geometry and computed styles of the mounted summary at its current width:
+// the button, head row, text block, and each abnormal status token's own box,
+// with containment and hit-testing so "visible" means inside every clipping
+// ancestor and actually reachable at three points of the token box. Shared by
+// the narrow-width regression and its old-ellipsis mutation negative control.
+async function summaryFit(target, scenario) {
+  return target.evaluate(scenario => {
+    const sec = document.querySelector(`[data-scenario="${scenario}"]`);
+    const content = sec.querySelector(':scope > [data-conversation-content]');
+    const scroller = sec.querySelector('[data-conversation-scroll]');
+    const button = content.querySelector('[data-dshm-summary]');
+    const head = button?.closest('[data-dshm-head]');
+    const text = button?.querySelector('[data-dshm-summary-text]');
+    if (!button || !head || !text) return null;
+    const round = value => Math.round(value * 100) / 100;
+    const r = el => {
+      const b = el.getBoundingClientRect();
+      return { left: round(b.left), right: round(b.right), top: round(b.top), bottom: round(b.bottom), width: round(b.width), height: round(b.height) };
+    };
+    const box = r(button), headBox = r(head), textBox = r(text), sectionBox = r(sec), scrollBox = r(scroller);
+    const cs = getComputedStyle(text), bcs = getComputedStyle(button), hcs = getComputedStyle(head);
+    const eps = 0.6;
+    const inside = (inner, outer) => inner.left >= outer.left - eps && inner.right <= outer.right + eps &&
+      inner.top >= outer.top - eps && inner.bottom <= outer.bottom + eps;
+    const tokens = [...text.querySelectorAll('[data-dshm-summary-state]')].map(el => {
+      const rect = r(el);
+      const ts = getComputedStyle(el);
+      const cx = (rect.left + rect.right) / 2, cy = (rect.top + rect.bottom) / 2;
+      // Quarter, center and three-quarter points: Blink's inline-block hit box
+      // can stop a pixel or so short of the fractional layout box's right edge.
+      const hits = [[rect.left + rect.width * 0.25, cy], [cx, cy], [rect.left + rect.width * 0.75, cy]].map(([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return !!hit && (hit === el || el.contains(hit));
+      });
+      return {
+        state: el.getAttribute('data-dshm-summary-state'), text: el.textContent, rect,
+        display: ts.display, whiteSpace: ts.whiteSpace, color: ts.color,
+        scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+        insideText: inside(rect, textBox), insideButton: inside(rect, box), insideHead: inside(rect, headBox),
+        insideSection: inside(rect, sectionBox), insideScroll: inside(rect, scrollBox), hits,
+      };
+    });
+    const base = text.querySelector('[data-dshm-summary-base]');
+    const nativeSlots = [...head.children].filter(el => el !== button);
+    const nextSection = sec.nextElementSibling?.getBoundingClientRect();
+    return {
+      button: box, head: headBox, text: textBox, section: sectionBox, scroll: scrollBox,
+      nextSectionTop: nextSection ? round(nextSection.top) : null,
+      buttonHeight: bcs.height, buttonMinHeight: bcs.minHeight, buttonMaxHeight: bcs.maxHeight,
+      headHeight: hcs.height, headOverflow: hcs.overflow, headPaddingTop: hcs.paddingTop, headPaddingBottom: hcs.paddingBottom,
+      textWhiteSpace: cs.whiteSpace, textOverflow: cs.textOverflow, textOverflowX: cs.overflowX, textOverflowY: cs.overflowY,
+      textScrollWidth: text.scrollWidth, textClientWidth: text.clientWidth, textScrollHeight: text.scrollHeight, textClientHeight: text.clientHeight,
+      lineHeight: cs.lineHeight, fontSize: cs.fontSize, color: cs.color,
+      status: button.getAttribute('data-dshm-status'), ariaExpanded: button.getAttribute('aria-expanded'),
+      textContent: (button.textContent || '').replace(/\s+/g, ' ').trim(),
+      baseText: base ? base.textContent : null, baseRect: base ? r(base) : null,
+      tokens,
+      nativeSlots: nativeSlots.map(el => ({ display: getComputedStyle(el).display, height: r(el).height })),
+      nativeRoots: nativeSlots.flatMap(el => [...el.children]).map(el => ({
+        tag: el.tagName, className: String(el.className || '').slice(0, 60), height: r(el).height, overflow: getComputedStyle(el).overflow,
+      })),
+    };
+  }, scenario);
+}
+
+const SUMMARY_WORDS = {
+  zh: { error: '失败', stopped: '已停止', running: '运行中', preparing: '准备中' },
+  en: { error: 'Failed', stopped: 'Stopped', running: 'Running', preparing: 'Preparing' },
+};
+const SUMMARY_STATE_ORDER = ['error', 'stopped', 'running', 'preparing'];
+
+// Asserts that an abnormal summary at a given summary-region width shows every
+// status token completely: no single-line ellipsis, no horizontal or vertical
+// token clipping, and each token box lies inside the text, button, head,
+// scenario and scroller and is hit-testable across its width.
+function assertAbnormalSummaryVisible(fit, { width, lang, expectedText, expectedBase, wrapped = null }) {
+  const where = `${lang} @${width}px`;
+  assert.ok(fit, `${where}: summary is mounted`);
+  assert.equal(fit.status, 'error', `${where}: error stays the dominant state attribute`);
+  assert.equal(fit.ariaExpanded, 'false', `${where}: summary stays collapsed`);
+  assert.equal(fit.textContent, expectedText, `${where}: visible text equals the full summary including every status token`);
+  assert.equal(fit.color, 'rgb(217, 45, 32)', `${where}: error summary keeps the host error tint`);
+  assert.equal(fit.textWhiteSpace, 'normal', `${where}: abnormal summary text is allowed to wrap`);
+  assert.equal(fit.textOverflow, 'clip', `${where}: abnormal summary text does not ellipsize`);
+  assert.equal(fit.textOverflowX, 'visible', `${where}: abnormal summary text is not clipped horizontally`);
+  assert.ok(near(fit.button.width, width, 0.75), `${where}: summary region is ${width}px wide, measured ${fit.button.width}`);
+  assert.ok(fit.textScrollWidth <= fit.textClientWidth + 1, `${where}: text has no horizontal overflow (${fit.textScrollWidth} <= ${fit.textClientWidth})`);
+  assert.equal(fit.textScrollHeight, fit.textClientHeight, `${where}: no hidden vertical overflow inside the text block`);
+  const lineHeight = px(fit.lineHeight);
+  assert.ok(lineHeight > 0 && fit.textClientHeight % lineHeight === 0, `${where}: text height ${fit.textClientHeight} is a whole number of ${lineHeight}px lines`);
+  const lines = Math.round(fit.textClientHeight / lineHeight);
+  if (wrapped === true) assert.ok(lines >= 2 && fit.button.height > 34, `${where}: summary wrapped (${lines} lines, button ${fit.button.height}px)`);
+  if (wrapped === false) assert.ok(lines === 1 && fit.button.height === 34, `${where}: summary fits on one line`);
+  assert.ok(fit.button.height >= 34 - 0.05, `${where}: abnormal button is never shorter than 34px`);
+  assert.ok(fit.button.height >= fit.text.height - 0.5, `${where}: button grows with its text`);
+  assert.ok(near(fit.head.height, fit.button.height, 0.75), `${where}: collapsed head height ${fit.head.height} follows the summary button ${fit.button.height}`);
+  assert.ok(fit.button.bottom <= fit.head.bottom + 0.6, `${where}: button is inside the head row`);
+  assert.ok(fit.head.bottom <= fit.section.bottom + 0.6, `${where}: head is inside the scenario`);
+  if (fit.nextSectionTop !== null) assert.ok(fit.head.bottom <= fit.nextSectionTop + 0.6, `${where}: taller summary does not overlap the next scenario`);
+  for (const root of fit.nativeRoots) assert.equal(root.height, 0, `${where}: native head subtree stays zero-height clipped`);
+  assert.deepEqual(fit.tokens.map(token => token.state), SUMMARY_STATE_ORDER, `${where}: one token per abnormal state in priority order`);
+  for (const token of fit.tokens) {
+    const label = `${where} ${token.state}`;
+    assert.equal(token.text, `${SUMMARY_WORDS[lang][token.state]} ×1`, `${label}: token text`);
+    assert.ok(token.rect.width > 0 && token.rect.height > 0, `${label}: token has a real box`);
+    assert.equal(token.display, 'inline-block', `${label}: token is an unbreakable inline-block`);
+    assert.equal(token.whiteSpace, 'nowrap', `${label}: token never breaks inside the status word/count`);
+    assert.ok(token.scrollWidth <= token.clientWidth + 1, `${label}: token is not clipped horizontally (${token.scrollWidth} <= ${token.clientWidth})`);
+    assert.ok(token.scrollHeight <= token.clientHeight + 1, `${label}: token is not clipped vertically`);
+    assert.ok(token.insideText, `${label}: token box is inside the summary text box`);
+    assert.ok(token.insideButton, `${label}: token box is inside the summary button`);
+    assert.ok(token.insideHead, `${label}: token box is inside the head row`);
+    assert.ok(token.insideSection, `${label}: token box is inside the scenario`);
+    assert.ok(token.insideScroll, `${label}: token box is inside the conversation scroller`);
+    assert.deepEqual(token.hits, [true, true, true], `${label}: token is hit-testable across its box`);
+  }
+  assert.equal(fit.baseText, expectedBase, `${where}: neutral base remains the kind breakdown`);
+  return {
+    width, lang, lines, buttonHeight: fit.button.height, headHeight: fit.head.height,
+    button: fit.button, text: fit.text,
+    textScrollWidth: fit.textScrollWidth, textClientWidth: fit.textClientWidth,
+    textScrollHeight: fit.textScrollHeight, textClientHeight: fit.textClientHeight,
+    tokens: fit.tokens.map(token => ({ state: token.state, text: token.text, rect: token.rect, insideText: token.insideText, insideButton: token.insideButton, hits: token.hits })),
+  };
+}
+
 before(async () => {
   if (skip) return;
   const rc4Css = extractRc4Css();
@@ -2102,6 +2228,222 @@ test('code-tool ProgramCallRow root state is read ahead of a nested ok ToolRow s
   await dispose(page, scenario);
   await settle();
   record('toolProgram', { outerStates: ['running', 'error', 'ok'], nestedState: 'ok', summaryFollowedOuterRoot: true });
+});
+
+test('abnormal summaries wrap instead of ellipsizing at 480/380/320px; neutral summaries stay one-line and accessible names stay complete', { skip, timeout: 60000 }, async () => {
+  const scenario = 'tool-states';
+  const neutralZh = '7 项 · 工具调用 ×6 / 上下文';
+  const neutralEn = '7 items · Tool call ×6 / Context';
+  const abnormalZh = `${neutralZh} · 失败 ×1 · 已停止 ×1 · 运行中 ×1 · 准备中 ×1`;
+  const abnormalEn = `${neutralEn} · Failed ×1 · Stopped ×1 · Running ×1 · Preparing ×1`;
+  const leaks = ['ARG-', 'SECRET', 'ENOENT', 'TOOL-OUTPUT', 'PROGRAM-OUTPUT', 'DYN-OUTPUT'];
+  const ids = ['ts-ok1', 'ts-run', 'ts-err1', 'ts-stop', 'ts-prep', 'ts-ok2'];
+  const setWidth = async width => {
+    await page.evaluate(width => {
+      document.querySelector('[data-scenario="tool-states"]').style.width = width === null ? '' : `${width + 64}px`;
+    }, width);
+  };
+  const rowHtml = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-scenario="tool-states"] [data-probe-id]')]
+    .map(el => [el.getAttribute('data-probe-id'), el.innerHTML])));
+  try {
+    // Mixed group: ok, running, error, stopped, preparing, ok + neutral context.
+    for (const [id, state] of [['ts-err1', 'error'], ['ts-stop', 'stopped'], ['ts-run', 'running'], ['ts-prep', 'preparing'], ['ts-ok1', 'ok'], ['ts-ok2', 'ok']]) {
+      await setToolState(page, scenario, id, state);
+    }
+    await setWidth(null);
+    await mount(page, scenario, zh);
+    await settle();
+    const readings = { zh: [], en: [] };
+    for (const [lang, dict, expectedText, expectedBase] of [['zh', zh, abnormalZh, neutralZh], ['en', en, abnormalEn, neutralEn]]) {
+      if (lang === 'en') {
+        await dispose(page, scenario);
+        await settle();
+        await mount(page, scenario, en);
+        await settle();
+      }
+      const rowsAtMount = await rowHtml();
+      for (const width of [480, 380, 320]) {
+        await setWidth(width);
+        await page.locator(`[data-scenario="${scenario}"]`).scrollIntoViewIfNeeded();
+        await settle();
+        const fit = await summaryFit(page, scenario);
+        // zh at 480px happens to fit on one line with these fonts; every other
+        // measured case is wider than its line and must actually wrap.
+        const wrapped = width === 480 && lang === 'zh' ? null : true;
+        readings[lang].push(assertAbnormalSummaryVisible(fit, { width, lang, expectedText, expectedBase, wrapped }));
+        assert.equal(await page.getByRole('button', { name: expectedText, exact: true }).count(), 1,
+          `${lang} @${width}px: computed accessible name includes every status token`);
+        for (const leak of leaks) assert.ok(!fit.textContent.includes(leak), `${lang} @${width}px: summary must not expose native content (${leak})`);
+        await screenshot(`tool-states-${lang}-${width}`, `[data-scenario="${scenario}"]`);
+      }
+      assert.deepEqual(await rowHtml(), rowsAtMount, `${lang}: width probes never rewrite native row content`);
+    }
+    record('narrowSummary.abnormal', readings);
+
+    // Forced colors: the wrapped abnormal summary (still mounted in English)
+    // keeps every status token visible and hit-testable at 320px; the palette
+    // itself is left to the host's forced colors.
+    await setWidth(320);
+    await page.emulateMedia({ forcedColors: 'active' });
+    try {
+      await page.locator(`[data-scenario="${scenario}"]`).scrollIntoViewIfNeeded();
+      await settle();
+      const forced = await summaryFit(page, scenario);
+      assert.ok(forced && forced.tokens.length === 4, 'forced-colors: all four status tokens are rendered');
+      assert.ok(forced.button.height > 34, `forced-colors: wrapped abnormal summary keeps its taller box (${forced.button.height}px)`);
+      assert.ok(forced.textScrollWidth <= forced.textClientWidth + 1, 'forced-colors: no horizontal text overflow');
+      for (const token of forced.tokens) {
+        assert.ok(token.insideText && token.insideButton && token.insideHead && token.insideScroll, `forced-colors ${token.state}: token box stays inside every container`);
+        assert.deepEqual(token.hits, [true, true, true], `forced-colors ${token.state}: token is hit-testable`);
+        assert.notEqual(token.color, 'rgba(0, 0, 0, 0)', `forced-colors ${token.state}: text is painted with a forced color`);
+      }
+      await screenshot('tool-states-en-320-forced-colors', `[data-scenario="${scenario}"]`);
+      record('narrowSummary.forcedColors', {
+        lang: 'en', width: 320, buttonHeight: forced.button.height, headHeight: forced.head.height,
+        tokens: forced.tokens.map(token => ({ state: token.state, text: token.text, color: token.color, insideText: token.insideText, insideButton: token.insideButton, hits: token.hits })),
+      });
+    } finally {
+      await page.emulateMedia({ forcedColors: 'none' });
+      await settle();
+    }
+
+    // Expanding a wrapped abnormal summary at 320px still restores the head's
+    // native subtree and measures the detail height for the backdrop; collapsing
+    // re-clips it and returns the head to the wrapped button height.
+    const narrowSummary = page.locator(`[data-scenario="${scenario}"] [data-dshm-summary]`);
+    await narrowSummary.click();
+    await settle();
+    const opened = await summaryFit(page, scenario);
+    assert.equal(opened.ariaExpanded, 'true', 'narrow abnormal summary expands on click');
+    assert.equal(opened.tokens.length, 4, 'expanded narrow summary keeps every status token');
+    for (const token of opened.tokens) {
+      assert.ok(token.insideButton && token.hits.every(Boolean), `expanded narrow ${token.state}: token stays inside the button and hit-testable`);
+    }
+    assert.ok(opened.nativeRoots.length > 0 && opened.nativeRoots.every(root => root.height > 0), 'expanding restores the head native subtree height');
+    const details = await narrowSummary.evaluate(el => el.style.getPropertyValue('--dshm-details'));
+    assert.ok(px(details) > 0, `expanded abnormal summary measures its detail height (${details})`);
+    await narrowSummary.click();
+    await settle();
+    // Move the pointer off the summary so the neutral checks below read the
+    // resting tint, not the hover emphasis.
+    await page.mouse.move(2, 2);
+    await settle();
+    const closed = await summaryFit(page, scenario);
+    assert.equal(closed.ariaExpanded, 'false', 'second click collapses again');
+    assert.equal(closed.head.height, closed.button.height, 'collapsed head returns to the wrapped summary height');
+    assert.ok(closed.nativeRoots.every(root => root.height === 0), 'collapse re-clips the native subtree');
+    record('narrowSummary.expanded', {
+      lang: 'en', width: 320, details, openButtonHeight: opened.button.height, openHeadHeight: opened.head.height,
+      closedButtonHeight: closed.button.height, closedHeadHeight: closed.head.height,
+    });
+
+    // Neutral: same single-line ellipsis contract as preview.28 at every width;
+    // only abnormal summaries opt into wrapping.
+    for (const id of ids) await setToolState(page, scenario, id, 'ok');
+    await settle();
+    const neutralReadings = { zh: [], en: [] };
+    for (const [lang, dict, expectedText] of [['zh', zh, neutralZh], ['en', en, neutralEn]]) {
+      await dispose(page, scenario);
+      await settle();
+      await mount(page, scenario, dict);
+      await settle();
+      for (const width of [480, 380, 320]) {
+        await setWidth(width);
+        await page.locator(`[data-scenario="${scenario}"]`).scrollIntoViewIfNeeded();
+        await settle();
+        const fit = await summaryFit(page, scenario);
+        const where = `neutral ${lang} @${width}px`;
+        assert.ok(fit, `${where}: summary mounted`);
+        assert.equal(fit.status, null, `${where}: no abnormal status attribute`);
+        assert.equal(fit.textContent, expectedText, `${where}: neutral label unchanged`);
+        assert.equal(fit.tokens.length, 0, `${where}: no status tokens`);
+        assert.equal(fit.baseText, null, `${where}: neutral text stays one plain text node`);
+        assert.equal(fit.textWhiteSpace, 'nowrap', `${where}: neutral text stays on one line`);
+        assert.equal(fit.textOverflow, 'ellipsis', `${where}: neutral text keeps the single-line ellipsis`);
+        assert.equal(fit.textOverflowX, 'hidden', `${where}: neutral text keeps overflow hidden`);
+        assert.equal(fit.button.height, 34, `${where}: neutral button stays 34px`);
+        assert.equal(fit.head.height, 34, `${where}: neutral collapsed head stays 34px`);
+        assert.equal(fit.color, 'rgb(74, 90, 120)', `${where}: neutral text tint unchanged`);
+        assert.ok(fit.button.bottom <= fit.head.bottom + 0.6, `${where}: button inside head`);
+        neutralReadings[lang].push({
+          width, buttonHeight: fit.button.height, headHeight: fit.head.height,
+          textScrollWidth: fit.textScrollWidth, textClientWidth: fit.textClientWidth,
+          textOverflow: fit.textOverflow, whiteSpace: fit.textWhiteSpace,
+        });
+      }
+      // Below any supported width neutral text still ellipsizes on one line: it never wraps.
+      await setWidth(200);
+      await settle();
+      const tiny = await summaryFit(page, scenario);
+      assert.equal(tiny.button.height, 34, `neutral ${lang} @200px: stays one 34px line`);
+      assert.equal(tiny.head.height, 34, `neutral ${lang} @200px: head stays 34px`);
+      assert.equal(tiny.textWhiteSpace, 'nowrap');
+      assert.equal(tiny.textOverflow, 'ellipsis');
+      assert.ok(tiny.textScrollWidth > tiny.textClientWidth, `neutral ${lang} @200px: overflowing neutral text is ellipsized (${tiny.textScrollWidth} > ${tiny.textClientWidth})`);
+      neutralReadings[lang].push({
+        width: 200, buttonHeight: tiny.button.height, headHeight: tiny.head.height,
+        textScrollWidth: tiny.textScrollWidth, textClientWidth: tiny.textClientWidth,
+        textOverflow: tiny.textOverflow, whiteSpace: tiny.textWhiteSpace, ellipsized: true,
+      });
+    }
+    record('narrowSummary.neutral', neutralReadings);
+    await dispose(page, scenario);
+    await settle();
+    await setWidth(null);
+  } finally {
+    await page.emulateMedia({ forcedColors: 'none' }).catch(() => {});
+    await dispose(page, scenario).catch(() => {});
+    await setWidth(null);
+    await settle();
+  }
+});
+
+test('mutation negative control: restoring the old single-line ellipsis CSS makes the same narrow-width assertion red', { skip, timeout: 45000 }, async () => {
+  // Same controller output (tokens included); only the preview.28 clipping is
+  // put back on top of the candidate CSS, as an override stylesheet.
+  const oldClip = `
+[data-conversation-content] [data-dshm-summary][data-dshm-status] { height:34px !important; min-height:34px !important; max-height:34px !important; }
+[data-conversation-content] [data-dshm-summary][data-dshm-status] [data-dshm-summary-text] { overflow:hidden !important; text-overflow:ellipsis !important; white-space:nowrap !important; }
+[data-conversation-content] [data-dshm-member][data-dshm-head][data-dshm-collapsed] { height:34px !important; min-height:34px !important; max-height:34px !important; padding:10px 14px !important; }
+`;
+  const mutant = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  try {
+    const rc4Css = extractRc4Css();
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style id="probe-tokens">${TOKENS}</style><style id="rc4-native-css">${rc4Css}</style><style id="dshome-conversation-css">${conversationCss}</style><style id="old-ellipsis-override">${oldClip}</style></head><body>${buildFixture()}<script>(${pageRuntime.toString()})()</script></body></html>`;
+    await mutant.setContent(html, { waitUntil: 'load' });
+    await mutant.addScriptTag({ content: bundleCode });
+    await mutant.evaluate(dict => {
+      const root = document.querySelector('[data-scenario="tool-states"] > [data-conversation-content] > .dswh-frame');
+      const native = root.querySelector(':scope > .dswh-original');
+      window.__DSHM_MERGE__.connect({ root, native, t: (key, fallback) => dict[key] ?? fallback });
+    }, zh);
+    await settle(mutant);
+    await mutant.evaluate(() => { document.querySelector('[data-scenario="tool-states"]').style.width = '444px'; });
+    await mutant.locator('[data-scenario="tool-states"]').scrollIntoViewIfNeeded();
+    await settle(mutant);
+    const fit = await summaryFit(mutant, 'tool-states');
+    const expectedText = '7 项 · 工具调用 ×6 / 上下文 · 失败 ×1 · 已停止 ×1 · 运行中 ×1 · 准备中 ×1';
+    assert.ok(fit && fit.tokens.length === 4, 'mutant still renders the four status tokens; only the old clipping CSS differs');
+    assert.equal(fit.textContent, expectedText);
+    assert.equal(fit.textWhiteSpace, 'nowrap');
+    assert.equal(fit.textOverflow, 'ellipsis');
+    let caught;
+    try {
+      assertAbnormalSummaryVisible(fit, { width: 380, lang: 'zh', expectedText, expectedBase: '7 项 · 工具调用 ×6 / 上下文', wrapped: true });
+    } catch (error) { caught = error; }
+    assert.ok(caught, 'the same narrow-width assertion must fail when the old single-line ellipsis is restored');
+    record('narrowSummaryNegativeControl', {
+      mutation: 'override abnormal summaries back to the preview.28 single-line 34px ellipsis (nowrap / overflow hidden / text-overflow ellipsis)',
+      button: fit.button, headHeight: fit.head.height, textWhiteSpace: fit.textWhiteSpace, textOverflow: fit.textOverflow,
+      textScrollWidth: fit.textScrollWidth, textClientWidth: fit.textClientWidth,
+      tokens: fit.tokens.map(token => ({ state: token.state, rect: token.rect, insideText: token.insideText, insideButton: token.insideButton, hits: token.hits })),
+      caught: String(caught.message).slice(0, 300),
+    });
+    await mutant.locator('[data-scenario="tool-states"]').screenshot({ path: join(evidenceDir, 'mutant-old-ellipsis-380.png') });
+    evidence.screenshots.push(join(evidenceDir, 'mutant-old-ellipsis-380.png'));
+  } finally {
+    await mutant.close();
+  }
 });
 
 test('mutation negative control: dropping tool state detection turns the same status summary assertion red', { skip, timeout: 30000 }, async () => {

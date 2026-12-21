@@ -91,6 +91,39 @@ export function summarizeStates(rows) {
 }
 
 /**
+ * Structured form of summarize(): the neutral base label (item count plus kind
+ * breakdown) and one token per abnormal tool state. The controller renders
+ * these as separate spans so each status token can stay unbreakable while the
+ * summary wraps at narrow widths; summarize() joins the very same segments, so
+ * the visible text and the accessible name stay one string.
+ * @param {{kind: string, count: number}[]} parts
+ * @param {(key: string, fallback?: string) => string} t
+ * @param {{state: string, count: number}[]} [states] from summarizeStates()
+ * @returns {{base: string, states: {state: string, text: string}[], text: string}}
+ */
+export function summarizeSegments(parts, t, states = []) {
+  const translate = typeof t === 'function' ? t : (_key, fallback) => fallback;
+  const read = (key, fallback) => {
+    let value;
+    try { value = translate(key, fallback); } catch (_error) { value = fallback; }
+    return value && value !== key ? value : fallback;
+  };
+  const total = parts.reduce((sum, part) => sum + part.count, 0);
+  const unit = read('mergeCountUnit', '项');
+  const labels = parts.map(part => {
+    const label = read(KIND_LABEL_KEYS[part.kind] ?? '', part.kind);
+    return part.count > 1 ? `${label} ×${part.count}` : label;
+  });
+  const base = `${total} ${unit} · ${labels.join(' / ')}`;
+  const tokens = (Array.isArray(states) ? states : []).map(item => {
+    const label = read(TOOL_STATE_LABEL_KEYS[item.state] ?? '', item.state ?? '');
+    return { state: item.state, text: `${label} ×${item.count}` };
+  });
+  const text = tokens.length > 0 ? `${base} · ${tokens.map(token => token.text).join(' · ')}` : base;
+  return { base, states: tokens, text };
+}
+
+/**
  * Localized compact summary label: item count plus category breakdown, for
  * example `4 项 · 上下文 ×2 / 工具调用` or `4 items · Context ×2 / Tool call`.
  * Abnormal tool states are appended after the kind breakdown, for example
@@ -105,24 +138,7 @@ export function summarizeStates(rows) {
  * @returns {string}
  */
 export function summarize(parts, t, states = []) {
-  const translate = typeof t === 'function' ? t : (_key, fallback) => fallback;
-  const read = (key, fallback) => {
-    let value;
-    try { value = translate(key, fallback); } catch (_error) { value = fallback; }
-    return value && value !== key ? value : fallback;
-  };
-  const total = parts.reduce((sum, part) => sum + part.count, 0);
-  const unit = read('mergeCountUnit', '项');
-  const labels = parts.map(part => {
-    const label = read(KIND_LABEL_KEYS[part.kind] ?? '', part.kind);
-    return part.count > 1 ? `${label} ×${part.count}` : label;
-  });
-  const base = `${total} ${unit} · ${labels.join(' / ')}`;
-  const statusLabels = (Array.isArray(states) ? states : []).map(item => {
-    const label = read(TOOL_STATE_LABEL_KEYS[item.state] ?? '', item.state ?? '');
-    return `${label} ×${item.count}`;
-  });
-  return statusLabels.length > 0 ? `${base} · ${statusLabels.join(' · ')}` : base;
+  return summarizeSegments(parts, t, states).text;
 }
 
 /**

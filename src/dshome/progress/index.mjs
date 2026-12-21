@@ -3,18 +3,33 @@ import { css } from './styles.mjs'
 import { startTiming } from './timing.mjs'
 
 export const progressZh = {
-  mapName: '聊天缩略图 · 已加载内容', mapHint: '点击定位，拖动视口框浏览，Esc 取消拖动。方向键滚动，Page Up 和 Page Down 翻页，Home 和 End 到首尾。按住 Shift 拖动测新路径，Ctrl 拖动测原路径。',
+  mapName: '聊天缩略图 · 已加载内容', mapHint: '点击定位，拖动视口框浏览，在图上滚动定位，Esc 取消拖动。方向键滚动，Page Up 和 Page Down 翻页，Home 和 End 到首尾。',
   mapCadence: '主线程 rAF 回调（非 GPU 帧率）', mapLive: 'Shift 新路径', mapControl: 'Ctrl 原路径',
   mapGap: '间隔', mapDraw: '同步处理', mapDistance: '移动', mapShort: '采样不足，请连续拖动至少 1 秒。',
   mapScroll: '滚动位置', mapFits: '已加载内容全部可见',
   mapTurn: '回合', mapYou: '你', mapAnswer: '助手', mapThinking: '思考', mapTool: '工具调用', mapActivity: '过程',
 }
 export const progressEn = {
-  mapName: 'Chat minimap · loaded content', mapHint: 'Click to jump, drag the viewport to browse, Esc to cancel a drag. Use arrows to scroll, Page Up and Page Down to page, Home and End for the edges. Shift-drag to measure the new path, Ctrl-drag for the original.',
+  mapName: 'Chat minimap · loaded content', mapHint: 'Click to jump, drag the viewport to browse, scroll on the map to move, Esc to cancel a drag. Use arrows to scroll, Page Up and Page Down to page, Home and End for the edges.',
   mapCadence: 'Main-thread rAF callbacks (not GPU FPS)', mapLive: 'Shift new', mapControl: 'Ctrl original',
   mapGap: 'Interval', mapDraw: 'Sync work', mapDistance: 'Travel', mapShort: 'Too few samples. Drag continuously for at least 1 second.',
   mapScroll: 'Scroll position', mapFits: 'All loaded content is visible',
   mapTurn: 'Turn', mapYou: 'You', mapAnswer: 'Assistant', mapThinking: 'Reasoning', mapTool: 'Tool call', mapActivity: 'Activity',
+}
+
+// Developer-only drag diagnostics. Nothing enables this automatically: there
+// is no shortcut, storage or URL switch. Call setMinimapDiagnostics(true) from
+// a module caller, or set this global to true from DevTools, then start a new
+// drag. The flag is page-local and not persisted; false/delete cleans it up.
+// Each drag samples the flag at pointerdown, so an in-flight drag keeps the
+// mode it started with.
+export const MINIMAP_DIAGNOSTICS_FLAG = '__DSHOME_MINIMAP_DIAGNOSTICS__'
+export function setMinimapDiagnostics(enabled) {
+  if (enabled === true) globalThis[MINIMAP_DIAGNOSTICS_FLAG] = true
+  else delete globalThis[MINIMAP_DIAGNOSTICS_FLAG]
+}
+export function minimapDiagnosticsEnabled() {
+  return globalThis[MINIMAP_DIAGNOSTICS_FLAG] === true
 }
 
 export function reading(t, { live, ends, distance, moves }, result) {
@@ -466,7 +481,7 @@ export function connect({ root, native, sessionId, rail, drawing, thumb, tip, li
   const localY = e => e.clientY - rail.getBoundingClientRect().top
   rail.addEventListener('pointerdown', e => {
     if (drag || e.button !== 0 || !e.isPrimary || !ready()) return
-    const { live, measure } = dragMode(e)
+    const { live, measure } = dragMode(e, minimapDiagnosticsEnabled())
     const y = localY(e), top = port.scrollTop, pos = position(map, top)
     rail.setPointerCapture(e.pointerId)
     const target = y < pos.top || y > pos.top + map.thumb ? seek(jump(map, pos.offset, y), true) : top

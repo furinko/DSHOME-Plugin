@@ -5,7 +5,7 @@
 // drags, keyboard steps and double-click reset at several container widths.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
@@ -333,6 +333,8 @@ function read() {
     } : null,
     range: range ? { value: range.value, min: range.min, max: range.max, step: range.step,
       disabled: range.disabled, label: label ? label.textContent : null } : null,
+    presets: Object.fromEntries([...document.querySelectorAll('.ws-drawer > .ws-row:first-child > button')]
+      .map(button => [button.textContent.trim(), button.getAttribute('aria-pressed')])),
     storage: Object.fromEntries(active.workspace.storage),
   };
 }
@@ -355,6 +357,12 @@ window.__dshomeWidth = {
   setLayout(value) { active.workspace.workspace.session('A').layout('set', value); return read(); },
   layout(action, value) { active.workspace.workspace.session('A').layout(action, value); return read(); },
   resizeWidth(value) { active.workspace.workspace.session('A').resizeWidth(value); return read(); },
+  async openDrawer() {
+    const toggle = document.querySelector('.ws-layout-tools button[aria-expanded]');
+    if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+    await frames(3);
+    return read();
+  },
   read,
   layoutApi: layout,
   async sweep(outerWidths) {
@@ -380,6 +388,27 @@ let browser;
 const evidence = { browser: null, sweep: null, drag: {} };
 const dragSnap = r => ({ file: r.explorer.width, splitterLeft: r.splitter.left, ariaNow: r.aria.now,
   config: r.state.width, fitted: r.state.widthFit });
+// Preset button labels in the harness dictionary (t(key, zh) => zh).
+const PRESET_LABELS = { split: '开发', review: '审阅', focus: '专注' };
+const pressedState = reading => Object.fromEntries(Object.entries(PRESET_LABELS)
+  .map(([name, label]) => [name, reading.presets?.[label]]));
+const expectOnlyPressed = (reading, expected, where) => {
+  const actual = pressedState(reading);
+  for (const name of Object.keys(PRESET_LABELS)) {
+    assert.equal(actual[name], name === expected ? 'true' : 'false', `${where}: ${name} aria-pressed`);
+  }
+};
+// A fractional fit whose rounded config equals the preset integer must never
+// light that preset (nor any other). The mutant control below fails here too.
+const assertFractionalFitNotPreset = (reading, presetWidth, where) => {
+  assert.equal(reading.state.width, presetWidth, `${where}: rounded config equals the preset integer`);
+  assert.equal(Number.isInteger(reading.state.width), true);
+  assert.equal(typeof reading.state.widthFit, 'number', `${where}: fractional fit is active`);
+  assert.ok(Math.abs(reading.state.widthFit - presetWidth) < 0.5 && reading.state.widthFit !== presetWidth,
+    `${where}: fit ${reading.state.widthFit} is fractional and rounds to ${presetWidth}`);
+  near(Number(reading.aria.now), reading.state.widthFit, 0.001, `${where}: ARIA reports the effective fitted width`);
+  expectOnlyPressed(reading, null, where);
+};
 test('real headless Chromium: workspace width, ARIA, slider, drag, keyboard and reset agree', { timeout: 90000 }, async t => {
   const candidates = [
     process.env.DSHOME_WIDTH_BROWSER,
@@ -749,6 +778,224 @@ test('real headless Chromium: workspace width, ARIA, slider, drag, keyboard and 
       assert.equal(r.range.disabled, true, 'range disabled for hidden side');
       assert.equal(r.range.value, '29', 'hidden mode shows integer config, not a floor-clamped value');
       assert.equal(r.state.width, 29);
+    });
+
+    await t.test('preset aria-pressed follows the effective state: fractional fits never highlight, clicking resets and clears fit', async () => {
+      const drawerPreset = label => page.locator(`.ws-drawer > .ws-row:first-child > button[aria-label="${label}"]`);
+      const range = page.locator('.ws-layout input[type=range]');
+      const slideTo = async value => {
+        await range.evaluate((input, next) => {
+          input.value = String(next);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }, value);
+        return page.evaluate(() => window.__dshomeWidth.read());
+      };
+      const dragBy = async dx => {
+        const target = await page.locator('.ws-splitter').boundingBox();
+        const x = target.x + target.width / 2, y = target.y + target.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y);
+        await page.mouse.up();
+        return page.evaluate(() => window.__dshomeWidth.read());
+      };
+      evidence.presets = {};
+      await page.evaluate(async () => {
+        window.__dshomeWidth.setOuter(900);
+        await window.__dshomeWidth.frames(3);
+        const store = window.__dshomeWidth.store();
+        store.layout('set', { side: 'left', width: 29, wrap: false });
+        store.revealFiles();
+        await window.__dshomeWidth.frames(3);
+        await window.__dshomeWidth.openDrawer();
+      });
+      let r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.grid.width, 880, 'outer 900px gives an 880px grid / stage');
+      assert.equal(r.state.tree, true);
+      assert.equal(r.state.side, 'left');
+      assert.equal(r.state.wrap, false);
+      assert.equal(r.state.width, 29);
+      assert.equal(r.state.widthFit, null);
+      near(Number(r.aria.now), 29, 0.001, 'W900: exact split config renders 29%');
+      assert.equal(r.range.value, '29');
+      assert.deepEqual(Object.keys(r.presets).sort(), ['审阅', '专注', '开发'].sort(), 'three preset buttons are measured');
+      expectOnlyPressed(r, 'split', 'exact split config');
+      evidence.presets.baseline = { state: r.state, pressed: pressedState(r), ariaNow: r.aria.now };
+
+      // Slider: 28.6% rounds to stored width 29, but the live state is 28.6%.
+      r = await slideTo(28.6);
+      assert.equal(r.state.side, 'left');
+      assert.equal(r.state.wrap, false);
+      assert.equal(r.range.value, '28.6');
+      assertFractionalFitNotPreset(r, 29, 'slider fit 28.6% at W900');
+      evidence.presets.slider286 = { state: r.state, pressed: pressedState(r), ariaNow: r.aria.now };
+
+      // Clicking the split preset restores the exact integer and clears fit.
+      await drawerPreset(PRESET_LABELS.split).click();
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.widthFit, null);
+      assert.equal(r.state.width, 29);
+      assert.equal(r.state.side, 'left');
+      assert.equal(r.state.wrap, false);
+      assert.equal(r.aria.now, '29');
+      assert.equal(r.range.value, '29');
+      expectOnlyPressed(r, 'split', 'after clicking split preset');
+      evidence.presets.splitReset = { state: r.state, pressed: pressedState(r), ariaNow: r.aria.now };
+
+      // Real pointer drag: +3px on an 880px stage adds 0.34% -> fit 29.34, stored 29.
+      r = await dragBy(3);
+      assert.ok(Math.abs(r.state.widthFit - 29.34) <= 0.03, `left drag +3px fit is 29.34, got ${r.state.widthFit}`);
+      assertFractionalFitNotPreset(r, 29, 'pointer drag fit 29.34% at W900');
+      evidence.presets.drag2934 = { state: r.state, pressed: pressedState(r), ariaNow: r.aria.now };
+      await drawerPreset(PRESET_LABELS.split).click();
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.widthFit, null);
+      assert.equal(r.state.width, 29);
+      assert.equal(r.aria.now, '29');
+      expectOnlyPressed(r, 'split', 'after clicking split preset following drag');
+
+      // review preset (right / wrap / 34) follows the same rule.
+      await drawerPreset(PRESET_LABELS.review).click();
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.side, 'right');
+      assert.equal(r.state.wrap, true);
+      assert.equal(r.state.width, 34);
+      assert.equal(r.state.widthFit, null);
+      near(Number(r.aria.now), 34, 0.001, 'exact review config renders 34%');
+      assert.equal(r.range.value, '34');
+      expectOnlyPressed(r, 'review', 'exact review config');
+
+      r = await slideTo(33.6);
+      assert.equal(r.state.side, 'right');
+      assert.equal(r.state.wrap, true);
+      assert.equal(r.range.value, '33.6');
+      assertFractionalFitNotPreset(r, 34, 'slider fit 33.6% on review');
+      evidence.presets.reviewSlider336 = { state: r.state, pressed: pressedState(r), ariaNow: r.aria.now };
+      await drawerPreset(PRESET_LABELS.review).click();
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.widthFit, null);
+      assert.equal(r.state.width, 34);
+      assert.equal(r.aria.now, '34');
+      assert.equal(r.range.value, '34');
+      expectOnlyPressed(r, 'review', 'after clicking review preset');
+
+      // Right-side drag expands leftwards: -3px -> fit 34.34, stored 34.
+      r = await dragBy(-3);
+      assert.ok(Math.abs(r.state.widthFit - 34.34) <= 0.03, `right drag -3px fit is 34.34, got ${r.state.widthFit}`);
+      assert.equal(r.state.side, 'right');
+      assert.equal(r.state.wrap, true);
+      assertFractionalFitNotPreset(r, 34, 'pointer drag fit 34.34% on review');
+      evidence.presets.reviewDrag3434 = { state: r.state, pressed: pressedState(r), ariaNow: r.aria.now };
+      await drawerPreset(PRESET_LABELS.review).click();
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.widthFit, null);
+      assert.equal(r.state.width, 34);
+      assert.equal(r.aria.now, '34');
+      expectOnlyPressed(r, 'review', 'after clicking review preset following drag');
+
+      // focus preset: click resets to exact integers and clears fit.
+      await drawerPreset(PRESET_LABELS.focus).click();
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.side, 'hidden');
+      assert.equal(r.state.wrap, true);
+      assert.equal(r.state.width, 29);
+      assert.equal(r.state.widthFit, null);
+      expectOnlyPressed(r, 'focus', 'exact focus config');
+
+      // Strict rule: a latent fractional fit left behind while hidden keeps
+      // focus unlit; clicking focus is what clears it.
+      await page.evaluate(async () => {
+        const store = window.__dshomeWidth.store();
+        store.layout('set', { side: 'left', width: 29, wrap: false });
+        store.revealFiles();
+        await window.__dshomeWidth.frames(3);
+        await window.__dshomeWidth.openDrawer();
+      });
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.tree, true);
+      r = await slideTo(28.6);
+      assert.equal(r.state.width, 29);
+      assert.equal(r.state.widthFit, 28.6);
+      assert.equal(pressedState(r).split, 'false');
+      await page.evaluate(() => {
+        const store = window.__dshomeWidth.store();
+        store.layout('set', { wrap: true });
+        store.layout('set', { side: 'hidden' });
+      });
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.side, 'hidden');
+      assert.equal(r.state.wrap, true);
+      assert.equal(r.state.width, 29);
+      assert.equal(r.state.widthFit, 28.6, 'side/wrap edits keep the latent fractional fit');
+      expectOnlyPressed(r, null, 'focus-shaped config with latent fractional fit 28.6%');
+      evidence.presets.latentFit = { state: r.state, pressed: pressedState(r) };
+      await drawerPreset(PRESET_LABELS.focus).click();
+      r = await page.evaluate(() => window.__dshomeWidth.read());
+      assert.equal(r.state.widthFit, null);
+      assert.equal(r.state.width, 29);
+      assert.equal(r.state.side, 'hidden');
+      assert.equal(r.state.wrap, true);
+      expectOnlyPressed(r, 'focus', 'after clicking focus preset');
+      evidence.presets.focusReset = { state: r.state, pressed: pressedState(r) };
+
+      // Leave the shared workspace in its exact split default at the original width.
+      await page.evaluate(async () => {
+        const store = window.__dshomeWidth.store();
+        store.layout('set', { side: 'left', width: 29, wrap: false });
+        store.revealFiles();
+        window.__dshomeWidth.setOuter(680);
+        await window.__dshomeWidth.frames(3);
+      });
+    });
+
+    await t.test('mutation negative control: the old aria-pressed predicate lights split during a fractional fit', async () => {
+      const source = readFileSync(new URL('../../../src/dshome/workspace/index.mjs', import.meta.url), 'utf8');
+      const needle = 'presetPressed(preset, value, fitted)';
+      assert.ok(source.includes(needle), 'mutation targets the production preset predicate call');
+      const mutated = source.replace(needle, 'Object.keys(preset).every(k => preset[k] === value[k])');
+      assert.notEqual(mutated, source);
+      const builtMutant = await build({
+        stdin: { contents: ENTRY, resolveDir: ROOT, loader: 'js' }, bundle: true, write: false,
+        format: 'iife', platform: 'browser', target: ['chrome120'], logLevel: 'silent',
+        plugins: [{
+          name: 'old-preset-predicate',
+          setup(buildApi) {
+            buildApi.onLoad({ filter: /dshome[\\/]workspace[\\/]index\.mjs$/ }, () => ({ contents: mutated, loader: 'js' }));
+          },
+        }],
+      });
+      const mutant = await browser.newPage({ viewport: { width: 1200, height: 820 }, deviceScaleFactor: 1 });
+      try {
+        await mutant.route('http://dshome-width.test/', route => route.fulfill({
+          status: 200, contentType: 'text/html',
+          body: '<!doctype html><meta charset="utf-8"><style>:root{--dh-ink:#1a2233;--dh-muted:#4a5a78;--dh-accent:#4d6bfe;--dh-hover:#eef;--dh-base:#fff;--dh-surface:#fff;--dh-line:#e3e9f3;--dh-edge:#d3dcea;--dh-strong:#3649a1;--dh-keyline:#9aa;--dh-wash:#eef;--dh-canvas:#fbfcff;--dh-radius:12px;--dh-shadow:none}html,body{margin:0;padding:0}#harness-host{margin:0}</style><body></body>',
+        }));
+        await mutant.goto('http://dshome-width.test/');
+        await mutant.addScriptTag({ content: builtMutant.outputFiles[0].text });
+        await mutant.evaluate(async () => {
+          window.__dshomeWidth.boot({}, 900);
+          await window.__dshomeWidth.open();
+          const store = window.__dshomeWidth.store();
+          store.layout('set', { side: 'left', width: 29, wrap: false });
+          store.revealFiles();
+          await window.__dshomeWidth.frames(3);
+          await window.__dshomeWidth.openDrawer();
+        });
+        const mutantReading = await mutant.evaluate(() => window.__dshomeWidth.resizeWidth(28.6));
+        assert.equal(mutantReading.state.width, 29);
+        assert.equal(mutantReading.state.widthFit, 28.6);
+        assert.equal(pressedState(mutantReading).split, 'true', 'the old predicate lights split although fit is 28.6%');
+        let caught;
+        try { assertFractionalFitNotPreset(mutantReading, 29, 'old predicate mutant'); } catch (error) { caught = error; }
+        assert.ok(caught, 'the same fractional-fit assertion must fail on the old aria-pressed predicate');
+        evidence.presetNegativeControl = {
+          mutation: 'aria-pressed: presetPressed(preset, value, fitted) -> Object.keys(preset).every(k => preset[k] === value[k])',
+          mutantState: mutantReading.state, mutantPressed: pressedState(mutantReading), mutantAriaNow: mutantReading.aria.now,
+          caught: String(caught.message).slice(0, 240),
+        };
+      } finally {
+        await mutant.close();
+      }
     });
     assert.deepEqual(pageErrors, [], 'no page errors');
   } finally {

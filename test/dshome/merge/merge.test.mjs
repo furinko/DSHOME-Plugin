@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { KIND_LABEL_KEYS, MERGE_KINDS, TOOL_STATE_LABEL_KEYS, TOOL_STATE_ORDER, isMergeable, planContainer, summarize, summarizeParts, summarizeStates } from '../../../src/dshome/ui/merge/plan.mjs';
+import { KIND_LABEL_KEYS, MERGE_KINDS, TOOL_STATE_LABEL_KEYS, TOOL_STATE_ORDER, isMergeable, planContainer, summarize, summarizeParts, summarizeSegments, summarizeStates } from '../../../src/dshome/ui/merge/plan.mjs';
 import { createMergeState } from '../../../src/dshome/ui/merge/state.mjs';
 import { en, zh } from '../../../src/dshome/entry/locale.mjs';
 
@@ -102,6 +102,42 @@ test('summary text spells out abnormal tool states in zh/en without exposing row
   const neutral = planContainer([row('ok1', 'tool-call', { state: 'ok' }), row('ok2', 'tool-call')]);
   assert.deepEqual(neutral[0].states, []);
   assert.equal(summarize(neutral[0].parts, tr(zh), neutral[0].states), '2 项 · 工具调用 ×2');
+});
+
+test('summary segments keep the base and each abnormal state token as one joined label', () => {
+  const parts = [{ kind: 'tool-call', count: 5 }, { kind: 'context', count: 1 }];
+  const states = [
+    { state: 'error', count: 2 }, { state: 'stopped', count: 1 }, { state: 'running', count: 1 }, { state: 'preparing', count: 1 },
+  ];
+  const expected = [
+    [zh, '6 项 · 工具调用 ×5 / 上下文', ['失败 ×2', '已停止 ×1', '运行中 ×1', '准备中 ×1']],
+    [en, '6 items · Tool call ×5 / Context', ['Failed ×2', 'Stopped ×1', 'Running ×1', 'Preparing ×1']],
+  ];
+  for (const [dict, base, tokens] of expected) {
+    const segments = summarizeSegments(parts, tr(dict), states);
+    assert.equal(segments.base, base);
+    assert.deepEqual(segments.states.map(token => token.state), ['error', 'stopped', 'running', 'preparing']);
+    assert.deepEqual(segments.states.map(token => token.text), tokens);
+    assert.equal(segments.text, summarize(parts, tr(dict), states), 'summarize joins the very same segments');
+    assert.equal(segments.text, `${segments.base} · ${segments.states.map(token => token.text).join(' · ')}`);
+    // A status token is one unbreakable unit: it never contains a space besides
+    // the one between the localized word and its count, and carries no row data.
+    for (const token of segments.states) {
+      assert.equal(token.text.split(' ').length, 2, `${token.state} token is "word ×N"`);
+      for (const secret of ['SECRET-ARG', 'SECRET-OUTPUT', 'ARG-', 'ENOENT']) assert.ok(!token.text.includes(secret));
+    }
+  }
+  // Neutral groups have no status tokens and keep the exact old base label.
+  const neutral = summarizeSegments(parts, tr(en), []);
+  assert.deepEqual(neutral.states, []);
+  assert.equal(neutral.base, '6 items · Tool call ×5 / Context');
+  assert.equal(neutral.text, neutral.base);
+  assert.equal(summarizeSegments(parts, tr(en)).text, neutral.base);
+  // Missing translator / unknown states degrade to the same fallbacks as summarize().
+  assert.equal(summarizeSegments(parts, null, states).text, summarize(parts, null, states));
+  const unknown = summarizeSegments(parts, tr(en), [{ state: 'future-state', count: 3 }]);
+  assert.equal(unknown.text, summarize(parts, tr(en), [{ state: 'future-state', count: 3 }]));
+  assert.deepEqual(unknown.states, [{ state: 'future-state', text: 'future-state ×3' }]);
 });
 
 test('the user example counts categories in first-appearance order and appends keep counts exact', () => {

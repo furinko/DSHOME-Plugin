@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createProgress, progressZh, progressEn, locationText, reading } from '../../../src/dshome/progress/index.mjs'
+import { createProgress, progressZh, progressEn, locationText, reading, setMinimapDiagnostics, minimapDiagnosticsEnabled, MINIMAP_DIAGNOSTICS_FLAG } from '../../../src/dshome/progress/index.mjs'
 import { batch, category, dragInput, dragLayout, dragMode, drawingIndex, geometry, hit, jump, keyTarget, measuredWindow, position, project, rollback, scrub, wheelPixels } from '../../../src/dshome/progress/model.mjs'
 import { css } from '../../../src/dshome/progress/styles.mjs'
 import { tokens } from '../../../src/dshome/theme/palette.mjs'
@@ -10,6 +10,68 @@ import { tokens } from '../../../src/dshome/theme/palette.mjs'
 function near(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 0.00001, `${actual} != ${expected}`)
 }
+
+function renderProgress(dict) {
+  const React = {
+    Fragment: 'fragment',
+    createElement(type, props, ...children) { return { type, props: props ?? {}, children } },
+    useRef(value) { return { current: value } },
+    useLayoutEffect() {},
+  }
+  const Progress = createProgress(React, key => dict[key])
+  return Progress({ root: { current: null }, native: { current: null }, sessionId: 'test', useLocale: () => 'en', studio: false })
+}
+
+function findNode(node, predicate) {
+  if (!node || typeof node !== 'object') return null
+  if (predicate(node)) return node
+  for (const child of node.children ?? []) {
+    const found = findNode(child, predicate)
+    if (found) return found
+  }
+  return null
+}
+
+test('default aria-description describes navigation only in both languages', () => {
+  const diagnostic = /Shift|Ctrl|rAF|p95|scrollend|GPU|FPS|Hz|\bms\b|主线程|帧率|采样|测量|性能|同步处理|间隔/i
+  for (const dict of [progressZh, progressEn]) {
+    assert.doesNotMatch(dict.mapHint, diagnostic)
+    const rendered = renderProgress(dict)
+    const slider = findNode(rendered, node => node.props?.role === 'slider')
+    assert.ok(slider)
+    assert.equal(slider.props['aria-label'], dict.mapName)
+    assert.equal(slider.props['aria-description'], dict.mapHint)
+    assert.doesNotMatch(slider.props['aria-description'], diagnostic)
+    const status = findNode(rendered, node => node.props?.role === 'status')
+    assert.equal(status.props.hidden, true)
+    assert.equal(status.props.className, 'dh-map-report')
+  }
+  for (const text of ['点击定位', '拖动视口框', '在图上滚动定位', 'Esc 取消拖动', '方向键', 'Page Up', 'Page Down', 'Home', 'End']) {
+    assert.ok(progressZh.mapHint.includes(text), text)
+  }
+  for (const text of ['Click to jump', 'drag the viewport', 'scroll on the map to move', 'Esc to cancel a drag', 'arrows', 'Page Up', 'Page Down', 'Home', 'End']) {
+    assert.ok(progressEn.mapHint.includes(text), text)
+  }
+})
+
+test('minimap diagnostics are explicit, strict and cleanly reset', t => {
+  t.after(() => setMinimapDiagnostics(false))
+  setMinimapDiagnostics(false)
+  assert.equal(minimapDiagnosticsEnabled(), false)
+  assert.equal(MINIMAP_DIAGNOSTICS_FLAG in globalThis, false)
+  setMinimapDiagnostics('true')
+  assert.equal(minimapDiagnosticsEnabled(), false)
+  setMinimapDiagnostics(true)
+  assert.equal(minimapDiagnosticsEnabled(), true)
+  assert.equal(globalThis[MINIMAP_DIAGNOSTICS_FLAG], true)
+  setMinimapDiagnostics(false)
+  assert.equal(minimapDiagnosticsEnabled(), false)
+  assert.equal(MINIMAP_DIAGNOSTICS_FLAG in globalThis, false)
+  globalThis[MINIMAP_DIAGNOSTICS_FLAG] = true
+  assert.equal(minimapDiagnosticsEnabled(), true)
+  delete globalThis[MINIMAP_DIAGNOSTICS_FLAG]
+  assert.equal(minimapDiagnosticsEnabled(), false)
+})
 
 test('reject missing layout, allow a real remeasurement, keep a fitting transcript stationary', () => {
   for (const values of [[0, 0, 0], [800, 1, 100], [200, 200, 160], [700, 800, -1], [400, NaN, 80]]) {
@@ -417,14 +479,19 @@ test('only a proven offscreen dirty suffix can wait; use the new native range ev
   assert.equal(plan(2, 4), null)
 })
 
-test('capture locks mode and rejects short or motionless measurements in both languages', () => {
-  assert.deepEqual(dragMode({}), { live: true, measure: false })
+test('capture locks mode; ordinary modifiers do not measure; diagnostics restore short and motionless checks in both languages', () => {
+  for (const event of [{}, { shiftKey: true }, { ctrlKey: true }, { ctrlKey: true, shiftKey: true }]) {
+    assert.deepEqual(dragMode(event), { live: true, measure: false })
+    assert.deepEqual(dragMode(event, false), { live: true, measure: false })
+  }
+  assert.deepEqual(dragMode({ shiftKey: true }, 'true'), { live: true, measure: false })
   const event = { shiftKey: true }
-  const mode = dragMode(event)
+  const mode = dragMode(event, true)
   event.ctrlKey = true
   assert.deepEqual(mode, { live: true, measure: true })
-  assert.deepEqual(dragMode(event), { live: false, measure: true })
-  assert.deepEqual(dragMode({ ctrlKey: true }), { live: false, measure: true })
+  assert.deepEqual(dragMode(event, true), { live: false, measure: true })
+  assert.deepEqual(dragMode({ ctrlKey: true }, true), { live: false, measure: true })
+  assert.deepEqual(dragMode({}, true), { live: true, measure: false })
   const metrics = { fps: 47.25, p95: 28.81, slow: 3.02, draw95: 1.23 }
   for (const dict of [progressZh, progressEn]) {
     const t = key => dict[key]

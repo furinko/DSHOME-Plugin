@@ -109,6 +109,30 @@ export const conversationCss = `
     flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
     font-weight:500; font-variant-numeric:tabular-nums; color:var(--dsw-alias-label-secondary);
   }
+  /* Abnormal summaries (any non-ok tool state) must never lose their status
+     words to the single-line ellipsis. The button and the collapsed head grow
+     with the wrapped lines instead, and every status token stays on one line
+     so its whole box is visible at narrow widths. Neutral summaries keep the
+     compact one-line ellipsis above. */
+  ${mergeSummary}[data-dshm-status] {
+    height:auto; min-height:34px; max-height:none;
+  }
+  ${mergeSummary}[data-dshm-status] [data-dshm-summary-text] {
+    overflow:visible; text-overflow:clip; white-space:normal; overflow-wrap:anywhere;
+  }
+  ${mergeSummary}[data-dshm-status] [data-dshm-summary-state] {
+    display:inline-block; white-space:nowrap;
+  }
+  ${mergeMember}[data-dshm-head][data-dshm-collapsed]:has(> [data-dshm-summary][data-dshm-status]) {
+    height:auto; min-height:34px; max-height:none; padding:10px 14px 0; overflow:hidden;
+  }
+  /* The collapsed head now takes its height from the wrapped summary button;
+     its native subtree stays masked and zero-height clipped like every other
+     collapsed detail row. */
+  ${mergeMember}[data-dshm-head][data-dshm-collapsed]:has(> [data-dshm-summary][data-dshm-status]) > :not([data-dshm-summary]),
+  ${mergeMember}[data-dshm-head][data-dshm-collapsed]:has(> [data-dshm-summary][data-dshm-status]) > :not([data-dshm-summary]) > * {
+    height:0; min-height:0; max-height:0; margin:0; padding:0; border:0; overflow:hidden;
+  }
   @media (hover:hover) {
     ${mergeSummary}:hover::before {
       border-color:var(--dsw-alias-border-l2);

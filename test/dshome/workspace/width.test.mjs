@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   decodeLayout, effectiveWidth, encodeLayout, formatPercent, layoutLimit, layoutStore,
-  maxWidth, minWidth, paneMinWidth, presets, splitBreakpoint, widthRange, widthView,
+  maxWidth, minWidth, paneMinWidth, presetPressed, presets, splitBreakpoint, widthRange, widthView,
 } from '../../../src/dshome/workspace/layout.mjs';
 import { createSessions } from '../../../src/dshome/workspace/model.mjs';
 import { css } from '../../../src/dshome/workspace/styles.mjs';
@@ -262,4 +262,68 @@ test('single-pane and non-split layouts keep discrete config steps', async () =>
   assert.deepEqual(widthView(e.layout, { tree: e.tree, selected: e.selected, stageWidth: e.stageWidth }),
     { split: false, min: 22, max: 45, value: 29 });
   editorOnly.manager.dispose();
+});
+
+test('presetPressed is true only while the effective state is exactly that preset', async () => {
+  // Exact preset configs with no fractional fit light only themselves.
+  for (const [name, preset] of Object.entries(presets)) {
+    for (const [other, candidate] of Object.entries(presets)) {
+      assert.equal(presetPressed(candidate, preset, null), name === other, `${name} config highlights only ${other}`);
+      assert.equal(presetPressed(candidate, preset), name === other, `${name} config defaults fitted to null`);
+    }
+  }
+  // A fractional fit that rounds to the preset integer is not the preset.
+  const splitFit = { ...presets.split, width: 29 };
+  assert.equal(presetPressed(presets.split, splitFit, 28.6), false, 'W900 fit 28.6% stored as 29 is not split');
+  assert.equal(presetPressed(presets.split, splitFit, 29.34), false, 'fit 29.34% stored as 29 is not split');
+  assert.equal(presetPressed(presets.split, splitFit, 28.66), false);
+  assert.equal(presetPressed(presets.split, splitFit, 30.91), false, 'a floor-clamped fit is not the preset integer');
+  assert.equal(presetPressed(presets.split, splitFit, 29), true, 'a fit equal to the preset integer is exact');
+  assert.equal(presetPressed(presets.split, splitFit, 29.0), true);
+  // review (right / wrap / 34) follows the same strict rule.
+  const reviewFit = { ...presets.review, width: 34 };
+  assert.equal(presetPressed(presets.review, reviewFit, 34.4), false, 'fit 34.4% stored as 34 is not review');
+  assert.equal(presetPressed(presets.review, reviewFit, 33.6), false, 'fit 33.6% stored as 34 is not review');
+  assert.equal(presetPressed(presets.review, reviewFit, 34), true);
+  assert.equal(presetPressed(presets.review, reviewFit, null), true);
+  assert.equal(presetPressed(presets.split, reviewFit, 34), false, 'a review-shaped fit never lights split');
+  // side, wrap and width must all match.
+  assert.equal(presetPressed(presets.review, { ...presets.review, wrap: false }, 34), false);
+  assert.equal(presetPressed(presets.review, { ...presets.review, side: 'left' }, 34), false);
+  assert.equal(presetPressed(presets.split, { ...presets.split, side: 'right' }, 29), false);
+  assert.equal(presetPressed(presets.split, { ...presets.split, wrap: true }, 29), false);
+  assert.equal(presetPressed(presets.split, { ...presets.split, width: 30 }, 29), false);
+  // A stale fractional fit left while the side is hidden keeps focus unlit
+  // until the preset is clicked and clears it.
+  assert.equal(presetPressed(presets.focus, presets.focus, 28.6), false, 'hidden side with a latent fractional fit is not exact focus');
+  assert.equal(presetPressed(presets.focus, presets.focus, null), true);
+  assert.equal(presetPressed(null, presets.split, null), false);
+  assert.equal(presetPressed(presets.split, null, null), false);
+
+  // The real width store produces exactly the reported W900 state:
+  // fit 28.6% with rounded config 29; presets reset the integer and clear fit.
+  const { manager, store } = await workspace({ width: 900 });
+  store.resizeWidth(28.6);
+  let state = store.snapshot();
+  assert.equal(state.layout.width, 29);
+  assert.equal(state.widthFit, 28.6);
+  assert.equal(widthView(state.layout, { tree: state.tree, selected: state.selected, stageWidth: state.stageWidth, fitted: state.widthFit }).value, 28.6);
+  assert.equal(presetPressed(presets.split, state.layout, state.widthFit), false, 'store fit 28.6 / width 29 is not split');
+  store.layout('set', presets.split);
+  state = store.snapshot();
+  assert.deepEqual(state.layout, presets.split);
+  assert.equal(state.widthFit, null);
+  assert.equal(presetPressed(presets.split, state.layout, state.widthFit), true);
+  store.layout('set', presets.review);
+  store.resizeWidth(33.6);
+  state = store.snapshot();
+  assert.equal(state.layout.width, 34);
+  assert.equal(state.widthFit, 33.6);
+  assert.equal(presetPressed(presets.review, state.layout, state.widthFit), false, 'store fit 33.6 / width 34 is not review');
+  store.layout('set', presets.review);
+  state = store.snapshot();
+  assert.deepEqual(state.layout, presets.review);
+  assert.equal(state.widthFit, null);
+  assert.equal(presetPressed(presets.review, state.layout, state.widthFit), true);
+  manager.dispose();
 });

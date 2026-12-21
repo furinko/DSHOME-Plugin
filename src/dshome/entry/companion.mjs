@@ -197,7 +197,7 @@ export function installCompanion(ctx, { React, t }) {
         h('input', { ref: folder, hidden: true, type: 'file', webkitdirectory: '', multiple: true, onChange: e => {
           choose(e.target.files); e.target.value = '';
         } }),
-        h('button', { type: 'button', disabled: busy, onClick: () => open(new File([], `${t('note')} ${shelf.tabs.length + 1}`)) }, t('newNote'))),
+        h('button', { type: 'button', disabled: busy, onClick: () => open(documents.noteFile(sessionId)) }, t('newNote'))),
       h('p', null, t('privacy')),
       !!files.length && h('div', { className: 'home-divider' },
         row(h('input', { type: 'search', value: filter, autoComplete: 'off', spellCheck: false, placeholder: t('choose'), 'aria-label': t('choose'), onChange: e => setFilter(view.filter = e.target.value) }),

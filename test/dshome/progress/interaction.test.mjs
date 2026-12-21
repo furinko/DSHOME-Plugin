@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { compileFunction } from 'node:vm'
-import { connect, progressEn, progressZh } from '../../../src/dshome/progress/index.mjs'
+import { connect, progressEn, progressZh, setMinimapDiagnostics, minimapDiagnosticsEnabled, MINIMAP_DIAGNOSTICS_FLAG } from '../../../src/dshome/progress/index.mjs'
 import { geometry, jump, position, project, scrub } from '../../../src/dshome/progress/model.mjs'
 
 // Reuse the existing call recorder, not the legacy plugin or its test suite.
@@ -158,7 +158,7 @@ function fixture(t, hidden = false, slotted = false, { locale = progressEn, tool
     assert.ok(log.observers[0].options.attributeFilter.includes('data-turn-process-hidden'))
     log.observers[0].cb([{ type: 'attributes', target: rows[600], attributeName: 'data-turn-process-hidden' }])
   }
-  return { event, map, frame, calls, scroll, resize, checkVisible, tip, line, rail, insert, conceal, report, win, dispose }
+  return { event, map, frame, calls, scroll, resize, checkVisible, tip, line, rail, insert, conceal, report, win, port, dispose }
 }
 
 // Count DOM operations, not observer callbacks or time. Replacing textContent
@@ -176,37 +176,79 @@ function trackedTip() {
   }
 }
 
-test('tip: one Text across 101 distinct positions; preserve normal, Shift and Ctrl feedback in both languages', t => {
+test('tip: one Text across 101 distinct positions; plain, Shift and Ctrl drags share live navigation in both languages', t => {
   for (const locale of [progressZh, progressEn]) for (const keys of [{}, { shiftKey: true }, { ctrlKey: true }]) {
     const tooltip = trackedTip()
-    const { event, frame, rail, map, report, win, calls } = fixture(t, false, false, { locale, tooltip })
-    let now = 0
-    win.performance = { now: () => now }
+    const { event, frame, rail, map, report, win, calls, line } = fixture(t, false, false, { locale, tooltip })
+    let now = 0, clockReads = 0
+    win.performance = { now: () => { clockReads++; return now } }
     const m = map(), grab = m.thumb / 2
     assert.equal(tooltip.firstChild, null)
     event('pointerdown', grab, keys); frame()
+    assert.equal(rail.getAttribute('data-drag'), 'live')
+    assert.equal(line.hidden, false)
     const first = tooltip.firstChild
     assert.equal(tooltip.textContent, `${locale.mapScroll} 0% · ${locale.mapTurn} 6 · ${locale.mapYou}`)
     for (let i = 1; i <= 100; i++) {
       now += 12; event('pointermove', grab + m.travel * i / 100); frame()
       assert.equal(tooltip.hidden, false)
+      assert.equal(line.hidden, false)
       assert.equal(tooltip.textContent, rail.getAttribute('aria-valuetext'))
       assert.ok(tooltip.textContent.startsWith(`${locale.mapScroll} ${i}%`))
     }
     assert.equal(tooltip.textContent, `${locale.mapScroll} 100% · ${locale.mapTurn} 1196 · ${locale.mapYou}`)
     assert.equal(calls.seeks.length, 100)
     assert.equal(calls.seeks.at(-1), m.range)
+    assert.equal(calls.readbacks, 0)
     t.diagnostic(`${locale.mapScroll} ${Object.keys(keys)[0] ?? 'plain'}: ${JSON.stringify(tooltip.counts)}`)
     assert.deepEqual(tooltip.counts, { childList: 1, characterData: 100 })
     assert.equal(tooltip.firstChild, first)
     event('pointerup', grab + m.travel)
     assert.ok(tooltip.hidden)
-    assert.equal(report.hidden, !(keys.shiftKey || keys.ctrlKey))
-    if (!report.hidden) assert.ok(report.textContent.startsWith(`${locale.mapCadence}\n${keys.ctrlKey ? locale.mapControl : locale.mapLive} · `))
+    assert.equal(line.hidden, true)
+    assert.equal(rail.hasAttribute('data-drag'), false)
+    assert.equal(report.hidden, true)
+    assert.equal(report.textContent, '')
+    assert.equal(calls.readbacks, 0)
+    assert.equal(clockReads, 0)
   }
 })
 
-test('tip: empty hover, repeat, reconnect, locale switch, Escape and short measurements keep their semantics', t => {
+test('default Shift and Ctrl drags produce the same live feedback, seeks and no report as a plain drag', t => {
+  const traces = []
+  for (const keys of [{}, { shiftKey: true }, { ctrlKey: true }]) {
+    const tooltip = trackedTip()
+    const { event, frame, map, calls, rail, line, tip, report, win } = fixture(t, false, false, { locale: progressEn, tooltip })
+    let now = 0
+    win.performance = { now: () => now }
+    const m = map(), grab = m.thumb / 2, steps = 8
+    const frames = []
+    const sample = () => frames.push({
+      seeks: calls.seeks.slice(), drag: rail.getAttribute('data-drag'), lineHidden: line.hidden,
+      tipHidden: tip.hidden, tip: tip.textContent, readbacks: calls.readbacks,
+    })
+    event('pointerdown', grab, keys); frame(); sample()
+    for (let i = 1; i <= steps; i++) {
+      now += 16; event('pointermove', grab + m.travel * i / steps, keys); frame(); sample()
+    }
+    event('pointerup', grab + m.travel, keys)
+    assert.equal(rail.hasAttribute('data-drag'), false)
+    assert.ok(tip.hidden && line.hidden)
+    assert.equal(report.hidden, true)
+    assert.equal(report.textContent, '')
+    assert.equal(calls.readbacks, 0)
+    traces.push({ frames, seeks: calls.seeks.slice(), reportHidden: report.hidden, reportText: report.textContent, readbacks: calls.readbacks })
+  }
+  assert.deepEqual(traces[1], traces[0])
+  assert.deepEqual(traces[2], traces[0])
+  for (const trace of traces) {
+    assert.equal(trace.reportHidden, true)
+    assert.equal(trace.reportText, '')
+    assert.equal(trace.readbacks, 0)
+  }
+})
+
+test('tip: empty hover, repeat, reconnect, locale switch and Escape keep their semantics without diagnostic reports', t => {
   const tooltip = trackedTip()
   let first
   for (const [i, locale] of [progressEn, progressEn, progressZh].entries()) {
@@ -227,7 +269,8 @@ test('tip: empty hover, repeat, reconnect, locale switch, Escape and short measu
       assert.equal(calls.seeks.at(-1), 0); assert.ok(tooltip.hidden && report.hidden)
     }
     event('pointerdown', map().thumb / 2, { shiftKey: true }); event('pointerup', map().thumb / 2)
-    assert.equal(report.textContent, `${locale.mapCadence}\n${locale.mapLive} · ${locale.mapShort}`)
+    assert.equal(report.hidden, true)
+    assert.equal(report.textContent, '')
     dispose(); assert.equal(tooltip.firstChild, first)
   }
 })
@@ -258,8 +301,8 @@ test('real effect callbacks coalesce hover, keep instantaneous motion, skip edge
   assert.ok(tip.hidden && line.hidden)
 })
 
-test('click, Escape, capture loss, Ctrl readback and wheel increments retain their input semantics', t => {
-  const { event, frame, map, calls } = fixture(t)
+test('click, Escape, capture loss, Ctrl drag and wheel increments retain their input semantics', t => {
+  const { event, frame, map, calls, rail, line, tip, report } = fixture(t)
   event('pointerdown', 300); event('pointerup', 300); frame()
   const top = jump(map(), 0, 300)
   assert.deepEqual(calls.seeks, [top]); assert.equal(calls.readbacks, 0)
@@ -267,14 +310,161 @@ test('click, Escape, capture loss, Ctrl readback and wheel increments retain the
   assert.ok(event('keydown', 0, { key: 'Escape' })); frame()
   assert.equal(calls.seeks.at(-1), top)
   const from = position(map(), top).top + 4
-  event('pointerdown', from, { ctrlKey: true }); event('pointermove', 140); frame()
-  assert.equal(calls.readbacks, 1)
+  event('pointerdown', from, { ctrlKey: true }); frame()
+  assert.equal(rail.getAttribute('data-drag'), 'live')
+  event('pointermove', 140); frame()
+  assert.equal(calls.readbacks, 0)
+  assert.equal(line.hidden, false)
+  assert.equal(tip.hidden, false)
   const stop = calls.seeks.at(-1)
   event('pointermove', 300); event('lostpointercapture', 300); frame()
   assert.equal(calls.seeks.at(-1), stop)
+  assert.ok(tip.hidden && line.hidden && report.hidden)
+  assert.equal(report.textContent, '')
   assert.equal(event('wheel', 0, { deltaY: 20, ctrlKey: true }), false)
   for (const deltaY of [40, 8, -2]) assert.ok(event('wheel', 0, { deltaY }))
   assert.equal(calls.seeks.at(-1), stop + 46)
+})
+
+test('default keyboard paging, click, wheel and Escape navigation remain intact', t => {
+  const { event, frame, map, calls, rail, tip, line, report } = fixture(t)
+  const m = map()
+  event('pointerdown', 300); event('pointerup', 300); frame()
+  const clicked = jump(m, 0, 300)
+  assert.deepEqual(calls.seeks, [clicked])
+  assert.equal(event('keydown', 0, { key: 'ArrowDown' }), true)
+  assert.equal(calls.seeks.at(-1), Math.min(clicked + 40, m.range))
+  frame()
+  assert.equal(event('keydown', 0, { key: 'PageDown' }), true)
+  assert.equal(calls.seeks.at(-1), Math.min(clicked + 40 + m.view, m.range))
+  frame()
+  assert.equal(event('keydown', 0, { key: 'End' }), true)
+  assert.equal(calls.seeks.at(-1), m.range)
+  frame()
+  assert.equal(rail.getAttribute('aria-valuenow'), '100')
+  assert.equal(event('keydown', 0, { key: 'Home' }), true)
+  assert.equal(calls.seeks.at(-1), 0)
+  frame()
+  assert.equal(event('keydown', 0, { key: 'PageUp' }), true)
+  assert.equal(calls.seeks.at(-1), 0)
+  frame()
+  assert.equal(event('keydown', 0, { key: 'Tab' }), false)
+  assert.equal(event('wheel', 0, { deltaY: 30 }), true)
+  assert.equal(calls.seeks.at(-1), 30)
+  const start = calls.seeks.at(-1)
+  const from = position(m, start).top + 4
+  event('pointerdown', from); event('pointermove', 500); frame()
+  assert.notEqual(calls.seeks.at(-1), start)
+  assert.equal(event('keydown', 0, { key: 'Escape' }), true)
+  frame()
+  assert.equal(calls.seeks.at(-1), start)
+  assert.ok(tip.hidden && line.hidden && report.hidden)
+  assert.equal(calls.readbacks, 0)
+})
+
+function timedDrag(t, locale, keys) {
+  const tooltip = trackedTip()
+  const fx = fixture(t, false, false, { locale, tooltip })
+  let now = 0
+  fx.win.performance = { now: () => now }
+  const m = fx.map(), grab = m.thumb / 2, steps = 8
+  fx.event('pointerdown', grab, keys); fx.frame()
+  for (let i = 1; i <= steps; i++) {
+    now += 100
+    fx.event('pointermove', grab + m.travel * i / steps, keys); fx.frame()
+  }
+  fx.port.dispatchEvent({ type: 'scrollend' })
+  fx.port.dispatchEvent({ type: 'scrollend' })
+  const during = {
+    drag: fx.rail.getAttribute('data-drag'), lineHidden: fx.line.hidden, tipHidden: fx.tip.hidden,
+    readbacks: fx.calls.readbacks,
+  }
+  fx.event('pointerup', grab + m.travel, keys)
+  return { fx, during, reportText: fx.report.textContent, reportHidden: fx.report.hidden }
+}
+
+test('explicit diagnostics restore both measured paths, readings and clean reset', t => {
+  t.after(() => setMinimapDiagnostics(false))
+  setMinimapDiagnostics(false)
+  assert.equal(minimapDiagnosticsEnabled(), false)
+  assert.equal(MINIMAP_DIAGNOSTICS_FLAG in globalThis, false)
+  setMinimapDiagnostics(true)
+  assert.equal(minimapDiagnosticsEnabled(), true)
+  assert.equal(globalThis[MINIMAP_DIAGNOSTICS_FLAG], true)
+  for (const locale of [progressZh, progressEn]) {
+    for (const [keys, live, name] of [
+      [{ shiftKey: true }, true, locale.mapLive],
+      [{ ctrlKey: true }, false, locale.mapControl],
+    ]) {
+      const { fx, during, reportText, reportHidden } = timedDrag(t, locale, keys)
+      assert.equal(during.drag, live ? 'live' : '')
+      assert.equal(during.lineHidden, !live)
+      assert.equal(during.tipHidden, false)
+      if (live) assert.equal(during.readbacks, 0)
+      else assert.ok(during.readbacks > 0)
+      assert.equal(reportHidden, false)
+      const lines = reportText.split('\n')
+      assert.equal(lines.length, 3)
+      assert.equal(lines[0], locale.mapCadence)
+      assert.ok(lines[1].startsWith(`${name} · ${locale.mapDistance} `))
+      assert.match(lines[1], / \d+ px · 10\.0 Hz · >33\.3 ms: 100\.0%$/)
+      assert.equal(lines[2], `${locale.mapGap} p95 100.0 ms · ${locale.mapDraw} p95 0.00 ms · scrollend ×2`)
+      assert.equal(fx.rail.hasAttribute('data-drag'), false)
+      t.diagnostic(`${locale === progressZh ? 'zh' : 'en'} ${live ? 'Shift' : 'Ctrl'}: ${reportText.replace(/\n/g, ' | ')}`)
+    }
+  }
+  setMinimapDiagnostics(false)
+  assert.equal(minimapDiagnosticsEnabled(), false)
+  assert.equal(MINIMAP_DIAGNOSTICS_FLAG in globalThis, false)
+  const after = fixture(t)
+  let now = 0
+  after.win.performance = { now: () => now }
+  const m = after.map(), grab = m.thumb / 2
+  after.event('pointerdown', grab, { shiftKey: true }); after.frame()
+  for (let i = 1; i <= 6; i++) {
+    now += 100
+    after.event('pointermove', grab + m.travel * i / 6, { shiftKey: true }); after.frame()
+  }
+  after.event('pointerup', grab + m.travel, { shiftKey: true })
+  assert.equal(after.rail.getAttribute('data-drag'), null)
+  assert.equal(after.report.hidden, true)
+  assert.equal(after.report.textContent, '')
+  assert.equal(after.calls.readbacks, 0)
+})
+
+test('diagnostic opt-in is sampled per drag; mid-drag toggles do not leak into an active capture', t => {
+  t.after(() => setMinimapDiagnostics(false))
+  setMinimapDiagnostics(false)
+  const first = fixture(t)
+  let now = 0
+  first.win.performance = { now: () => now }
+  const m1 = first.map(), grab1 = m1.thumb / 2
+  first.event('pointerdown', grab1, { shiftKey: true }); first.frame()
+  setMinimapDiagnostics(true)
+  for (let i = 1; i <= 6; i++) {
+    now += 100
+    first.event('pointermove', grab1 + m1.travel * i / 6, { shiftKey: true }); first.frame()
+  }
+  first.event('pointerup', grab1 + m1.travel, { shiftKey: true })
+  assert.equal(first.rail.getAttribute('data-drag'), null)
+  assert.equal(first.report.hidden, true)
+  assert.equal(first.report.textContent, '')
+  assert.equal(first.calls.readbacks, 0)
+
+  const second = fixture(t)
+  now = 0
+  second.win.performance = { now: () => now }
+  const m2 = second.map(), grab2 = m2.thumb / 2
+  second.event('pointerdown', grab2, { shiftKey: true }); second.frame()
+  for (let i = 1; i <= 8; i++) {
+    now += 100
+    second.event('pointermove', grab2 + m2.travel * i / 8, { shiftKey: true }); second.frame()
+  }
+  setMinimapDiagnostics(false)
+  assert.equal(minimapDiagnosticsEnabled(), false)
+  second.event('pointerup', grab2 + m2.travel, { shiftKey: true })
+  assert.equal(second.report.hidden, false)
+  assert.ok(second.report.textContent.startsWith(`${progressEn.mapCadence}\n${progressEn.mapLive} · `))
 })
 
 test('column-only reflow and simultaneous tail inserts cannot hide earlier spacing changes', t => {

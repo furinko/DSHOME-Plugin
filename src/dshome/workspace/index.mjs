@@ -1,6 +1,6 @@
 import { createWorkspaceAdapter } from '../adapters/index.mjs';
 import { createSessions, isOpen, unsaved } from './model.mjs';
-import { effectiveWidth, encodeLayout, formatPercent, presets, widthRange, widthView } from './layout.mjs';
+import { effectiveWidth, encodeLayout, formatPercent, presetPressed, presets, widthRange, widthView } from './layout.mjs';
 import { composing, controls, download, moveButton } from './controls.mjs';
 import { createEditor } from './editor.mjs';
 import { translator } from './locale.mjs';
@@ -123,14 +123,14 @@ export function createWorkspace({ React, ctx, t }) {
           entries.length > limit && button('more', null, () => setLimit(limit + 100))));
   }
 
-  function Layout({ store, value, view, busy }) {
+  function Layout({ store, value, view, busy, fitted }) {
     const input = useRef(null);
     const change = next => store.layout('set', next);
     const save = event => download(event.currentTarget, 'dshome-layout.json', encodeLayout(value), store.report, 'layoutExported');
     return h('div', { className: 'ws-drawer', role: 'group', 'aria-label': tr('layout'), 'aria-busy': busy },
       h('div', { className: 'ws-row' }, h('strong', null, tr('preset')),
         Object.entries(presets).map(([name, preset]) => button(name, null, () => change(preset), {
-          key: name, title: tr(`${name}Hint`), 'aria-pressed': Object.keys(preset).every(k => preset[k] === value[k]) }))),
+          key: name, title: tr(`${name}Hint`), 'aria-pressed': presetPressed(preset, value, fitted) }))),
       h('div', { className: 'ws-row' },
         h('label', { className: 'ws-row' }, tr('side'),
           h('select', { value: value.side, onChange: event => change({ side: event.target.value }) },
@@ -164,7 +164,7 @@ export function createWorkspace({ React, ctx, t }) {
       } },
       h('div', { className: 'ws-layout-tools' }, children,
         button('layout', 'layout', () => store.drawer('layout'), { ref: trigger, 'aria-expanded': expanded }, true)),
-      expanded && h(Layout, { store, value: state.layout, view, busy: state.importing }));
+      expanded && h(Layout, { store, value: state.layout, view, busy: state.importing, fitted: state.widthFit }));
   }
 
   function Splitter({ value, view, store }) {

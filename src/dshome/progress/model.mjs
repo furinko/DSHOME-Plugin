@@ -30,8 +30,10 @@ export function scrub(map, y, grab) {
   return map.travel > 0 ? map.range * clamp((y - grab) / map.travel, 1) : 0
 }
 
-// Sample modifiers once, when taking capture. A plain drag has no probe.
-export function dragMode({ ctrlKey, shiftKey }) {
+// Sample modifiers once, when taking capture. Ordinary navigation ignores
+// them; the old measured paths exist only behind an explicit diagnostic opt-in.
+export function dragMode({ ctrlKey, shiftKey }, diagnostics = false) {
+  if (diagnostics !== true) return { live: true, measure: false }
   return { live: !ctrlKey, measure: !!(ctrlKey || shiftKey) }
 }
 

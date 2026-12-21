@@ -45,7 +45,7 @@ const themeCtx = {
   },
 }
 installTheme(themeCtx, {
-    React, t: brandT, version: '0.5.0-preview.28',
+    React, t: brandT, version: '0.5.0-preview.29',
   Mode({ children }) { return children(harness.props.ready === true && harness.props.selected === true) },
 })
 const tr = translator(key => (harness.lang === 'en' ? uiEn : uiZh)[key])

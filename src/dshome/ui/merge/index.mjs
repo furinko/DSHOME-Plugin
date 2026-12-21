@@ -9,7 +9,7 @@
 //
 // Collapsed members are zero-height clipped by CSS (never display:none) so
 // their boxes keep a monotone top and the scroller's scrollHeight shrinks.
-import { planContainer, summarize } from './plan.mjs';
+import { planContainer, summarizeSegments } from './plan.mjs';
 import { createMergeState } from './state.mjs';
 
 const LABEL_FALLBACKS = Object.freeze({
@@ -186,7 +186,7 @@ export function connect({ root, native, t } = {}) {
     button.append(arrow, text);
     const rec = {
       button, text, arrow, scope: '', keys: new Set(), members: [], head: null, parts: [], states: [], count: 0,
-      open: false, masks: new Map(), container: null, onClick: null,
+      open: false, masks: new Map(), container: null, onClick: null, rendered: null,
     };
     rec.onClick = () => {
       if (dead) return;
@@ -224,12 +224,38 @@ export function connect({ root, native, t } = {}) {
     }
   }
 
+  // The summary text is the button's whole accessible name. A neutral summary
+  // stays one plain text node (compact single-line ellipsis). An abnormal one
+  // renders the neutral base plus one unbreakable span per status token so the
+  // status words can wrap instead of being clipped at narrow widths. Only
+  // fixed locale words and counts are written here, never native row text.
+  function writeSummary(rec) {
+    const segments = summarizeSegments(rec.parts, label, rec.states);
+    if (rec.rendered === segments.text) return;
+    rec.rendered = segments.text;
+    if (segments.states.length === 0) {
+      rec.text.replaceChildren(doc.createTextNode(segments.base));
+      return;
+    }
+    const base = doc.createElement('span');
+    base.setAttribute('data-dshm-summary-base', '');
+    base.textContent = segments.base;
+    const nodes = [base];
+    for (const item of segments.states) {
+      nodes.push(doc.createTextNode(' · '));
+      const token = doc.createElement('span');
+      token.setAttribute('data-dshm-summary-state', item.state);
+      token.textContent = item.text;
+      nodes.push(token);
+    }
+    rec.text.replaceChildren(...nodes);
+  }
+
   function writeButton(rec) {
     const { button } = rec;
     const expanded = rec.open ? 'true' : 'false';
     if (button.getAttribute('aria-expanded') !== expanded) button.setAttribute('aria-expanded', expanded);
-    const text = summarize(rec.parts, label, rec.states);
-    if (rec.text.textContent !== text) rec.text.textContent = text;
+    writeSummary(rec);
     const status = rec.states[0]?.state ?? '';
     if (status) {
       if (button.getAttribute('data-dshm-status') !== status) button.setAttribute('data-dshm-status', status);

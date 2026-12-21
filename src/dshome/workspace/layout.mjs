@@ -47,6 +47,18 @@ export function widthView(layout, { tree = false, selected = null, stageWidth = 
   });
 }
 
+// A preset button may read pressed only while the whole effective state is
+// that preset. A pointer drag or slider step can leave a fractional fit that
+// rounds to the preset's integer width (28.6% stored as 29); that state is not
+// the preset. Pressed therefore needs matching side, wrap and configured
+// width plus either no fitted width or a fit that equals the preset integer
+// exactly. Clicking a preset resets the exact integer config and clears fit.
+export function presetPressed(preset, layout, fitted = null) {
+  if (!preset || !layout) return false;
+  if (layout.side !== preset.side || layout.wrap !== preset.wrap || layout.width !== preset.width) return false;
+  return !(Number.isFinite(fitted) && fitted !== preset.width);
+}
+
 function validate(value) {
   if (!value || Array.isArray(value) || Object.keys(value).length !== 4 ||
       value.version !== 1 || !['left', 'right', 'hidden'].includes(value.side) ||

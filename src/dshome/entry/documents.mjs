@@ -5,17 +5,37 @@ import { documentMatches } from '../../workbench/editor-tools.mjs';
 import { applyTextareaEdit, textareaProjection } from '../../workbench/textarea.mjs';
 import { download as requestCopy } from '../workspace/controls.mjs';
 
+export function exportName(name) {
+  return /\.txt$/i.test(name) ? name : `${name}.txt`;
+}
+
 // Deliberately pass File snapshots, never a writable handle, Host path or RPC.
 // The Session key indexes in-page memory only. A late file read cannot select
 // an item after its opener was detached, even on a rapid A → B → A switch.
 export function createDocuments(t) {
   const shelves = new Map();
+  const noteNumbers = new Map();
   let total = 0, closed = false, serial = 0;
   const problem = key => Object.assign(Error(t(key)), { localReason: key });
   function shelf(id) {
     if (!id || closed) throw problem('entryChanged');
     if (!shelves.has(id)) shelves.set(id, { tabs: [], selected: null });
     return shelves.get(id);
+  }
+  // New notes use their own monotonic number per session, never tabs.length.
+  // Previews and removals do not touch it, and an emptied shelf resumes after
+  // its last issued number until the page-level controller is disposed. The
+  // next name also skips names or export suggestions already held by files
+  // opened from elsewhere, without renaming those files.
+  function noteFile(id) {
+    const target = shelf(id), canonical = value => value.toLowerCase();
+    const taken = new Set(target.tabs.flatMap(tab => [tab.name, exportName(tab.name)].map(canonical)));
+    let number = noteNumbers.get(id) ?? 0, name;
+    do {
+      name = `${t('note')} ${++number}`;
+    } while (taken.has(canonical(name)) || taken.has(canonical(exportName(name))));
+    noteNumbers.set(id, number);
+    return new File([], name);
   }
   async function open(id, file, signal) {
     const target = shelf(id);
@@ -57,9 +77,9 @@ export function createDocuments(t) {
     return true;
   }
   return {
-    shelf, open, remove,
+    shelf, open, remove, noteFile,
     hasUnsaved: () => [...shelves.values()].some(item => item.tabs.some(tab => tab.doc?.getSnapshot().dirty)),
-    dispose() { closed = true; shelves.clear(); },
+    dispose() { closed = true; shelves.clear(); noteNumbers.clear(); },
   };
 }
 
@@ -146,7 +166,7 @@ export function createEditor(React, t) {
       if (found) node.setSelectionRange(found.start, found.end);
     }
     function download() {
-      const name = /\.txt$/i.test(tab.name) ? tab.name : `${tab.name}.txt`;
+      const name = exportName(tab.name);
       requestCopy(input.current, name, text, (_, failed) => setCopy(failed ? 'copyFailed' : 'copyRequested'));
     }
     function shortcut(e) {
