@@ -39,6 +39,7 @@ export function createSession(api) {
         const state = await api.load();
         if (ticket !== generation) throw stale();
         if (!Number.isSafeInteger(state?.revision) || state.revision < (snapshot.state?.revision ?? 0)) throw stale();
+        if (!snapshot.state) local.startHome = !state.prefs.restore;
         publish({ state, blocked: false, issue: '', reloadEpoch: snapshot.reloadEpoch + (snapshot.state ? 1 : 0) });
       } catch (error) {
         if (ticket === generation) interrupt(error);
@@ -72,7 +73,10 @@ export function createSession(api) {
   }
   function connect() {
     if (!unsubscribe) {
-      unsubscribe = api.subscribe?.(() => interrupt()) || (() => {});
+      unsubscribe = api.subscribe?.(() => {
+        local.ui.sheet?.draft?.clear();
+        interrupt();
+      }) || (() => {});
       if (!snapshot.state && !snapshot.blocked) reload();
     }
   }
@@ -88,10 +92,44 @@ export function createSession(api) {
       current: () => !token.signal.aborted && design === token && owner === local.ui.sheet && ticket === generation,
     };
   }
+  // The design belongs to this form, not a React mount. A main-panel change
+  // must neither cancel it nor submit a second (possibly paid) request.
+  async function generate(make) {
+    if (local.ui.designing || local.ui.busy || snapshot.loading || snapshot.blocked) return;
+    const request = beginDesign();
+    const done = () => update({ designing: false });
+    request.signal.addEventListener('abort', done, { once: true });
+    update({ designing: true, designError: '' });
+    try {
+      const app = await make(request.signal);
+      if (request.current()) update({ sheet: { kind: 'Preview', type: 'create', project: null, source: 'Create', app } });
+    } catch (error) {
+      if (request.current()) update({ designError: error.message });
+    } finally {
+      request.signal.removeEventListener('abort', done);
+      if (request.current()) done();
+    }
+  }
+  async function attempt(fn) {
+    try { await fn(); return true; }
+    catch (error) { update({ error: error.message }); return false; }
+  }
+  async function run(fn) {
+    if (local.ui.busy || snapshot.blocked || snapshot.loading) return false;
+    publish({ issue: '' });
+    update({ busy: true, error: '', notice: '' });
+    try { return await attempt(fn); } finally { update({ busy: false }); }
+  }
   // Keep the form and busy state in the same lifetime as pending writes. A
   // response after a React remount must update the new subscriber, not a dead hook.
   function update(patch) {
     if (['sheet', 'home', 'group', 'query'].some(key => Object.hasOwn(patch, key) && patch[key] !== local.ui[key])) design?.abort();
+    if (Object.hasOwn(patch, 'sheet') && patch.sheet !== local.ui.sheet) {
+      local.ui.sheet?.draft?.clear(true);
+      if (patch.sheet?.kind !== local.ui.sheet?.kind) {
+        patch = { ...patch, modal: patch.sheet ? { focus: new Map(), scroll: 0 } : null };
+      }
+    }
     local.ui = { ...local.ui, ...patch };
     const draft = local.ui.sheet;
     api.setDirty?.('center:form', !!(local.ui.prompt || draft && (draft.kind === 'Preview' || draft.text || draft.name ||
@@ -101,7 +139,8 @@ export function createSession(api) {
   // Registration survives a slot unmount so generation changes cannot be missed.
   // The API owns the listener set and disposes it with its plugin lifetime.
   return {
-    local, dispatch, reload, connect, beginDesign, update, view: () => local.ui,
+    local, dispatch, reload, connect, beginDesign, generate, cancelDesign: () => design?.abort(),
+    attempt, run, update, view: () => local.ui,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     read: () => snapshot,
     dismiss() { if (!snapshot.blocked) publish({ issue: '' }); },
@@ -111,11 +150,49 @@ export function createSession(api) {
     },
     async flush(ids) {
       const ticket = generation;
-      for (const id of new Set(ids)) {
+      // A batch may span several project-bound desks. Do not silently skip
+      // later guards if the user switches panels during the first save.
+      const guards = [...new Set(ids)].map(id => [id, flushers.get(id)]);
+      for (const [id, original] of guards) {
         if (snapshot.blocked || snapshot.loading || ticket !== generation) throw stale();
-        await flushers.get(id)?.();
+        const guard = flushers.get(id) || original;
+        await guard?.();
       }
       if (ticket !== generation) throw stale();
+    },
+  };
+}
+
+// The rail and the center use the same open path. Recheck on invocation:
+// React can still be showing a previous publication during a second click.
+export function navigationState(session) {
+  const { state } = session.read();
+  const home = !state?.active || (session.view().home ?? session.local.startHome);
+  const disabled = () => {
+    const { blocked, loading, state } = session.read();
+    const { sheet, busy, designing } = session.view();
+    return !state || !!(blocked || loading || sheet || busy || designing);
+  };
+  return {
+    state, home, disabled: disabled(),
+    onHome() {
+      if (disabled()) return false;
+      session.update({ home: true, group: 'Home', query: '' });
+      return true;
+    },
+    onCreate() {
+      if (disabled()) return false;
+      session.update({ sheet: { kind: 'Create' }, error: '', notice: '' });
+      return true;
+    },
+    async onOpen(boardId) {
+      const current = session.read().state;
+      if (disabled() || !current.boards.some(b => b.id === boardId && !b.archived)) return false;
+      return session.run(async () => {
+        if (current.active && current.active !== boardId) await session.flush([current.active]);
+        await session.dispatch({ type: 'open', boardId });
+        session.update({ home: false, undo: null, notice: '', query: '' });
+      });
     },
   };
 }

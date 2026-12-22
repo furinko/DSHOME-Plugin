@@ -15,61 +15,69 @@ export function revisionImpact(board, app) {
 
 export function manualTemplates() { return [...templates(), collectionTemplate()]; }
 
+export function modelIndex(models, selected) {
+  if (!selected) return 0;
+  return models?.findIndex(m => m.provider === selected.provider && m.model === selected.model) ?? -1;
+}
+
 export function createEditors(React, ui) {
   const { h, el, row, note, button, input, icon, select, field, check, Project, Cover } = ui;
   function Maker({ x }) {
     const { api, t, view, update, preview, session } = x;
     const [models, setModels] = React.useState(null);
-    const [modelIndex, choose] = React.useState(0);
+    const index = modelIndex(models, view.designModel);
+    const choose = i => {
+      const { provider, model } = models[i];
+      update({ designModel: { provider, model } });
+    };
     const [error, setError] = React.useState('');
     const [round, refresh] = React.useState(0);
-    const [working, setWorking] = React.useState(false);
-    const request = React.useRef(null);
+    const working = !!view.designing;
     React.useEffect(() => {
       const ctrl = new AbortController();
-      setError(''); setModels(null); choose(0);
+      setError(''); setModels(null);
       Promise.resolve().then(() => api.ai({ action: 'models' }, ctrl.signal)).then(result => {
-        if (!ctrl.signal.aborted) setModels(result.models || []);
+        if (ctrl.signal.aborted) return;
+        const models = result.models || [];
+        setModels(models);
+        if (models.length && !session.view().designModel) {
+          const { provider, model } = models[0];
+          update({ designModel: { provider, model } });
+        }
       }).catch(e => { if (!ctrl.signal.aborted) { setModels([]); setError(e.message); } });
-      return () => { ctrl.abort(); request.current?.abort(); };
-    }, [api, round]);
-    const generate = async () => {
-      const model = models?.[modelIndex];
-      if (!model || request.current || !view.prompt.trim()) return;
-      const ctrl = session.beginDesign();
-      request.current = ctrl; setWorking(true); setError('');
-      try {
-        const app = await designApp(api, view.prompt.trim(), { provider: model.provider, model: model.model, signal: ctrl.signal });
-        if (ctrl.current()) preview(validateApp(app), { source: 'Create' });
-      } catch (e) { if (ctrl.current()) setError(e.message); }
-      finally { if (request.current === ctrl) { setWorking(false); request.current = null; } }
+      return () => ctrl.abort();
+    }, [api, round, session, update]);
+    const generate = () => {
+      const model = models?.[index];
+      if (!model || working || !view.prompt.trim()) return;
+      choose(index);
+      session.generate(signal => designApp(api, view.prompt.trim(), { provider: model.provider, model: model.model, signal }));
     };
     return el('div', 'stack', el('div', 'prompt', h('textarea', { className: 'whc-input', rows: 3, value: view.prompt,
-      'aria-label': t('Create'), placeholder: t('Prompt'), maxLength: 4000, disabled: working, onChange: e => update({ prompt: e.target.value }) }),
+      'aria-label': t('Create'), 'data-whale-focus': 'prompt', placeholder: t('Prompt'), maxLength: 4000, disabled: working, onChange: e => update({ prompt: e.target.value }) }),
     note(t('Privacy')), models === null ? h('progress', { 'aria-label': t('Loading') }) : !models.length ?
       row(note(t('NoModel')), button(t('Retry'), () => refresh(round + 1))) : row(
-        select(modelIndex, models.map((m, i) => [i, `${m.name || m.model} · ${m.provider}`]), v => choose(+v), { disabled: working, 'aria-label': t('Model') }),
-        working ? button(t('Cancel'), () => { request.current?.abort(); request.current = null; setWorking(false); }) :
-          button('✧ ' + t('Generate'), generate, 'primary', { disabled: !view.prompt.trim() })),
-    working && row(t('Designing'), h('progress')), error && h('p', { className: 'whc-error', role: 'alert' }, error)),
+        select(index, [...(index < 0 ? [[-1, t('ChooseModel')]] : []), ...models.map((m, i) => [i, `${m.name || m.model} · ${m.provider}`])],
+          v => choose(+v), { disabled: working, 'aria-label': t('Model') }),
+        !working && button('✧ ' + t('Generate'), generate, 'primary', { disabled: index < 0 || !view.prompt.trim() })),
+    working && row(t('Designing'), h('progress'), button(t('Cancel'), session.cancelDesign)),
+    (error || view.designError) && h('p', { className: 'whc-error', role: 'alert' }, error || view.designError)),
     h('h3', null, t('Templates')), el('div', 'templates', manualTemplates().map((app, i) => button(
       [h('b', { key: 'title' }, app.name), h('small', { key: 'desc' }, app.modules.map(m => m.title).join(' · '))],
       () => preview(app), 'template', { key: i, disabled: working }))));
   }
   function Import({ x }) {
-    const { t, sheet, amend, attempt, preview } = x;
-    const latest = React.useRef(0);
-    React.useEffect(() => () => { latest.current++; }, []);
+    const { t, sheet, amend, attempt, preview, session } = x;
     return el('div', 'stack', note(t('ReadPackage')), h('input', { type: 'file', accept: 'application/json,.json', 'aria-label': t('ReadPackage'), onChange: e => {
-      const file = e.target.files?.[0], ticket = ++latest.current;
+      const file = e.target.files?.[0], ticket = session.local.importTicket = Symbol();
       e.target.value = '';
       if (file) attempt(async () => {
         if (file.size > 65536) throw Error(t('TooLarge'));
         const text = await file.text();
-        if (latest.current === ticket) amend({ text });
+        if (session.local.importTicket === ticket) amend({ text });
       });
-    } }), h('textarea', { value: sheet.text || '', className: 'whc-input whc-code', 'aria-label': t('ReadPackage'),
-      onChange: e => { latest.current++; amend({ text: e.target.value }); }, spellCheck: false }), note(t('Disclosure')),
+    } }), h('textarea', { value: sheet.text || '', className: 'whc-input whc-code', 'aria-label': t('ReadPackage'), 'data-whale-focus': 'import',
+      onChange: e => { session.local.importTicket = null; amend({ text: e.target.value }); }, spellCheck: false }), note(t('Disclosure')),
     button(t('Preview'), () => attempt(() => preview(importPackage(sheet.text), { source: 'Import', parent: sheet })), 'primary', { disabled: !sheet.text?.trim() }));
   }
   function Collection({ item, t, change }) {
@@ -94,7 +102,7 @@ export function createEditors(React, ui) {
       finish(next, type !== 'revise', sheet.source === 'Create');
     });
     if (raw != null) return el('div', 'stack', field(t('Raw'), h('textarea', { className: 'whc-input whc-code', rows: 12, spellCheck: false,
-      value: raw, onChange: e => amend({ raw: e.target.value }) })), row(button(t('Cancel'), () => amend({ raw: null })),
+      value: raw, 'data-whale-focus': 'raw', onChange: e => amend({ raw: e.target.value }) })), row(button(t('Cancel'), () => amend({ raw: null })),
       button(t('Apply'), () => attempt(() => amend({ app: parseApp(raw), raw: null, acknowledged: false })), 'primary')));
     const outdated = stalePreview(sheet, state);
     let impact, invalid;
@@ -103,12 +111,12 @@ export function createEditors(React, ui) {
     }
     const caution = impact && (impact.reset.length || impact.removed.length);
     const spaces = state.spaces.filter(s => state.boards.some(b => b.id === s.boardId && !b.archived));
-    return el('div', 'stack', h(Cover, { app }), field(t('Name'), input(app.name, name => patch({ name }), { maxLength: 80 })),
+    return el('div', 'stack', h(Cover, { app }), field(t('Name'), input(app.name, name => patch({ name }), { maxLength: 80, 'data-whale-focus': 'name' })),
       type === 'create' && field(t('Position'), select(sheet.spaceId || '', [['', t('Solo')], ...spaces.map(s => [s.id, s.name])], spaceId => amend({ spaceId }))),
       ['create', 'createSpace'].includes(type) && h(Project, { t, state, label: t(type === 'create' ? 'BoardProject' : 'SpaceProject'), value: sheet.project, change: project => amend({ project }) }),
       row(h('h3', null, `${t('Modules')} · ${app.modules.length}`), button(t('Raw'), () => amend({ raw: JSON.stringify(app, null, 2) }), 'plain')),
       app.modules.map((m, i) => h('div', { className: 'whc-module', key: m.key }, input(m.title,
-        title => patch({ modules: app.modules.map(n => n === m ? { ...n, title } : n) }), { 'aria-label': `${t('Modules')} ${i + 1}`, maxLength: 80 }),
+        title => patch({ modules: app.modules.map(n => n === m ? { ...n, title } : n) }), { 'aria-label': `${t('Modules')} ${i + 1}`, 'data-whale-focus': `module:${m.key}`, maxLength: 80 }),
       icon('↑', t('Up'), () => move(i, i - 1), { disabled: !i }), icon('↓', t('Down'), () => move(i, i + 1), { disabled: i === app.modules.length - 1 }),
       icon('×', t('Remove') + m.title, () => patch({ modules: app.modules.filter(n => n !== m) }), { disabled: app.modules.length === 1 }),
       m.kind === 'collection' ? h(Collection, { item: m, t, change: view => patch({ modules: app.modules.map(n => n === m ? { ...n, config: { ...n.config, view } } : n) }) }) :

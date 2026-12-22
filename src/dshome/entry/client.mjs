@@ -4,7 +4,6 @@ import { REMOTE_WHALE } from '../data/wire.mjs';
 import { installWorkbench } from '../ui/index.mjs';
 import { uiZh, uiEn } from '../ui/locale.mjs';
 import { createVisual } from '../visual/index.mjs';
-import { installTheme } from '../theme/index.mjs';
 import { createWorkspace } from '../workspace/index.mjs';
 import { workspaceZh, workspaceEn } from '../workspace/locale.mjs';
 import { progressZh, progressEn } from '../progress/index.mjs';
@@ -17,8 +16,8 @@ import { REMOTE_PLATFORM, service } from '../platform/wire.mjs';
 import { registerPlatform, platformZh, platformEn } from '../platform/client.mjs';
 
 export const name = 'dshome-plugin';
-export const inject = ['slots', 'connection', 'locale'];
-const legacy = ['sessions', 'layout', 'uiSession', 'uiSession.sessionStatus', 'theme'];
+export const inject = ['slots', 'connection', 'locale', 'layout'];
+const legacy = ['sessions', 'uiSession', 'uiSession.sessionStatus'];
 
 export async function apply(ctx) {
   const dictionary = `${name}.workbench`;
@@ -35,7 +34,7 @@ export async function apply(ctx) {
     const lease = mountRemote(ctx, REMOTE_PLATFORM, platform, service);
     yield () => lease.dispose();
     await lease;
-    yield registerPlatform(ctx, React, platform.api);
+    yield registerPlatform(ctx, React, platform.api, __DSHOME_VERSION__);
     let pending;
     const guard = event => {
       if (platform.hasUnsaved() || pending?.()) {
@@ -69,7 +68,6 @@ async function* installSessionUI(ctx, t, setGuard) {
   yield () => companion.dispose();
   const workbench = installWorkbench(ctx, { run: bridge.run, React, t, visual: createVisual(React), workspace, companion, NovelDesk });
   yield () => workbench.dispose();
-  yield installTheme(ctx, { React, t, version: __DSHOME_VERSION__, Mode: workbench.Mode });
   setGuard(() => workbench.hasUnsaved() || workspace.hasUnsaved() || companion.hasUnsaved());
   yield () => setGuard(undefined);
 }

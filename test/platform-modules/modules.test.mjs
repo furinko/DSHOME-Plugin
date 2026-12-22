@@ -235,3 +235,40 @@ test('focus survives remount but not a changed source, project, instance, field 
   assert.notEqual(focusKey(JSON.stringify(path), 'title', 'c1'), key);
   assert.notEqual(focusKey(JSON.stringify(path), 'prose', 'c2'), key);
 });
+
+test('switch to chat before debounce preserves an unsent edit; repeated remount sends it once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const api = {}, d = desk(story), sent = [];
+  const store = session(api, d.boardId);
+  const mount = () => createQueue({ boardId: d.boardId, store: session(api, d.boardId), read: d.read,
+    send(cmd) { sent.push(cmd); return d.send(cmd); }, changed() {}, mark() {} });
+  const old = mount();
+  old.stage('notes', d.read('notes'), { text: '未发' });
+  old.pause();
+  t.mock.timers.tick(1000);
+  assert.equal(store.saving, undefined);
+  assert.equal(store.drafts.size, 1);
+  assert.equal(session({}, d.boardId).drafts.size, 0);
+  const current = mount();
+  current.resume(); current.resume();
+  t.mock.timers.tick(500);
+  await store.saving;
+  assert.equal(d.read('notes').data.text, '未发');
+  assert.equal(store.drafts.size, 0);
+  assert.equal(sent.length, 1);
+});
+
+test('re-entry after a project change keeps, but never resubmits, an invalid draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = desk(story), q = buffer(d);
+  const original = d.read('notes');
+  q.stage('notes', original, { text: '原稿' }); q.pause();
+  d.send({ type: 'bind', project: 'B' });
+  q.resume(); t.mock.timers.tick(500);
+  await assert.rejects(q.store.saving, /项目/);
+  q.resume(); t.mock.timers.tick(500);
+  assert.equal(q.store.saving, null);
+  assert.equal(d.read('notes').data, null);
+  assert.equal(q.store.drafts.get(location(d.boardId, original)).data.text, '原稿');
+  assert.equal(q.marked.at(-1), true);
+});

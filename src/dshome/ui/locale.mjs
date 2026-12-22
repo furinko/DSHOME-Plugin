@@ -1,4 +1,5 @@
 const words = {
+  SessionDesk: ['会话工作台', 'Session desk'], ModeFailed: ['切换失败，请重试。', 'Could not switch views. Try again.'],
   Writing: ['小说创作', 'Writing'], Index: ['章节索引', 'Chapter index'], OtherScenes: ['普通场景', 'Scenes'],
   ViewLanguage: ['zh', 'en'],
   NewSceneOrNote: ['新建场景或便笺', 'New scene or note'],

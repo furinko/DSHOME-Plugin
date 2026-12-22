@@ -27,7 +27,7 @@ export function restoreFocus(memory, id, fallback, root) {
   if (entry?.anchor && (!node?.isConnected || node.dataset.whaleFocus !== entry.anchor)) {
     node = [...fallback.querySelectorAll('[data-whale-focus]')].find(n => n.dataset.whaleFocus === entry.anchor);
   }
-  if (!node || !fallback.contains(node) || !node.getClientRects().length) {
+  if (!node || node.disabled || !fallback.contains(node) || !node.getClientRects().length) {
     fallback.focus({ preventScroll: true });
     return;
   }
@@ -67,15 +67,26 @@ export function createUi(React) {
     mode === 'name' && field(t('ProjectName'), input(value === ' ' ? '' : value, v => change(v || ' '), { list: id, maxLength: 80 })),
     h('datalist', { id }, projectNames(state).map(name => h('option', { key: name, value: name }))));
   }
-  function Layer({ title, onClose, t, children, assistant, busy }) {
+  function Layer({ title, onClose, t, children, assistant, busy, chat, bookmark }) {
     const modal = React.useRef(null);
+    const capture = event => {
+      if (event.target.dataset.whaleFocus) rememberFocus(bookmark.focus, 'field', event.target);
+    };
     React.useLayoutEffect(() => {
       const box = modal.current;
       const previous = box.ownerDocument.activeElement;
-      if (previous && previous !== box.ownerDocument.body && !box.closest('.whc-root')?.contains(previous)) return;
-      (box.querySelector('[data-first],input:not(:disabled),textarea:not(:disabled)') || box).focus({ preventScroll: true });
-      return () => { if (previous?.isConnected && box.contains(box.ownerDocument.activeElement)) previous.focus({ preventScroll: true }); };
-    }, []);
+      const root = box.closest('.whc-root');
+      box.scrollTop = bookmark.scroll;
+      if (!previous || previous === box.ownerDocument.body || root.contains(previous)) {
+        if (bookmark.focus.has('field')) restoreFocus(bookmark.focus, 'field', box, root);
+        else (box.querySelector('[data-first],input:not(:disabled),textarea:not(:disabled)') || box).focus({ preventScroll: true });
+      }
+      return () => {
+        bookmark.scroll = box.scrollTop;
+        if (previous?.isConnected && root.contains(previous) && box.contains(box.ownerDocument.activeElement)) previous.focus({ preventScroll: true });
+        detachFocus(bookmark.focus);
+      };
+    }, [bookmark]);
     const keys = event => {
       if (event.nativeEvent.isComposing || event.defaultPrevented) return;
       if (event.key === 'Escape') {
@@ -90,8 +101,9 @@ export function createUi(React) {
       }
     };
     return el('div', 'shade', h('section', { role: 'dialog', 'aria-modal': true, 'aria-label': title, tabIndex: -1,
-      className: 'whc-sheet' + (assistant ? ' whc-ai' : ''), ref: modal, onKeyDown: keys },
-    !assistant && el('header', 'cap', h('h2', null, title), icon('×', t('Cancel'), onClose, { disabled: busy })), children));
+      className: 'whc-sheet' + (assistant ? ' whc-ai' : ''), ref: modal, onKeyDown: keys,
+      onSelectCapture: capture, onBlurCapture: capture, onFocusCapture: capture },
+    assistant ? chat : el('header', 'cap', h('h2', null, title), chat, icon('×', t('Cancel'), onClose, { disabled: busy })), children));
   }
   function Mark() {
     return h('svg', { viewBox: '0 0 48 40', className: 'whc-mark', 'aria-hidden': true },

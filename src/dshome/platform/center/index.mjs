@@ -1,6 +1,6 @@
 import { createDesk } from '../modules/index.mjs';
-import { createAssistant } from '../ai/client.mjs';
-import { assistantAvailable, centerSession, boardsFor, recentBoards } from './session.mjs';
+import { assistantDraft, createAssistant } from '../ai/client.mjs';
+import { assistantAvailable, centerSession, boardsFor, recentBoards, navigationState } from './session.mjs';
 import { translator } from './locale.mjs';
 import { createUi, detachFocus, rememberFocus, restoreFocus } from './ui.mjs';
 import { createEditors } from './editors.mjs';
@@ -74,8 +74,8 @@ export function createCenter(React) {
     };
     const fresh = !state.boards.length;
     const recent = recentBoards(state);
-    return h('section', { className: 'whc-hub', hidden: !home, 'aria-label': t('Home') }, el('div', 'canvas',
-      row(h(Mark), h('h1', null, t('Title')), el('div', 'grow'), active && button('← ' + t('Back'), () => update({ home: false })),
+    return h('section', { className: 'whc-hub', hidden: !home, inert: !!view.sheet, 'aria-label': t('Home') }, el('div', 'canvas',
+      row(h(Mark), h('h1', null, t('Title')), x.chat, el('div', 'grow'), active && button('← ' + t('Back'), () => update({ home: false })),
         button(t('Reload'), x.reload, 'plain'), button(t('Settings'), () => show({ kind: 'Settings' }))),
       row(!fresh && input(view.query, query => update({ query }), { type: 'search', placeholder: t('Search'), 'aria-label': t('Search'), 'data-search': true,
         onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && all.length && group !== 'Archive') open(all[0].id); } }),
@@ -93,7 +93,7 @@ export function createCenter(React) {
         (isHome ? recent : all).length ? el('div', prefs.display === 'list' ? 'list' : 'cards', (isHome ? recent : all).map(card)) : note(t('NoResults'))),
       isHome && (fresh || visible('Create')) && (!fresh ? button('✧ ' + t('Create'), () => show({ kind: 'Create' }), 'template') : !view.sheet && h(editors.Create, { x }))));
   }
-  return function Center({ api }) {
+  return function Center({ api, navigation }) {
     const session = centerSession(api), { local } = session;
     const t = translator(api);
     const snap = React.useSyncExternalStore(session.subscribe, session.read);
@@ -101,14 +101,20 @@ export function createCenter(React) {
     const root = React.useRef(null);
     const view = React.useSyncExternalStore(session.subscribe, session.view);
     const { sheet, busy } = view;
-    const { update } = session;
-    if (state && local.startHome == null) local.startHome = !state.prefs.restore;
-    const home = !state?.active || (view.home ?? local.startHome);
+    const { update, attempt, run } = session;
+    const nav = React.useMemo(() => navigationState(session),
+      [session, state, blocked, loading, view.home, !!sheet, !!busy, !!view.designing]);
+    const { home } = nav;
+    React.useLayoutEffect(() => navigation?.publish(nav), [navigation, nav]);
     const activeId = state?.active;
     const get = id => state?.boards.find(b => b.id === id);
     React.useEffect(session.connect, [session]);
     React.useLayoutEffect(() => () => detachFocus(local.focus), [local]);
-    const resume = () => restoreFocus(local.focus, activeId, root.current.querySelector('.whc-desk:not([hidden])'), root.current);
+    const resume = () => {
+      if (root.current && session.read().state?.active === activeId && !session.view().sheet) {
+        restoreFocus(local.focus, activeId, root.current.querySelector('.whc-desk:not([hidden])'), root.current);
+      }
+    };
     React.useLayoutEffect(() => {
       if (!state || sheet) return;
       const doc = root.current.ownerDocument;
@@ -116,24 +122,16 @@ export function createCenter(React) {
       if (!home) resume();
       else if (activeId) root.current.querySelector('[data-search]')?.focus({ preventScroll: true });
     }, [home, activeId, sheet?.kind, local]);
-    const attempt = async fn => {
-      try { await fn(); } catch (error) { update({ error: error.message }); }
-    };
-    const run = async fn => {
-      if (local.ui.busy || session.read().blocked || session.read().loading) return;
-      session.dismiss();
-      update({ busy: true, error: '', notice: '' });
-      try { await attempt(fn); } finally { update({ busy: false }); }
-    };
+    const chat = navigation && button(t('Chat'), () => attempt(() => {
+      if (navigation.leave() === false) throw Error(t('ChatUnavailable'));
+    }), 'plain');
     const show = next => { if (!local.ui?.busy || next?.kind === 'Assistant') update({ sheet: next, error: '', notice: '' }); };
     const amend = delta => { if (session.view().sheet === sheet && !session.view().busy) update({ sheet: { ...sheet, ...delta }, error: '' }); };
     const preview = (app, extra) => show({ kind: 'Preview', app, type: 'create', project: null, ...extra });
     const finish = (next, enter, clear) => update({ sheet: null, home: !next.active || !enter && home, error: '', notice: t('Saved'), ...(clear && { prompt: '' }) });
-    const open = id => run(async () => {
-      await session.dispatch({ type: 'open', boardId: id });
-      update({ home: false, sheet: null, undo: null, notice: '', query: '' });
-      if (!home && activeId === id) resume();
-    });
+    const open = async id => {
+      if (await nav.onOpen(id) && !home && activeId === id) resume();
+    };
     const manage = boardId => show({ kind: 'Manage', boardId });
     const close = id => run(async () => {
       await session.flush([id]);
@@ -150,14 +148,14 @@ export function createCenter(React) {
       issue || view.error || view.notice, blocked ? row(t('Conflict'), button(t('Reload'), reload, 'primary', { disabled: loading })) :
         row(issue && button(t('Reload'), reload), view.undo && button(t('Undo'), () => open(view.undo)), icon('×', t('Close'), () => { session.dismiss(); update({ notice: '', error: '', undo: null }); }))) : null;
     const style = h('style', null, css);
-    if (!state) return el('section', 'root', style, status || h('progress', { 'aria-label': t('Loading') }));
-    const x = { state, session, api, home, view, sheet, t, run, attempt, update, show, amend, preview, open, manage, finish, reload };
+    if (!state) return el('section', 'root', style, chat, status || h('progress', { 'aria-label': t('Loading') }));
+    const x = { state, session, api, home, view, sheet, t, run, attempt, update, show, amend, preview, open, manage, finish, reload, chat };
     const kind = sheet?.kind;
     const Panel = editors[kind] || ({ Manage, Settings })[kind];
     const board = get(sheet?.boardId);
-    const assistant = assistantAvailable(state, sheet);
+    const assistant = !blocked && assistantAvailable(state, sheet);
     const keys = e => {
-      if (sheet || e.defaultPrevented || e.nativeEvent.isComposing) return;
+      if (sheet || busy || view.designing || e.defaultPrevented || e.nativeEvent.isComposing) return;
       if (state.boards.length && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault(); e.stopPropagation(); update({ home: true, group: 'All', query: '' });
         root.current.querySelector('[data-search]')?.focus();
@@ -168,8 +166,9 @@ export function createCenter(React) {
     return h('section', { className: 'whc-root', ref: root, onKeyDown: keys, 'aria-label': t('Title') }, style,
       (pending > 0 || loading || busy) && h('progress', { className: 'whc-progress', 'aria-label': t('Working') }),
       !sheet && status,
-      h('div', { className: 'whc-work', hidden: home },
-        el('header', 'bar', button(h(React.Fragment, null, h(Mark), t('Home')), () => update({ home: true, group: 'Home', query: '' }), 'plain'),
+      // Tab can arrive from the host switch before it reaches the dialog.
+      h('div', { className: 'whc-work', hidden: home, inert: !!sheet },
+        el('header', 'bar', chat, button(h(React.Fragment, null, h(Mark), t('Home')), nav.onHome, 'plain'),
           el('nav', 'tabs', state.open.map(id => h('div', { className: 'whc-tab', key: id },
             button(get(id).name, () => open(id), 'plain', { 'aria-pressed': activeId === id }), icon('×', t('Close') + get(id).name, () => close(id))))),
           icon('⌕', t('Quick') + ' Ctrl K', () => update({ home: true, group: 'All', query: '' })),
@@ -183,11 +182,17 @@ export function createCenter(React) {
           return h('div', { key: id, className: 'whc-desk', hidden: id !== activeId, tabIndex: -1, onFocusCapture: capture, onBlurCapture: capture, onSelectCapture: capture },
             h(Desk, { api, state, board: get(id), dispatch: session.dispatch, active: !home && id === activeId && !sheet,
               registerFlush: session.registerFlush, reloadEpoch,
-              onAssistant: moduleKey => run(async () => { await session.flush([id]); show({ kind: 'Assistant', boardId: id, moduleKey }); }) }));
+              onAssistant: moduleKey => {
+                if (session.view().sheet || session.read().state?.active !== id || session.view().home) return;
+                return run(async () => {
+                  await session.flush([id]);
+                  show({ kind: 'Assistant', boardId: id, moduleKey, draft: assistantDraft(api) });
+                });
+              } }));
         })),
       h(Hub, { x }),
-      sheet && h(Layer, { key: kind, t, title: t(kind), assistant, busy, onClose: () => show(null) },
-        status, assistant ? h(Assistant, { key: board.id + ':' + (sheet.moduleKey || ''), state, board, moduleKey: sheet.moduleKey,
+      sheet && h(Layer, { key: kind, t, title: t(kind), assistant, busy, chat, bookmark: view.modal, onClose: () => show(null) },
+        status, assistant ? h(Assistant, { key: `${board.id}:${sheet.moduleKey || ''}:${reloadEpoch}`, state, board, moduleKey: sheet.moduleKey, draft: sheet.draft,
           api, dispatch: session.dispatch, onClose: () => show(null) }) : kind === 'Assistant' ? note(t('Expired')) :
           Panel && (!sheet.boardId || board) ? h(Panel, { x, board }) : note(t('NoResults'))));
   };

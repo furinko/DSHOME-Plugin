@@ -70,7 +70,7 @@ async function bundle(source, face, pluginVersion, adapter) {
     // either face to the old workbench, layout or generated distributions.
     if (local === 'src/dshome/adapters/wire.mjs') continue;
     if (/^src\/dshome\/platform\/(wire|(apps|core)\/[a-z0-9-]+)\.mjs$/.test(local)) continue;
-    if (client && /^src\/dshome\/platform\/(client|bridge|(center|modules)\/[a-z0-9-]+|ai\/(client|route))\.mjs$/.test(local)) continue;
+    if (client && /^src\/dshome\/platform\/(client|bridge|(center|modules|navigation)\/[a-z0-9-]+|ai\/(client|route))\.mjs$/.test(local)) continue;
     if (!client && /^src\/dshome\/platform\/(host|ai\/(?!client\.)[a-z0-9-]+)\.mjs$/.test(local)) continue;
     if (client && /^src\/whale\/novel-(view|model|copy|css)\.mjs$/.test(local)) continue;
     if (!client && local === 'src/whale/novel-handoff.mjs') continue;
@@ -85,7 +85,7 @@ async function bundle(source, face, pluginVersion, adapter) {
       'theme/index', 'theme/palette', 'theme/styles', 'theme/fish', 'switch/index', 'side/index', 'progress/index']
     : ['data/host', 'data/wire', 'scene/index', 'adapters/host', 'adapters/wire'];
   required.push('platform/wire', 'platform/apps/index', 'platform/core/index', ...(client
-    ? ['platform/client', 'platform/bridge', 'platform/center/index', 'platform/modules/index', 'platform/ai/client']
+    ? ['platform/client', 'platform/bridge', 'platform/navigation/index', 'platform/center/index', 'platform/modules/index', 'platform/ai/client']
     : ['platform/host', 'platform/ai/index']));
   for (const path of required) if (!inputs.includes(`src/dshome/${path}.mjs`)) throw Error(`缺少 ${face} 输入：${path}`);
   const [output] = Object.values(result.metafile.outputs);

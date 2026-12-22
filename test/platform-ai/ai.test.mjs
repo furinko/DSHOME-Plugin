@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAI } from '../../src/dshome/platform/ai/index.mjs';
-import { assistantTarget, designApp } from '../../src/dshome/platform/ai/client.mjs';
+import { assistantDraft, assistantTarget, designApp } from '../../src/dshome/platform/ai/client.mjs';
 import { excerpt } from '../../src/dshome/platform/ai/route.mjs';
 import { emptyState, applyCommand, readModule } from '../../src/dshome/platform/core/index.mjs';
 
@@ -38,6 +38,28 @@ function fixture(t, answer = n => `answer ${n}`, kind = 'stop') {
   const write = ({ boardId, key = 'memo' }, text) => change({ type: 'write', boardId, key, ...readModule(state, boardId, key), data: { text } });
   return { host, load, change, run, calls, grant, ask, write, a, b, c, llm };
 }
+
+test('a local draft survives remount without grants, sends or crossing a rebound peer', async t => {
+  const { load, change, calls, a, b } = fixture(t);
+  const draft = assistantDraft({});
+  const steps = [step(a), { ...step(b), model: '', role: '待修改' }];
+  draft.edit(await load(), steps, '未提交问题');
+  const input = draft.read(await load(), a);
+  assert.deepEqual(Object.keys(input).sort(), ['binding', 'prompt', 'steps']);
+  assert.deepEqual(input.steps, steps);
+  assert.equal(input.prompt, '未提交问题');
+  assert.equal(draft.read(await load(), b), undefined);
+  for (const project of ['B', 'A']) {
+    change({ type: 'bind', ...b, project });
+    assert.equal(draft.read(await load(), a), undefined);
+  }
+  draft.edit(await load(), steps, '二');
+  const before = readModule(await load(), b.boardId, b.key);
+  change({ type: 'revise', boardId: b.boardId, app: { ...app, modules: [{ key: 'memo', title: '参数', kind: 'params' }] } });
+  assert.notEqual(readModule(await load(), b.boardId, b.key).instanceId, before.instanceId);
+  assert.equal(draft.read(await load(), a), undefined);
+  assert.equal(calls.length, 0);
+});
 
 test('design only returns an allowlisted preview; no implicit state or tools', async t => {
   const { run, calls, load } = fixture(t, () => JSON.stringify(app));

@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { applyCommand, emptyState, readModule } from '../../src/dshome/platform/core/index.mjs';
 import { composeApp, templates, exportPackage, importPackage } from '../../src/dshome/platform/apps/index.mjs';
-import { assistantAvailable, boardsFor, centerSession, pickModules, previewCommand, recentBoards } from '../../src/dshome/platform/center/session.mjs';
-import { manualTemplates, revisionImpact } from '../../src/dshome/platform/center/editors.mjs';
+import { assistantAvailable, boardsFor, centerSession, navigationState, pickModules, previewCommand, recentBoards } from '../../src/dshome/platform/center/session.mjs';
+import { manualTemplates, modelIndex, revisionImpact } from '../../src/dshome/platform/center/editors.mjs';
+import { assistantDraft } from '../../src/dshome/platform/ai/client.mjs';
 import { detachFocus, projectNames } from '../../src/dshome/platform/center/ui.mjs';
 import { centerZh, centerEn } from '../../src/dshome/platform/center/locale.mjs';
 
@@ -205,4 +207,154 @@ test('slot detachment drops live references, keeping only stable text bookmarks'
   const memory = new Map([['b1', { ...bookmark, node: Symbol('released reference') }], ['b2', { node: Symbol('ephemeral') }]]);
   detachFocus(memory);
   assert.deepEqual([...memory], [['b1', bookmark]]);
+});
+
+test('rail and center share a guarded open; a second click cannot replace a busy or dirty sheet', async () => {
+  const { session, api, calls, interrupt } = transport();
+  assert.equal(navigationState(session).disabled, true);
+  await session.reload();
+  const a = (await session.dispatch({ type: 'create', app })).active;
+  const b = (await session.dispatch({ type: 'create', app: other })).active;
+  const nav = navigationState(session);
+  assert.equal(nav.home, true);
+  assert.equal(await nav.onOpen('missing'), false);
+  const gate = Promise.withResolvers();
+  session.registerFlush(b, () => gate.promise);
+  const pending = nav.onOpen(a);
+  assert.equal(navigationState(session).disabled, true);
+  assert.equal(await nav.onOpen(b), false);
+  assert.equal(nav.onCreate(), false);
+  gate.reject(Error('未保存'));
+  assert.equal(await pending, false);
+  assert.equal(session.read().state.active, b);
+  assert.equal(session.view().error, '未保存');
+  assert.equal(calls.length, 2);
+  session.registerFlush(b, async () => {});
+  assert.equal(await nav.onOpen(a), true);
+  assert.equal(navigationState(centerSession(api)).home, false);
+  assert.equal(centerSession(api).read().state.active, a);
+  assert.equal(nav.onCreate(), true);
+  const draft = { kind: 'Preview', raw: '未完成', app };
+  session.update({ sheet: draft });
+  assert.equal(nav.onHome(), false);
+  assert.equal(nav.onCreate(), false);
+  assert.equal(await nav.onOpen(b), false);
+  assert.equal(centerSession(api).view().sheet, draft);
+  session.update({ sheet: null });
+  assert.equal(nav.onHome(), true);
+  assert.equal(navigationState(session).home, true);
+  await session.dispatch({ type: 'archive', boardId: b, value: true });
+  assert.equal(await nav.onOpen(b), false);
+  interrupt();
+  assert.equal(nav.onCreate(), false);
+  assert.equal(await nav.onOpen(a), false);
+  assert.equal(calls.length, 4);
+});
+
+test('detached design finishes once into its original form; cancellation and stale results never overwrite a newer one', async () => {
+  const { session, api, calls } = transport();
+  await session.reload();
+  const dirty = new Map();
+  api.setDirty = (k, value) => dirty.set(k, value);
+  const rail = navigationState(session);
+  rail.onCreate();
+  session.update({ prompt: '写书' });
+  const gate = Promise.withResolvers();
+  let requests = 0;
+  const make = () => { requests++; return gate.promise; };
+  const pending = session.generate(make);
+  const next = centerSession(api);
+  assert.equal(next.view().designing, true);
+  assert.equal(next.view().prompt, '写书');
+  assert.equal(dirty.get('center:form'), true);
+  await next.generate(make);
+  assert.equal(requests, 1);
+  gate.resolve(app);
+  await pending;
+  assert.equal(next.view().sheet.app, app);
+  assert.equal(next.view().sheet.kind, 'Preview');
+  assert.equal(next.view().designing, false);
+  next.update({ sheet: null });
+  const late = Promise.withResolvers();
+  const old = next.generate(() => late.promise);
+  assert.equal(rail.onCreate(), false);
+  next.cancelDesign();
+  assert.equal(rail.onCreate(), true);
+  const newer = Promise.withResolvers();
+  const fresh = next.generate(() => newer.promise);
+  late.resolve(app); await old;
+  assert.equal(next.view().designing, true);
+  newer.resolve(other); await fresh;
+  assert.equal(next.view().sheet.app, other);
+  assert.deepEqual(calls, []);
+});
+
+test('model identity survives list reorder and never falls through to a different provider', () => {
+  const a = { provider: 'p1', model: 'm' }, b = { provider: 'p2', model: 'm' };
+  assert.equal(modelIndex([a, b], b), 1);
+  assert.equal(modelIndex([b, a], b), 0);
+  assert.equal(modelIndex([a], b), -1);
+});
+
+test('project-scoped batch keeps later draft guards even when the main unmounts mid-flush', async () => {
+  const { session } = transport();
+  await session.reload();
+  const gate = Promise.withResolvers();
+  session.registerFlush('first', () => gate.promise);
+  const off = session.registerFlush('second', async () => { throw Error('未提交记录'); });
+  const pending = session.flush(['first', 'second']);
+  off(); gate.resolve();
+  await assert.rejects(pending, /未提交记录/);
+});
+
+test('sheet bookmarks outlive input edits and panel disposal but not another form', async () => {
+  const { api, session } = transport();
+  await session.reload();
+  navigationState(session).onCreate();
+  const { modal } = session.view();
+  modal.focus.set('field', { anchor: 'prompt', selection: [1, 3, 'forward'], node: Symbol() });
+  detachFocus(modal.focus);
+  session.update({ prompt: '继续写', sheet: { ...session.view().sheet } });
+  assert.equal(centerSession(api).view().modal, modal);
+  assert.deepEqual(modal.focus.get('field'), { anchor: 'prompt', selection: [1, 3, 'forward'] });
+  session.update({ sheet: { kind: 'Preview', app } });
+  assert.equal(session.view().modal.focus.size, 0);
+  session.update({ sheet: null });
+  assert.equal(session.view().modal, null);
+});
+
+test('both background regions are inert while a sheet is mounted, including keyboard re-entry from the host', async () => {
+  // Check the actual React declarations, not a synthetic DOM. aria-modal and
+  // the dialog-local Tab handler alone cannot prevent focus arriving outside.
+  const source = await readFile(new URL('../../src/dshome/platform/center/index.mjs', import.meta.url), 'utf8');
+  for (const name of ['whc-work', 'whc-hub']) {
+    const props = source.match(new RegExp(`className: '${name}'[^}]+`))?.[0];
+    assert.match(props || '', /\binert:\s*!!(?:view\.)?sheet\b/, name);
+  }
+});
+
+test('a departed assistant cannot disturb its replacement and connection invalidation clears local input', async () => {
+  const { session, api, interrupt } = transport();
+  await session.reload();
+  const state = await session.dispatch({ type: 'create', app });
+  const point = { boardId: state.active };
+  const dirty = new Map();
+  api.setDirty = (k, value) => dirty.set(k, value);
+  const open = () => {
+    const draft = assistantDraft(api);
+    session.update({ sheet: { kind: 'Assistant', draft, ...point } });
+    draft.edit(state, [{ endpoint: point }], '问题');
+    return draft;
+  };
+  const old = open();
+  session.update({ sheet: null });
+  assert.equal(dirty.get('center:assistant'), false);
+  const current = open();
+  old.clear(); old.edit(state, [{ endpoint: point }], '过期');
+  assert.equal(old.read(state, point), undefined);
+  assert.equal(dirty.get('center:assistant'), true);
+  assert.equal(centerSession(api).view().sheet.draft.read(state, point).prompt, '问题');
+  interrupt();
+  assert.equal(current.read(state, point), undefined);
+  assert.equal(dirty.get('center:assistant'), false);
 });

@@ -3,7 +3,6 @@ import { createWorkspace } from './workspace.mjs'
 import { createPanel } from './panel.mjs'
 import { translator } from './locale.mjs'
 import { css } from './styles.mjs'
-import { createModeSwitch } from '../switch/index.mjs'
 import { createProgress } from '../progress/index.mjs'
 import { connect as connectMerge } from './merge/index.mjs'
 import { conversationCss } from '../theme/styles.mjs'
@@ -17,7 +16,6 @@ export const slots = [
   ['conversation.input.dock', 'whale-bridge', -100],
   ['conversation.session.header.utilities', 'whale-entry', -52],
   ['conversation.hero.options', 'whale-hero', -52],
-  ['sidebar.session.action', 'whale-switch', 0],
 ]
 
 // Only a deliberate fold of this particular scene survives a quiet revision.
@@ -113,7 +111,6 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
   }
   const FrameContext = React.createContext(null)
   const tr = translator(t)
-  const ModeSwitch = createModeSwitch(React, tr)
   const Progress = createProgress(React, t)
   const surface = createSurface(React, tr, visual, workspace)
   const generation = ctx.connection.generation
@@ -121,6 +118,7 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
   const sessions = new Map()
   const panes = new WeakMap()
   const link = createLink({
+    panel: ctx.layout.panelInfo,
     generation: () => generation.getSnapshot(),
     available: () => run.available?.() !== false,
     owns: run.owns,
@@ -155,53 +153,28 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
     return null
   }
 
-  // Keep the session-scoped carrier and its portal even when navigation is
-  // collapsed. If access omits the entire New Session row, the current
-  // session's existing carrier alone hosts the same switch instead.
+  // The session desk and its portal belong to the matched conversation, not
+  // to the global mode switch. Never expose an action for another occurrence.
   const button = React.createRef()
-  function Entry({ sessionId: id, hero, useChat, useDocumentPortal, useRemoteAccess }) {
-    const hasRow = useRemoteAccess('session/create')
+  function Entry({ sessionId: id, hero, useChat, useDocumentPortal }) {
+    useLocale()
+    const alert = companion.useNotice()
     const Portal = useDocumentPortal()
     const [open, setOpen] = useState(false)
     const frame = React.useContext(FrameContext)
     const token = useRecord()
     useLayoutEffect(() => { link.put(token, { kind: 'entry', frame, id, hero, setOpen }) }, [token, frame, id, hero])
-    const { active, binding } = useLink()
+    const { active, binding, lost, renderFailed, inserted } = useLink()
     const selected = active && !!binding && !binding.pending && binding.entry.token === token && binding.id === id
     useLayoutEffect(() => { setOpen(false) }, [selected, id, binding?.lease])
-    const fallback = !hasRow && binding?.entry.token === token && binding.id === id
-    if (!fallback && !(open && selected)) return null
+    if (binding?.entry.token !== token || binding.id !== id) return null
+    const notice = renderFailed ? tr('RenderFailed') : lost ? tr('CheckAgain') : inserted ? tr('Inserted') : alert
+    const label = active ? tr('Back') : tr('SessionDesk')
     return h(React.Fragment, null,
-      fallback && h(Control, { inline: true }),
+      h('button', { type: 'button', ref: button, className: 'dh-legacy-entry', 'aria-pressed': active,
+        title: notice || label, onClick: () => link.toggle(token, binding) }, label,
+        notice && h('span', { role: 'status', 'aria-label': notice }, inserted ? ' ✓' : ' •')),
       open && selected && h(Portal, null, h(companion.Panel, { key: id, sessionId: id, useChat, close: () => setOpen(false) })))
-  }
-
-  function Mode({ children }) {
-    useLocale()
-    return children(useSyncExternalStore(link.subscribe, () => link.snapshot().active))
-  }
-
-  function Control({ inline }) {
-    useLocale()
-    const alert = companion.useNotice()
-    const snapshot = useLink()
-    const { active, binding, lost, renderFailed, inserted } = snapshot
-    const notice = active ? '' : !binding ? lost ? tr('Lost') : tr('Missing')
-      : renderFailed ? tr('RenderFailed') : lost ? tr('CheckAgain') : inserted ? tr('Inserted') : ''
-    return h(ModeSwitch, { inline, selected: active, ready: active || !!binding, button, alert, notice, lost, renderFailed, inserted,
-      onToggle: () => binding ? link.toggle(binding.entry.token, binding) : link.leave(snapshot) })
-  }
-
-  // The brand is itself a New Session button. Use a separate, sibling seat
-  // so even a disabled switch is never inside that button's event path.
-  // The action slot is a supported HOC extension point: in wide mode our own
-  // wrapper is one grid item — native New Session keeps the flexible first
-  // column untouched and the single 104x38 toggle button sits beside it in
-  // column 2 (8px gap, same 38px top/bottom). The status region is a sibling
-  // grid item on row 2 only while it has text. The collapsed rail (wide=false)
-  // renders only the native children; no host CSS/DOM is changed.
-  function SessionAction({ wide, children }) {
-    return wide ? h('div', { className: 'dh-mode-session' }, children, h(Control)) : children
   }
 
   // A minimap failure should remove only the minimap; a studio failure closes
@@ -426,7 +399,7 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
         h(Progress, { sessionId: progressId, root, native, useLocale, studio: show }))))
   }
 
-  const components = [Frame, Bridge, props => h(Entry, { ...props, hero: false }), props => h(Entry, { ...props, hero: true }), SessionAction]
+  const components = [Frame, Bridge, props => h(Entry, { ...props, hero: false }), props => h(Entry, { ...props, hero: true })]
   const releases = [generation.subscribe(link.notify), run.subscribe?.(link.notify)]
   // A native request may precede the dock that normally watches this status.
   if (statuses && run.scope) releases.push(statuses.subscribe(() => {
@@ -451,5 +424,5 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
     })
     ctx.effect(() => dispose)
   } catch (error) { dispose(); throw error }
-  return { Mode, dispose, hasUnsaved: () => [...sessions.values()].some(store => store.dirty()) }
+  return { dispose, hasUnsaved: () => [...sessions.values()].some(store => store.dirty()) }
 }

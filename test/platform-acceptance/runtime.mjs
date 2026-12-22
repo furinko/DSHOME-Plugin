@@ -39,6 +39,7 @@ async function mountClient(client, bundle, candidate, standalone) {
   const { SlotCore } = load(sdk.resolve('@deepseek-ai/dsh-client-ui-slots/client')).factory();
   const core = new SlotCore();
   const children = { main: { kind: 'keyed', scope: 'root' }, 'sidebar.panellist': { kind: 'list', scope: 'root' },
+    'sidebar.footer.action': { kind: 'list', scope: 'root' }, 'sidebar.workspaces': { kind: 'single', scope: 'root' },
     'conversation.hero.frame': { kind: 'hoc', scope: 'root' }, 'sidebar.session.action': { kind: 'hoc', scope: 'root' },
     'settings.section': { kind: 'list', scope: 'root' } };
   for (const id of ['conversation.input.dock', 'conversation.session.header.utilities', 'conversation.hero.options'])
@@ -67,13 +68,17 @@ async function mountClient(client, bundle, candidate, standalone) {
   const entries = (slot, key) => core.entriesOfSlot(slot).filter(e => e.options[key] === panel);
   const main = () => entries('main', 'key'), sidebar = () => entries('sidebar.panellist', 'id');
   assert.equal(main().length, Number(candidate), 'packed main slot');
-  assert.equal(sidebar().length, Number(candidate), 'packed sidebar slot');
+  assert.equal(sidebar().length, 0, 'no panel-list shortcut');
+  assert.equal(core.entriesOfSlot('sidebar.session.action').length, 1, 'one switch, independent of Session in candidate');
+  assert.equal(core.entriesOfSlot('sidebar.workspaces').length, Number(candidate));
   assert.equal(core.entriesOfSlot('main').find(e => e.options.key === 'conversation')?.component, conversation);
   const getApi = () => main()[0].component({}).props.api;
   const api = candidate ? getApi() : undefined;
   if (candidate) {
     assert.equal(typeof api.load, 'function');
-    client.layout.selectPanel(null); client.layout.selectPanel(panel);
+    client.layout.selectPanel(null);
+    assert.equal(core.entriesOfSlot('sidebar.workspaces').length, 0);
+    client.layout.selectPanel(panel);
     assert.equal(getApi(), api, 'shared api must outlive a panel change');
   }
   return { api, async unload() {
@@ -82,7 +87,7 @@ async function mountClient(client, bundle, candidate, standalone) {
   } };
 }
 
-export async function withRuntime(bundle, dir, { candidate, standalone }, verify) {
+export async function withRuntime(bundle, dir, { candidate, standalone, mount = mountClient }, verify) {
   const host = new Context(), client = new Context(), backend = new JsonStorageBackend(dir);
   const sessions = new Map(), calls = [], lookups = [];
   try {
@@ -124,7 +129,7 @@ export async function withRuntime(bundle, dir, { candidate, standalone }, verify
     }));
     const connected = ready(1), loop = link.start({}); await connected;
     await client.plugin({ name: 'qa-gateway', inject: gateway.inject, apply: gateway.apply });
-    const { api, unload } = await mountClient(client, bundle, candidate, standalone);
+    const { api, unload } = await mount(client, bundle, candidate, standalone);
     const raw = (args, method = endpoint) => link.rpc.call('/api', method, { args }, AbortSignal.timeout(3000));
     await verify({ host, client, api, raw, sessions, control, calls, lookups, ready });
     await unload(); loop.stop(); release();

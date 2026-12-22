@@ -1,12 +1,13 @@
 # 鲸鱼工作台中心 · 集成接口
 
-适用 `dshome-plugin@0.5.0-preview.31-whale.1`、DSH `0.3.0-rc.4`。本目录是原包中的独立主面板，不是新包或另一个服务进程。仍由 `scripts/build-dshome.mjs` 一次构建双方，运行包保留原工具、会话工作台和工作区适配。未安装时不改变原有界面和数据。
+适用 `dshome-plugin@0.5.0-preview.32-whale.1`、DSH `0.3.0-rc.4`。本目录是原包中的独立主面板，不是新包或另一个服务进程。仍由 `scripts/build-dshome.mjs` 一次构建双方，运行包保留原工具、会话工作台和工作区适配。未安装时不改变原有界面和数据。
 
 ## 入口与生命周期
 
 - `entry/host.mjs` 注入 `typert`，调用 `applyPlatform(ctx)` 注册 `dshomePlatform/run`；会话工作台与项目文件在 `sessions` 可用时作为独立子作用域启动。新中心不注册模型工具，不通过会话、agent 或目录定位所有者。
-- `entry/client.mjs` 共享宿主 React、`slots`、`connection`、`locale`，复用 `mountRemote`，等待自己获得的命名空间租约。`main` 键及 `sidebar.panellist` 的 ID 均为 `dshome-whale-platform`，先注册主面板再展示入口。原工作台依赖齐备时其子作用域等待原两条 Remote 后再发布 UI。卸载释放各自注册和租约。
-- `createApi(ctx,t)` 返回 `{api,bind,hasUnsaved,dispose}`。`api` 在 Client 插件生命周期保持引用，`createCenter(React)` 生成的组件接收 `{api}`。`api.load()` 和 `api.dispatch(command,expectedRevision)` 返回完整状态，`api.ai(request,signal?)` 返回模型或流程结果；三者均为 Promise，失败以带 `code` 的错误拒绝。`available()` 只反映当前连接及租约，`subscribe(fn)` 监听其变化，`setDirty(key,boolean)` 标出本页未保存项，`t(key,fallback)` 取文案。
+- `entry/client.mjs` 共享宿主 React、`slots`、`connection`、`locale`、`layout`，复用 `mountRemote`。注册 `main` 键 `dshome-whale-platform` 后再发布入口。主题独立注入，原会话工作台在自身依赖齐备后单独发布 UI，均不是拨钮的前提。`sidebar.session.action` 在聊天保留原生子树，鲸鱼时改为制作按钮。`sidebar.footer.action` 在窄栏或无新建会话行时提供图标。不注册 `sidebar.panellist`，不持久化第二个模式开关。
+- `navigation` 由主面板注册作用域持有，`enter` / `leave` 只调用 `layout.selectPanel(panel|null)`；`active` 只看 `layout.panelInfo.activePanelId`。进入注册 `sidebar.workspaces`，离开释放，不替换整个侧栏。中心 `publish` 提供制作、启动台和打开操作以及简化的实时目录；未就绪或不可操作时不允许制作，不阻断退出。离开会话时旧桥撤销打开意图，按会话保留本页输入。卸载回收所属注册与租约，不抢回其他面板。验收见 `test/platform-mode/run.mjs`、`test/platform-navigation/navigation.test.mjs` 和 `test/dshome/ui/bridge.test.mjs`。
+- `createApi(ctx,t)` 返回 `{api,bind,hasUnsaved,dispose}`。`api` 在 Client 插件生命周期保持引用，`createCenter(React)` 生成的组件接收 `{api,navigation}`。`api.load()` 和 `api.dispatch(command,expectedRevision)` 返回完整状态，`api.ai(request,signal?)` 返回模型或流程结果；三者均为 Promise，失败以带 `code` 的错误拒绝。`available()` 只反映当前连接及租约，`subscribe(fn)` 监听其变化，`setDirty(key,boolean)` 标出本页未保存项，`t(key,fallback)` 取文案。
 - `centerSession(api)` 串行发送各台命令并管理重载屏障。`createDesk(React)` 接受 `{api,state,board,dispatch,active,onAssistant,registerFlush,reloadEpoch}`；`dispatch(command)` 由中心补充全局修订。模块保存队列按实例、有效项目、代次和内容修订检查；关闭、切项目等操作先处理待保存内容。工作区重新挂载时只可在匹配的现场恢复焦点，不把失焦当作持久化成功。
 
 ## 传输、存储与权限

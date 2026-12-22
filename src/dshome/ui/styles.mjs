@@ -2,6 +2,10 @@
 // the slot anchors and our two wrappers are display:contents flex pass-throughs.
 const body = '[data-conversation-content][data-conversation-variant="main"]:has(.dswh-frame[data-dswh-active])'
 export const css = `
+.dh-legacy-entry {flex:none; white-space:nowrap; font:inherit; font-size:12px; padding:5px 8px; border-radius:7px;
+  color:var(--dsw-alias-label-secondary); background:transparent; border:0; cursor:pointer; -webkit-app-region:no-drag}
+.dh-legacy-entry:is(:hover,[aria-pressed=true]) {color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-layer-1)}
+.dh-legacy-entry:focus-visible {outline:2px solid var(--dsw-alias-brand-primary)}
 ${body} {flex-direction:row; min-width:0}
 ${body}:has(.dswh-frame[data-dswh-active] > .dswh-assist-bar) {flex-direction:column}
 .dswh-assist-bar {display:flex; flex:none; justify-content:space-between; align-items:center; padding:4px 12px;

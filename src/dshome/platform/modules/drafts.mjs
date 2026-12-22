@@ -34,6 +34,14 @@ export function createQueue({ boardId, store, read, send, changed, mark, delay =
     changed();
   }
   function pause() { clearTimeout(timer); }
+  // Unmount suspends the debounce, not the draft. Re-arm only unsent,
+  // healthy edits. An unknown receipt stays fenced until explicit recovery.
+  function resume() {
+    pause();
+    if (drafts.size && ![...drafts.values()].some(d => d.error)) {
+      timer = setTimeout(() => flush().catch(() => {}), delay);
+    }
+  }
   function stage(key, snapshot, data, via) {
     const id = location(boardId, snapshot);
     const draft = drafts.get(id) ?? { key, guard: snapshot };
@@ -41,8 +49,7 @@ export function createQueue({ boardId, store, read, send, changed, mark, delay =
     if (via) draft.via = via;
     drafts.set(id, draft);
     notify();
-    pause();
-    if (![...drafts.values()].some(d => d.error)) timer = setTimeout(() => flush().catch(() => {}), delay);
+    resume();
   }
   function fail(draft, error) {
     draft.error = error instanceof Error ? error.message : String(error);
@@ -94,5 +101,5 @@ export function createQueue({ boardId, store, read, send, changed, mark, delay =
   function discard(id) {
     if (!store.saving && drafts.get(id)?.error) { drafts.delete(id); notify(); }
   }
-  return { stage, flush, retry, discard, pause };
+  return { stage, flush, retry, discard, pause, resume };
 }

@@ -85,13 +85,14 @@ export function createDesk(React) {
     }, [state, dispatch]);
     useLayoutEffect(() => {
       store.refresh = refresh;
+      queue.resume();
       const el = grid.current;
       el.scrollTop = store.scroll;
       const observe = new ResizeObserver(() => {
         if (el.clientWidth) setColumns(el.clientWidth >= 870 ? 3 : el.clientWidth >= 550 ? 2 : 1);
       });
       observe.observe(el);
-      return () => { observe.disconnect(); queue.pause(); delete store.refresh; };
+      return () => { observe.disconnect(); queue.pause(); if (store.refresh === refresh) delete store.refresh; };
     }, [store, queue]);
     useLayoutEffect(() => registerFlush?.(boardId, async () => {
       if (store.form) throw Error(translate(api)('recordDirty'));
@@ -118,10 +119,11 @@ export function createDesk(React) {
     function editRecord(form) {
       store.form = form;
       api.setDirty?.(`record:${boardId}`, !!form);
-      refresh();
+      store.refresh?.();
     }
     async function submitRecord(m, guard, action, form = null) {
-      if (busy) return;
+      if (busy || store.recordBusy) return;
+      store.recordBusy = true;
       setBusy(true); setError('');
       try {
         const current = readModule(live.current.state, boardId, m.key);
@@ -131,7 +133,7 @@ export function createDesk(React) {
       } catch (e) {
         if (form) editRecord({ ...form, issue: e.message || String(e) });
         else report(e);
-      } finally { setBusy(false); }
+      } finally { store.recordBusy = false; setBusy(false); store.refresh?.(); }
     }
     async function afterSave(action) {
       if (busy) return;
@@ -247,9 +249,9 @@ export function createDesk(React) {
       if (!active) return null;
       if (store.form) {
         const draft = store.form;
-        const cancel = () => { if (!busy) editRecord(null); };
+        const cancel = () => { if (!busy && !store.recordBusy) editRecord(null); };
         return h(Dialog, { key: 'record', title: t(draft.id ? 'recordEdit' : 'recordAdd'), close: cancel, t },
-          h(Form, { draft, t, busy, close: cancel, edit: editRecord,
+          h(Form, { draft, t, busy: busy || store.recordBusy, close: cancel, edit: editRecord,
             stale: !sameStamp(draft.guard, snapshots.get(draft.module.key)),
             submit: action => submitRecord(draft.module, draft.guard, action, draft) }));
       }

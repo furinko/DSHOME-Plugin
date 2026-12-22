@@ -73,6 +73,8 @@ async function context(t, f, withChat = true) {
     scope: name === frame || name === 'settings.section' ? 'root' : 'session' }]));
   names.push('sidebar.session.action');
   children['sidebar.session.action'] = { kind: 'hoc', scope: 'root' };
+  children['sidebar.footer.action'] = { kind: 'list', scope: 'root' };
+  children['sidebar.workspaces'] = { kind: 'single', scope: 'root' };
   children.main = { kind: 'keyed', scope: 'root' };
   children['sidebar.panellist'] = { kind: 'list', scope: 'root' };
   for (const key of branding) children[key] = { kind: 'single', scope: 'root' };
@@ -101,8 +103,9 @@ async function context(t, f, withChat = true) {
       dictionaries.set(lang, dict); return () => dictionaries.delete(lang); },
     bind: () => key => dictionaries.get('zh')?.[key] ?? key,
   });
+  ctx.provide('layout', { ...model.layout, selectPanel: activePanelId => model.layout.panelInfo.set({ activePanelId }) });
   if (withChat) {
-    ctx.provide('sessions', model.sessions); ctx.provide('layout', model.layout);
+    ctx.provide('sessions', model.sessions);
     ctx.provide('uiSession', model.uiSession);
     ctx.provide('uiSession.sessionStatus', model.uiSession.sessionStatus);
   }
@@ -197,7 +200,7 @@ test('source switch: SDK React renders one native pressed button with decorative
 test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior layer and restores it on unload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, core, theme, adopt, original } = await context(t, f);
-  assert.deepEqual(client.inject, ['slots', 'connection', 'locale']);
+  assert.deepEqual(client.inject, ['slots', 'connection', 'locale', 'layout']);
   const key = '--dsw-alias-brand-primary';
   const previous = { light: 'gray', dark: 'silver' };
   const release = theme.overrideTokens('prior', { [key]: previous });
@@ -218,12 +221,22 @@ test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior
   assert.deepEqual(sameBadge.props, badge.props);
   const layer = active('sidebar.session.action');
   const children = React.createElement('button', { type: 'button', onClick: assert.fail }, 'new');
-  assert.equal(layer({ children, wide: false }), children);
-  const wrap = layer({ children, wide: true });
+  const row = (wide, desk) => layer({ children, wide }).props.children(desk, { ready: true, disabled: false });
+  assert.equal(row(false, false), children);
+  const wrap = row(true, false);
   assert.equal(wrap.type, 'div'); assert.equal(wrap.props.className, 'dh-mode-session');
   const peers = wrap.props.children;
   assert.equal(peers.length, 2); assert.equal(peers[0], children);
   assert.equal(typeof peers[1].type, 'function');
+  const make = row(true, true).props.children[0];
+  assert.equal(make.type, 'button'); assert.equal(make.props['aria-label'], '制作工作台');
+  assert.equal(row(false, true).props.children[1].props['aria-label'], '制作工作台');
+  const fallback = active('sidebar.footer.action');
+  for (const wide of [false, true]) for (const hasRow of [true, false]) {
+    const entry = fallback({ wide, useRemoteAccess: key => { assert.equal(key, 'session/create'); return hasRow; } });
+    assert.equal(!!entry, !(wide && hasRow));
+    if (entry) assert.equal(entry.props.children(false).props.compact, true);
+  }
   assert.equal(badge.props.title, `v${JSON.parse(readFileSync(join(bundle, 'package.json'), 'utf8')).version}`);
   assert.equal(Object.keys(tokens).length, 39);
   for (const mode of ['light', 'dark']) {
@@ -351,8 +364,19 @@ test('global panel without chat: packed Client API, SDK Storage, guards, unload 
   const panel = 'dshome-whale-platform';
   const main = () => core.entriesOfSlot('main').filter(e => e.options.key === panel);
   const side = () => core.entriesOfSlot('sidebar.panellist').filter(e => e.options.id === panel);
-  assert.equal(main().length, 1); assert.equal(side().length, 1);
-  assert.equal(side()[0].options.label(), '鲸鱼工作台中心');
+  assert.equal(main().length, 1); assert.equal(side().length, 0);
+  const nav = main()[0].component({}).props.navigation;
+  const count = key => core.entriesOfSlot(key).length;
+  assert.equal(count('sidebar.session.action'), 1);
+  assert.equal(count('sidebar.footer.action'), 1);
+  assert.equal(count('sidebar.workspaces'), 0);
+  assert.equal(nav.enter(), true); assert.equal(nav.getSnapshot().active, true);
+  assert.equal(count('sidebar.workspaces'), 1);
+  assert.equal(nav.leave(), true); assert.equal(nav.getSnapshot().active, false);
+  assert.equal(count('sidebar.workspaces'), 0);
+  ctx.layout.selectPanel('other'); assert.equal(nav.leave(), false);
+  assert.equal(ctx.layout.panelInfo.getSnapshot().activePanelId, 'other');
+  assert.equal(nav.enter(), true);
   assert.equal(dictionaries.get('en').platformName, 'Whale workbench center');
   assert.equal(ctx.get('remote.dshomeWhale'), undefined);
   const getApi = () => main()[0].component({}).props.api;
@@ -371,6 +395,8 @@ test('global panel without chat: packed Client API, SDK Storage, guards, unload 
   assert.deepEqual(await api.load(), saved);
   await plugin.dispose();
   assert.equal(main().length + side().length, 0);
+  assert.equal(count('sidebar.session.action') + count('sidebar.footer.action') + count('sidebar.workspaces'), 0);
+  assert.equal(nav.enter(), false); assert.equal(ctx.layout.panelInfo.getSnapshot().activePanelId, null);
   assert.equal(ctx.get('remote.dshomePlatform'), undefined);
   await assert.rejects(api.load(), { code: 'offline' });
   await f.fiber.dispose(); assert.equal(f.ctx.get('dshomePlatform'), undefined);
@@ -384,7 +410,7 @@ test('global panel without chat: packed Client API, SDK Storage, guards, unload 
 test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, JSON, unload and reload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, model, core, names, dictionaries, calls } = await context(t, f);
-  assert.match(f.ctx.tools.get('dshome_whale').description, /场景 ID、修订号.+「工作台」→「场景」/);
+  assert.match(f.ctx.tools.get('dshome_whale').description, /场景 ID、修订号.+「会话工作台」→「场景」/);
   const launch = () => ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
   const plugin = launch(); await plugin;
   const counts = () => names.map(name => core.entriesOfSlot(name).length);

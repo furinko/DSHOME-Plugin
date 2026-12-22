@@ -1,5 +1,5 @@
 import { validateApp } from '../apps/index.mjs';
-import { excerpt, identity, maxSteps, recipe, scopeOf } from './route.mjs';
+import { excerpt, identity, maxSteps, recipe, scopeOf, snapshot } from './route.mjs';
 
 const labels = {
   Assistant: ['建议助手', 'Assistant'], Close: ['关闭', 'Close'], None: ['无项目', 'No project'],
@@ -20,6 +20,7 @@ const labels = {
   stopped: ['已停止', 'Stopped'], done: ['已完成', 'Done'], skipped: ['未触发', 'Skipped'], failed: ['未完成', 'Failed'],
   Missing: ['端点已关闭或项目不一致', 'Closed or in another project'], MissingModel: ['模型不可用', 'Model unavailable'],
   NoTarget: ['可打开同一项目的其他台，再添加助手。', 'Open another board in this project to add assistants.'],
+  DraftExpired: ['连接、项目或接力对象已变化，未带入上次的临时输入。', 'The connection, project or relay endpoint changed. Previous draft inputs were not restored.'],
 };
 const dictionary = index => Object.fromEntries(Object.entries(labels).map(([k, pair]) => ['ai' + k, pair[index]]));
 export const aiZh = dictionary(0);
@@ -59,6 +60,38 @@ export function assistantTarget(state, boardId, moduleKey) {
 }
 
 const blank = endpoint => ({ endpoint, provider: '', model: '', role: '', includeData: false, when: '' });
+
+// One pocket per open sheet. Only input handlers can write it, never a
+// request callback. No grant, task, response, excerpt or command is retained.
+export function assistantDraft(api) {
+  let value, expired = false, closed = false;
+  const clear = (close = false) => {
+    if (closed) return;
+    closed = close;
+    expired = !!value;
+    value = undefined;
+    api.setDirty?.('center:assistant', false);
+  };
+  return {
+    clear,
+    get hasInput() { return !!value || expired; },
+    edit(state, steps, prompt) {
+      if (closed) return;
+      try {
+        const { binding } = snapshot(state, steps);
+        value = { binding, steps, prompt };
+        api.setDirty?.('center:assistant', true);
+      } catch { clear(); } // detached endpoint, including a different project
+    },
+    read(state, from) {
+      if (!value || identity(from) !== identity(value.steps[0].endpoint)) return;
+      try {
+        if (snapshot(state, value.steps).binding === value.binding) return value;
+      } catch { /* Never restore a closed or retired endpoint. */ }
+    },
+  };
+}
+
 const modelId = step => step.model ? JSON.stringify([step.provider, step.model]) : '';
 const card = { display: 'grid', gap: 8, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 12,
   padding: 12, background: 'var(--dsw-alias-bg-layer-1)', minWidth: 0, overflowWrap: 'anywhere' };
@@ -74,12 +107,15 @@ export function createAssistant(React) {
     disabled, onChange: event => change(event.target.value) },
   options.map(([id, title]) => h('option', { key: id, value: id }, title)));
 
-  function Assistant({ state, board, moduleKey, api, dispatch, onClose }) {
+  function Assistant({ state, board, moduleKey, api, dispatch, onClose, draft }) {
     const t = key => api.t?.('ai' + key, aiZh['ai' + key]) ?? aiZh['ai' + key];
     const from = moduleKey ? { boardId: board.id, key: moduleKey } : { boardId: board.id };
     const id = identity(from), pref = 'aiRoute_' + (moduleKey || '');
     const points = choices(state, from), label = point => points.get(identity(point))?.label || t('Missing');
+    const [initial] = useState(() => draft?.read(state, from));
+    const [expired] = useState(() => !initial && draft?.hasInput);
     const [steps, setSteps] = useState(() => {
+      if (initial) return initial.steps;
       try {
         const saved = recipe(board.prefs[pref]);
         if (identity(saved[0].endpoint) === id) return saved;
@@ -88,7 +124,7 @@ export function createAssistant(React) {
     });
     const [models, setModels] = useState([]), [status, setStatus] = useState({ tasks: [] });
     const [round, setRound] = useState(0), [loading, setLoading] = useState(true);
-    const [prompt, setPrompt] = useState(''), [reply, setReply] = useState(null);
+    const [prompt, setPrompt] = useState(initial?.prompt ?? ''), [reply, setReply] = useState(null);
     const [error, setError] = useState(''), [message, setMessage] = useState('');
     const [busy, setBusy] = useState(false), [task, setTask] = useState('');
     const current = useRef(null), seq = useRef(0), life = useRef(null);
@@ -137,7 +173,8 @@ export function createAssistant(React) {
       try { await api.ai({ action: 'stop', taskId }); } catch (e) { setError(e.message); }
       await refresh();
     };
-    const edit = next => { setSteps(next); setReply(null); setMessage(''); };
+    const edit = next => { draft?.edit(state, next, prompt); setSteps(next); setReply(null); setMessage(''); };
+    const question = text => { draft?.edit(state, steps, text); setPrompt(text); };
     const renderStep = (step, i) => {
       const update = changes => edit(steps.map((item, index) => index === i ? { ...item, ...changes } : item));
       const key = identity(step.endpoint);
@@ -159,6 +196,7 @@ export function createAssistant(React) {
     };
     return h('div', { style: { display: 'grid', gap: 12, minWidth: 0, overflowWrap: 'anywhere' } },
       h('header', { className: 'whc-cap' }, h('h2', null, t('Assistant')), button(t('Close'), onClose)),
+      expired && note(t('DraftExpired')),
       note(`${label(from)} · ${scopeOf(state, from).project || t('None')}`),
       h('strong', null, t('Flow')), note(t('Manual')), note(t('Source')),
       loading ? h('progress', { 'aria-label': t('running') }) : !models.length && row(note(t('NoModel')), button(t('Retry'), () => setRound(n => n + 1))),
@@ -176,7 +214,7 @@ export function createAssistant(React) {
       }), busy && !task)),
       grant && note(t(authorized ? 'Active' : 'Changed')),
       grant && !authorized && button(t('Restore'), () => edit(recipe(grant.steps)), busy),
-      field(t('Question'), h('textarea', { className: 'whc-input', rows: 3, maxLength: 6000, value: prompt, disabled: busy, onChange: e => setPrompt(e.target.value) })),
+      field(t('Question'), h('textarea', { className: 'whc-input', rows: 3, maxLength: 6000, value: prompt, disabled: busy, onChange: e => question(e.target.value) })),
       row(button(t('Ask'), ask, busy || !prompt.trim() || !valid || !authorized, true),
         busy && h('progress', { 'aria-label': t('running') }), task && button(t('Stop'), () => stop(task))),
       error && h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error),

@@ -1,5 +1,7 @@
 const labels = {
   Title: ['鲸鱼工作台', 'Whale Workbench'], Home: ['启动台', 'Home'], All: ['全部', 'All'], Favorites: ['收藏', 'Favorites'],
+  Chat: ['返回聊天', 'Back to chat'], ChatUnavailable: ['暂时无法返回聊天，请重试。', 'Unable to return to chat. Try again.'],
+  ChooseModel: ['原模型不可用，请重新选择', 'Model no longer available. Select another.'],
   Spaces: ['空间', 'Spaces'], Solo: ['独立台', 'Standalone'], Archive: ['归档', 'Archived'], Open: ['已打开', 'Open'],
   Search: ['搜索工作台、空间、项目或模块', 'Find a board, space, project or module'], Quick: ['快速切换', 'Switch'],
   Create: ['制作工作台', 'New board'], Compose: ['组合空间', 'Compose space'], Import: ['导入', 'Import'], Settings: ['个性化', 'Preferences'],

@@ -30,11 +30,14 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.4');
-assert.equal(pkg.version, '0.5.0-preview.31-whale.1');
+assert.equal(pkg.version, '0.5.0-preview.32-whale.1');
 assert.match(files['client.js'], /dshome-whale-platform/);
+assert.doesNotMatch(files['client.js'], /sidebar\.panellist/);
+for (const marker of ['sidebar.workspaces', 'sidebar.footer.action', 'dh-legacy-entry', 'dh-make-board', 'selectPanel'])
+  assert.ok(files['client.js'].includes(marker), marker);
 assert.match(files['index.js'], /dshome_platform/);
-assert.match(JSON.parse(files['locale/zh.json']).meta.description, /全局侧栏打开「鲸鱼工作台中心」/);
-assert.match(JSON.parse(files['locale/en.json']).meta.description, /Whale workbench center from the global sidebar/);
+assert.match(JSON.parse(files['locale/zh.json']).meta.description, /制作工作台.*会话工作台/);
+assert.match(JSON.parse(files['locale/en.json']).meta.description, /New board.*Session desk/);
 assert.match(files['client.js'], /正在切换会话/);
 assert.match(files['client.js'], /dswh-assist-bar/);
 assert.match(JSON.parse(files['locale/zh.json']).meta.description, /「新建会话」右侧同行并排一枚 104×38 的「聊天／工作台」单拨动按钮；整个按钮任意位置点一下即可进入鲸鱼工作台或返回聊天/);
@@ -79,7 +82,7 @@ assert.match(files['README.md'], /同页各会话合计最多 24 份文档的容
 assert.match(files['README.md'], /已消耗的序号不复用/);
 assert.doesNotMatch(files['README.md'], /按住 Shift 拖动测当前默认路径|按住 Ctrl 拖动测原路径|失败 ×N \/ 已停止 ×N/);
 const repoReadme = await readFile(new URL('../../../README.md', import.meta.url), 'utf8');
-assert.match(repoReadme, /## 当前候选：0\.5\.0-preview\.31-whale\.1（独立鲸鱼工作台中心）/);
+assert.match(repoReadme, /## 当前候选：0\.5\.0-preview\.32-whale\.1（聊天与鲸鱼双模式）/);
 assert.match(repoReadme, /小地图默认导航与诊断/);
 assert.match(repoReadme, /工具箱新建笔记命名/);
 assert.match(repoReadme, /预设按钮的按下/);
@@ -88,7 +91,7 @@ assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-theme'));
 assert.match(files.LICENSE, /FishLogo[\s\S]+Copyright \(c\) 2026 DeepSeek[\s\S]+Permission is hereby granted/);
 assert.ok(files['README.md'].includes(pkg.version));
 assert.match(files['client.js'], /dswh-canvas/);
-assert.match(files['index.js'], /重新打开「工作台」并核对场景 ID 和修订号/);
+assert.match(files['index.js'], /重新打开「会话工作台」并核对场景 ID 和修订号/);
 assert.doesNotMatch(files['client.js'], /鲸鱼 · 工作区|Whale · Workspace|dswh-project|whaleStudioMode|whaleDestination/);
 assert.deepEqual(Object.keys(files), [...pkg.files, 'package.json']);
 assert.ok(!pkg.scripts && !pkg.dependencies && !pkg.peerDependencies);
