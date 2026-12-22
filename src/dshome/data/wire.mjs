@@ -2,6 +2,7 @@
 // Agent lookup and contribution id; only the scene / command codecs evolve.
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
 import { z } from 'zod';
+import { manuscriptCommand, manuscriptResult, manuscriptSource } from './manuscript.mjs';
 import { isKey, isRecord, MAX_ROWS } from '../../whale/data.mjs';
 
 const service = 'dshomeWhale', packageName = 'dshome-whale';
@@ -35,6 +36,7 @@ const interactions = z.array(node).max(48), custom = z.array(node).max(8);
 const definition = { metrics: metrics.optional(), layout: node.optional(), interactions: interactions.optional(), custom: custom.optional() };
 const update = { id, expectedRevision: revision };
 export const commandSchema = z.discriminatedUnion('action', [
+  manuscriptCommand,
   z.strictObject({ action: z.literal('list') }),
   z.strictObject({ action: z.literal('get'), id }),
   z.strictObject({ action: z.literal('create'), id, title, fields, ...definition, rows: rows.optional() }),
@@ -49,8 +51,9 @@ const summary = z.strictObject({ id, title, revision, rowCount: z.number().int()
 const scene = summary.extend({ schemaVersion: z.literal(2), fields, metrics, rows, rowIds: z.array(id).max(MAX_ROWS),
   layout: node, interactions, custom });
 export const resultSchema = z.union([
+  manuscriptResult,
   z.strictObject({ ok: z.literal(false), error: z.string() }),
-  z.strictObject({ ok: z.literal(true), scenes: z.array(summary), toolAvailable: z.boolean() }),
+  z.strictObject({ ok: z.literal(true), scenes: z.array(summary), toolAvailable: z.boolean(), novelSource: manuscriptSource.optional() }),
   z.strictObject({ ok: z.literal(true), scene }),
 ]);
 

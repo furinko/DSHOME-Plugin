@@ -228,7 +228,7 @@ export function createPanel(React, tr) {
     store.draft(begin(kind, state))
   }
 
-  function SceneControls({ store, state, opening, collapsed, setFolded, createRef, noteLabel, onNewNote }) {
+  function SceneControls({ store, state, opening, collapsed, setFolded, createRef, noteLabel, onNewNote, dedicated }) {
     const { scenes, scene, busy } = state
     const locked = lockedFor(state)
     const current = scenes.some(s => s.id === scene?.id) ? scene.id : ''
@@ -238,27 +238,38 @@ export function createPanel(React, tr) {
       h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none',
         stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
       h('path', { d: 'M3 4h18v16H3zM9 4v16M13 9l3 3-3 3' })), h('span', null, tr('ExpandScene'))),
-      h('select', { className: 'dswh-switch', value: current,
-        title: current ? `${scene.title} · ${current} · v${scene.revision}` : tr('Scenes'),
-        disabled: !!busy || !!state.draft || state.unknown || !scenes.length,
+      h('select', { className: 'dswh-switch', value: dedicated ? '@writing' : current,
+        title: dedicated ? tr('Writing') : current ? `${scene.title} · ${current} · v${scene.revision}` : tr('Scenes'),
+        disabled: !!busy || !!state.draft || state.unknown || (!scenes.length && !state.novelSource),
         'aria-label': tr('Scenes'), onChange: e => {
+          if (state.novelSource) {
+            const writing = e.target.value === '@writing'
+            store.showManuscript(writing)
+            setFolded(null)
+            if (writing || e.target.value === '@ordinary') return
+          }
           if (e.target.value && e.target.value !== current) {
             setFolded(null)
             void store.refresh({ id: e.target.value })
           }
         } },
-      !current && h('option', { value: '', disabled: true }, tr('Scenes')),
-      scenes.map(s => h('option', { key: s.id, value: s.id }, `${s.title} · ${s.id} · v${s.revision} · ${s.rowCount} ${tr('Rows')}`))),
+      state.novelSource && h('option', { value: '@writing' }, tr('Writing')),
+      dedicated && !scenes.length && h('option', { value: '@ordinary' }, tr('OtherScenes')),
+      !current && !dedicated && h('option', { value: '', disabled: true }, tr('Scenes')),
+      scenes.map(s => h('option', { key: s.id, value: s.id }, state.novelSource && s.id === 'NovelDesk'
+        ? tr('Index') : `${s.title} · ${s.id} · v${s.revision} · ${s.rowCount} ${tr('Rows')}`))),
       h('button', { type: 'button', title: tr('Refresh'), 'aria-label': tr('Refresh'), disabled: !!busy,
         onClick: () => store.refresh({ force: true }) },
       h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true, fill: 'none',
         stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
       h('path', { d: 'M20 5v6h-6M20 11a8.2 8.2 0 1 0-1.9 6.3' }))),
-      h('select', { className: 'dswh-create', ref: createRef, title: tr('New'), 'aria-label': tr('New'), value: '',
+      h('select', { className: 'dswh-create', ref: createRef, title: tr(dedicated ? 'NewSceneOrNote' : 'New'),
+        'aria-label': tr(dedicated ? 'NewSceneOrNote' : 'New'), value: '',
         onChange: e => {
           const kind = e.target.value
           if (kind === 'NewNote') return onNewNote()
           if (locked || !creation.includes(kind)) return
+          if (dedicated) store.showManuscript(false)
           setFolded(null)
           start(store, opening, kind)
         } },

@@ -56,24 +56,26 @@ export function studioLayout(size, split, assist, view, pending) {
 // Retain the standalone fold contract for surfaces without a pane controller.
 // In Studio a single control owns visibility; never offer a second hide button.
 export function paneVisibility(state, docs, folded, view) {
-  const paired = !!(view && docs && (state.scene || state.draft))
+  const paired = !!(view && docs && (state.scene || state.draft || writingView(state)))
   const foldable = !paired && canFold(state, docs)
   const collapsed = foldable && folded === state.scene.id
-  const scene = paired ? view.mode !== 'docs' : !collapsed && !!(state.scene || state.draft || !docs)
+  const scene = paired ? view.mode !== 'docs' : !collapsed && !!(state.scene || state.draft || !docs || writingView(state))
   const files = docs && (!paired || view.mode !== 'scene')
   return { paired, foldable, collapsed, scene, files }
 }
+
+export const writingView = state => !!(state.novelSource && !state.ordinary && !state.draft && !state.unknown)
 
 // One tree for all widths. The presence of an editor never changes the
 // identity of the scene, and scene revisions never key the document side.
 export function createSurface(React, tr, visual, workspace) {
   const h = React.createElement
   const { Panel, SceneControls, Feedback } = createPanel(React, tr)
-  return function surface({ sessionId, store, state, docs, ask, opening, folded, setFolded, createRef, view, setView }, ...actions) {
+  return function surface({ sessionId, store, state, docs, ask, opening, folded, setFolded, createRef, view, setView, dedicated }, ...actions) {
     const { paired, foldable, collapsed, scene, files } = paneVisibility(state, docs, folded, view)
     const reveal = target => setView(last => paneAction(last, target, true))
     const onReveal = view && (() => reveal('docs'))
-    const panel = { store, state, opening, foldable, collapsed, createRef,
+    const panel = { store, state, opening, foldable, collapsed, createRef, dedicated: !!dedicated,
       noteLabel: workspace.noteLabel(),
       onNewNote: () => { onReveal?.(); workspace.session(sessionId)?.newNote() },
       setFolded: view ? () => reveal('scene') : setFolded }
@@ -93,12 +95,12 @@ export function createSurface(React, tr, visual, workspace) {
       h(workspace.Tray, { sessionId }),
       h(Feedback, panel),
       h('div', { className: 'dswh-canvas', 'data-paired': scene && files ? '' : undefined },
-        h('div', { className: 'dswh-scene dswh-scenes', hidden: !scene }, h(Panel, { ...panel, ask })),
+        h('div', { className: dedicated ? 'dswh-scene' : 'dswh-scene dswh-scenes', hidden: !scene }, dedicated || h(Panel, { ...panel, ask })),
         h('div', { className: 'dswh-docs', hidden: !files }, h(workspace.View, { sessionId, active: true }))))
   }
 }
 
-export function installWorkbench(ctx, { React, run, t, visual, workspace, companion }) {
+export function installWorkbench(ctx, { React, run, t, visual, workspace, companion, NovelDesk }) {
   const { createElement: h, useState, useRef, useLayoutEffect, useSyncExternalStore } = React
   const sheets = [frameStyles(visual, false), frameStyles(visual, true)]
   let preference = loadSplit()
@@ -293,6 +295,19 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
         else update({ folded: false })
       } else if (link.current(binding)?.pending === false) store.feedback(tr('Merge'), '', text)
     }
+    const source = state.novelSource
+    const invoke = React.useCallback(request => link.current(binding)?.pending === false
+      ? store.invoke(binding.lease, source, request)
+      : Promise.resolve({ ok: false, code: 'STALE', error: tr('ReadFailed') }), [binding.lease, store, source])
+    const fillDraft = async text => {
+      const current = store.snapshot()
+      if (source !== current.novelSource || !writingView(current) || !offerDraft(link.current, binding, text)) return false
+      if (small) back(true)
+      else update({ folded: false })
+      return true
+    }
+    const dedicated = NovelDesk && writingView(state) && h(NovelDesk, { key: source, sessionId: id,
+      ...store.manuscript(source), call: invoke, active: !assist && state.ready, lang: tr('ViewLanguage'), fillDraft })
     // A later studio gesture supersedes a pending handoff. Capture runs before
     // the initiating click creates its ticket; native focus changes do not count.
     const stay = workspace.session(id)?.cancelAutoLeave
@@ -305,7 +320,7 @@ export function installWorkbench(ctx, { React, run, t, visual, workspace, compan
         style: { display: solo ? 'none' : undefined, flexBasis: hidden ? '100%' : `calc(100% - ${width + 8}px)` } },
       !solo && bar,
       h('div', { style: { display: 'contents' }, inert: !!assist },
-      surface({ sessionId: id, store, state, docs, ask, opening, createRef, view: shownView, setView },
+      surface({ sessionId: id, store, state, docs, ask, opening, createRef, view: shownView, setView, dedicated },
         h(companion.Action, { onClick: () => {
           if (link.current(binding)?.pending === false) binding.entry.setOpen(true)
         } }),

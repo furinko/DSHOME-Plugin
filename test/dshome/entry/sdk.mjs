@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { writeFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -237,6 +238,101 @@ test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior
   release(); assert.deepEqual(theme.getTheme().active.tokens, {});
 });
 
+test('isolated package: optional writing view uses one SDK Gateway and Tool, fixed adapter, CAS and live scope', async t => {
+  const f = await fixture(t, host.apply);
+  const name = 'dshome_manuscript';
+  if (!process.env.DSHOME_STUDIO_SOURCE) {
+    assert.equal(f.ctx.tools.get(name), undefined);
+    assert.equal((await f.ui({ action: 'list' })).novelSource, undefined);
+    return;
+  }
+  assert.ok(f.ctx.tools.get(name));
+  const root = join(f.dir, 'project');
+  await mkdir(root);
+  let mode = 'danger-full-access', remote = false;
+  f.ctx.provide('workingDirectory', { get: () => root, host: () => remote ? { id: 'elsewhere' } : undefined });
+  f.ctx.provide('sandboxPolicy', { resolve: ({ session }) => ({ workspaceRoot: root, mode, sessionId: session.id }) });
+  assert.equal((await f.ui({ action: 'list' })).novelSource, undefined);
+  await writeFile(join(root, '.novel-desk.json'), '{"enabled":true,"version":1}');
+  await mkdir(join(root, 'studio'));
+  for (const path of ['studio/desk.py', 'library.py', 'json.py', 'sitecustomize.py']) {
+    await writeFile(join(root, path), 'raise Exception("poison")');
+  }
+  const { novelSource: source } = await f.ui({ action: 'list' });
+  assert.match(source, /^[a-f0-9]{64}$/);
+  const call = async (request, id) => {
+    const result = await f.ui({ action: 'manuscript', request, source }, id);
+    assert.equal(result.source, source, result.error);
+    return JSON.parse(result.manuscript);
+  };
+  const open = { action: 'open' };
+  assert.equal((await call(open, 'B')).code, 'STALE');
+  assert.equal((await f.ui({ action: 'manuscript', request: open, source }, 'A', 'guest')).ok, false);
+  const first = await call(open);
+  assert.equal(first.ok, true, first.error);
+  assert.deepEqual(first.books, []);
+  // Verify the real SDK slot element contract without mounting a substitute UI.
+  const tr = translator(), visual = createVisual(React);
+  const surface = createSurface(React, tr, visual, { noteLabel: () => '新建便笺', Tools: () => null, Tray: () => null, View: () => null });
+  const index = demo('NovelDesk', tr);
+  assert.equal((await f.ui(index)).scene.revision, 1);
+  const store = createScenes({ sessionId: 'A', tr, alive: () => true, run: (_, command) => f.ui(command) });
+  await store.start(1);
+  const inspect = dedicated => {
+    const tree = surface({ sessionId: 'A', store, state: store.snapshot(), docs: false, dedicated,
+      view: { narrow: true, mode: 'docs' }, setView: update => assert.equal(update({ narrow: true, mode: 'docs' }).mode, 'scene') });
+    const controls = tree.props.children[0].props.sceneTools;
+    const picker = controls.type(controls.props).props.children[1];
+    assert.equal(picker.props['aria-label'], '场景');
+    assert.equal(picker.props.disabled, false);
+    assert.deepEqual(React.Children.toArray(picker.props.children).map(e => e.props.children), ['小说创作', '章节索引']);
+    const slot = tree.props.children[3].props.children[0];
+    assert.equal(slot.props.hidden, false);
+    if (dedicated) {
+      assert.equal(slot.props.className, 'dswh-scene');
+      assert.equal(slot.props.children, dedicated);
+    } else assert.equal(slot.props.children.props.store, store);
+    return picker.props;
+  };
+  const writing = inspect(React.createElement('section'));
+  assert.equal(writing.value, '@writing');
+  writing.onChange({ target: { value: 'NovelDesk' } });
+  assert.ok(store.snapshot().ordinary);
+  inspect(null).onChange({ target: { value: '@writing' } });
+  assert.equal(store.snapshot().ordinary, false);
+  assert.equal((await f.ui({ action: 'get', id: 'NovelDesk' })).scene.revision, 1);
+  store.stop();
+  const book = 'fixture', create = { action: 'create', title: 'Fixture', book };
+  mode = 'read-only'; assert.equal((await call(create)).code, 'READ_ONLY');
+  mode = 'workspace-write'; assert.equal((await call(create)).code, 'DENIED');
+  mode = 'danger-full-access';
+  remote = true; assert.equal((await call(open)).code, 'DENIED'); remote = false;
+  const created = await call(create);
+  assert.equal(created.ok, true, created.error);
+  const draft = { action: 'draft', book, chapter: 1, title: 'Chapter', body: '第一行。\n第二行。', expectedRevision: created.book.revision };
+  const saved = await call(draft);
+  assert.equal(saved.ok, true, saved.error);
+  assert.equal(saved.chapter.body, draft.body);
+  assert.equal((await call(draft)).code, 'CONFLICT');
+  const tool = async args => {
+    const result = await f.ctx.tools.execute({ agent: f.agents.get('A'), signal: new AbortController().signal,
+      calls: [{ id: 'novel', type: 'tool-call', name, arguments: JSON.stringify(args) }] });
+    const response = result.results[0].result;
+    assert.equal(response.isError, false, response.error?.message);
+    return response.value;
+  };
+  assert.deepEqual(await tool(open), saved);
+  const handoff = { action: 'handoff', mode: 'review', book, chapter: 1, version: saved.chapter.version, expectedRevision: saved.book.revision };
+  assert.equal((await call(handoff)).seatId, 'editor');
+  const large = await tool({ ...draft, source, expectedRevision: saved.book.revision, body: 'x'.repeat(32768) });
+  assert.equal(large.truncated, true);
+  assert.equal(large.chapter.body, undefined);
+  assert.equal((await call(handoff)).code, 'CONFLICT');
+  assert.equal((await call({ ...open, book, chapter: 1, version: saved.chapter.version })).chapter.body, draft.body);
+  await writeFile(join(root, '.novel-desk.json'), '{}');
+  assert.equal((await call(open)).code, 'DISABLED');
+});
+
 test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, JSON, unload and reload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, model, core, names, dictionaries, calls } = await context(t, f);
@@ -351,7 +447,7 @@ test('one workbench: edit a scene next to a typed note, poll, switch sessions an
     if (expand) assert.equal(expand.props['aria-label'], '展开场景');
     assert.equal(picker.props.className, 'dswh-switch');
     assert.equal(create.props.className, 'dswh-create');
-    if (store.snapshot().scene) assert.ok(picker.props.children[1].some(option =>
+    if (store.snapshot().scene) assert.ok(React.Children.toArray(picker.props.children).some(option =>
       option.props.children.includes(` · ${store.snapshot().scene.id} · v`)));
     assert.equal(tray.type, workspace.Tray);
     assert.equal(tray.props.sessionId, sessionId);

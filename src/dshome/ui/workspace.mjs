@@ -21,6 +21,34 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     proposal: null, tool: false, unknown: false, ready: false, manual: '' }
   let active = false, request, program, serial = 0
   const listeners = new Set()
+  // Unmounted editors leave unfinished input in this Session, keyed by the
+  // physical book source; never persist it in scene storage or browser storage.
+  const drafts = new Map(), operations = new Set()
+  let ordinary = false
+  function cancelManuscript() {
+    for (const controller of operations) controller.abort()
+    operations.clear()
+  }
+  function manuscript(source) {
+    if (!drafts.has(source)) {
+      const retained = { current: null }
+      drafts.set(source, { retained, onDirtyChange: dirty => { retained.dirty = dirty } })
+    }
+    return drafts.get(source)
+  }
+  async function invoke(owner, source, request) {
+    const valid = () => source && source === state.novelSource && active === owner && alive() && !ordinary && !state.draft
+    const changed = { ok: false, code: 'STALE', error: tr('ReadFailed') }
+    if (!valid()) return changed
+    const token = new AbortController()
+    operations.add(token)
+    try {
+      const reply = await run(sessionId, { action: 'manuscript', source, request }, token.signal)
+      if (reply?.uncertain || !valid() || token.signal.aborted) throw Error()
+      return reply
+    } catch { return { ok: false, code: 'UNCERTAIN', error: tr('Unknown'), uncertain: true } }
+    finally { operations.delete(token) }
+  }
   const patch = change => {
     state = { ...state, ...change }
     for (const listener of listeners) listener()
@@ -45,13 +73,14 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
   }
   function stop() {
     active = false
+    cancelManuscript()
     serial++
     request?.abort()
     request = undefined
     cancelProgram()
     const unknown = state.busy === 'write' || state.unknown
     const draft = stopReading(state.draft)
-    patch({ busy: '', ready: false, proposal: null, unknown, manual: '', notice: '', draft })
+    patch({ busy: '', ready: false, novelSource: null, proposal: null, unknown, manual: '', notice: '', draft })
   }
   async function call(cmd, controller) {
     if (!current(controller)) return
@@ -83,10 +112,12 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
       if (!current(controller) || !list) return
       const scenes = list.scenes
       if (!Array.isArray(scenes)) throw new Error()
-      catalog = { scenes, tool: list.toolAvailable === true }
+      if (state.novelSource !== list.novelSource) cancelManuscript()
+      catalog = { scenes, tool: list.toolAvailable === true, novelSource: list.novelSource, ordinary }
       const previous = state.scene
       const reviewId = state.unknown && state.draft?.id?.trim()
-      const item = scenes.find(s => s.id === reviewId) ?? scenes.find(s => s.id === (id ?? previous?.id)) ?? scenes[0]
+      const preferred = id ?? previous?.id ?? (list.novelSource ? 'NovelDesk' : undefined)
+      const item = scenes.find(s => s.id === reviewId) ?? scenes.find(s => s.id === preferred) ?? scenes[0]
       const update = { ...catalog, ready: true }
       if (!item) {
         cancelProgram()
@@ -237,7 +268,15 @@ export function createWorkspace({ sessionId, run, alive, lost, tr }) {
     acknowledge() {
       if (state.ready && !state.busy && state.unknown) patch({ unknown: false, error: '' })
     },
-    dirty: () => (!!state.draft && state.draft.kind !== 'Export') || state.busy === 'write',
+    manuscript, invoke,
+    showManuscript(visible) {
+      if (!active || !alive() || !state.novelSource || !state.ready || state.draft || state.unknown) return
+      ordinary = !visible
+      if (ordinary) cancelManuscript()
+      patch({ ordinary, proposal: null, manual: '', notice: '' })
+    },
+    dirty: () => (!!state.draft && state.draft.kind !== 'Export') || state.busy === 'write' ||
+      [...drafts.values()].some(s => s.retained.dirty || s.retained.current),
     draft(value) {
       if (state.busy === 'write') return
       cancelProgram()

@@ -22,7 +22,30 @@ const inside = (base, target) => {
 const legacy = new Set(['document', 'editor-tools', 'local-file', 'local-preview', 'local-ui',
   'local-directory', 'office-preview', 'textarea'].map(base => `src/workbench/${base}.mjs`));
 
-async function bundle(source, face, pluginVersion) {
+// Optional, audited local adapter. This directory is a build input only;
+// never copy a workspace or resolve a module from it at runtime.
+const pins = {
+  desk: '02ea2afcbf3c3feed41cb05e36c73b0a0b8b91c5a66a8ef7aae3b53b17ee474d',
+  library: 'c5e91e8c9de461856731777496ccd07b0a6ec157408797e3f6917ac5e790df11',
+  python: '7c2fc2b303a4ee3cc14cc17b47bc6e8bca98c78792edd123b846a560da44b203',
+};
+const modules = ['studio/desk.py', 'studio/library.py'];
+async function adapterFiles(dir) {
+  if (!dir) return {};
+  if (!isAbsolute(dir) || relative(dir, await realpath(dir))) throw Error('书库适配器须来自已核验的本机绝对目录。');
+  const files = {};
+  for (const path of modules) {
+    const filename = join(dir, path.slice('studio/'.length));
+    const file = await lstat(filename);
+    if (!file.isFile() || file.nlink !== 1 || file.size > 2 ** 20) throw Error('书库适配器不是独立的常规文件。');
+    const body = await readFile(filename);
+    if (createHash('sha256').update(body).digest('hex') !== pins[path.slice(7, -3)]) throw Error(`书库适配器摘要不符：${path}`);
+    files[path] = body;
+  }
+  return files;
+}
+
+async function bundle(source, face, pluginVersion, adapter) {
   const client = face === 'client';
   const result = await build({
     absWorkingDir: source, entryPoints: [`src/dshome/entry/${face}.mjs`],
@@ -34,17 +57,20 @@ async function bundle(source, face, pluginVersion) {
       define: { __DSHOME_VERSION__: JSON.stringify(pluginVersion) },
       banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(name)},factory(require){\nconst module = { exports: {} };` },
       footer: { js: 'return module.exports;\n}});' },
-    } : { format: 'esm' }),
+    } : { format: 'esm', define: { __DSHOME_NOVEL_ADAPTER__: JSON.stringify(adapter ? pins : null) } }),
   });
   if (result.warnings.length) throw Error(result.warnings.map(item => item.text).join('; '));
   const inputs = Object.keys(result.metafile.inputs);
   for (const input of inputs) {
+    if (!client && adapter && input === '<define:__DSHOME_NOVEL_ADAPTER__>') continue;
     const path = resolve(source, input);
     if (path === remoteInfo || inside(zod, path)) continue;
     const local = relative(source, path).replaceAll('\\', '/');
     // Never grant a general path from the browser to host adapters, or from
     // either face to the old workbench, layout or generated distributions.
     if (local === 'src/dshome/adapters/wire.mjs') continue;
+    if (client && /^src\/whale\/novel-(view|model|copy|css)\.mjs$/.test(local)) continue;
+    if (!client && local === 'src/whale/novel-handoff.mjs') continue;
     if (client && (local === 'src/dshome/adapters/index.mjs' || /^src\/dshome\/(visual|workspace|theme|switch|side|progress)\/[a-z-]+\.mjs$/.test(local))) continue;
     if (!client && (local === 'src/dshome/adapters/host.mjs' || local === 'src/workbench/files.mjs')) continue;
     if (/^src\/dshome\/(entry|scene|data|ui)\/.+\.mjs$/.test(local) ||
@@ -57,8 +83,8 @@ async function bundle(source, face, pluginVersion) {
     : ['data/host', 'data/wire', 'scene/index', 'adapters/host', 'adapters/wire'];
   for (const path of required) if (!inputs.includes(`src/dshome/${path}.mjs`)) throw Error(`缺少 ${face} 输入：${path}`);
   const [output] = Object.values(result.metafile.outputs);
-  const external = client ? 'react' : 'node:crypto';
-  if (result.outputFiles.length !== 1 || !output.imports.length || output.imports.some(item => item.path !== external)) {
+  const external = client ? ['react'] : ['node:crypto', 'node:child_process', 'node:fs/promises', 'node:path', 'node:url'];
+  if (result.outputFiles.length !== 1 || !output.imports.length || output.imports.some(item => !external.includes(item.path))) {
     throw Error(`${face} 必须是无附加文件的单脚本，仅允许外部 ${external}`);
   }
   const text = result.outputFiles[0].text;
@@ -69,7 +95,7 @@ async function bundle(source, face, pluginVersion) {
 
 // The CLI always uses this checkout. An isolated test can supply a new source
 // tree to the in-memory compiler without changing module resolution in place.
-export async function assemble(source = repo) {
+export async function assemble(source = repo, adapter = process.env.DSHOME_STUDIO_SOURCE) {
   if (version !== '0.25.12') throw Error('esbuild 版本应为 0.25.12');
   for (const [dependency, expected] of [[protocol, '0.2.1-rc.2'], ['zod', '4.4.3'], ['acorn', '8.15.0']]) {
     if (JSON.parse(await read(locate(`${dependency}/package.json`))).version !== expected) throw Error(`${dependency} 版本不符`);
@@ -83,14 +109,16 @@ export async function assemble(source = repo) {
       manifest.exports?.['.'] !== './index.js' || manifest.exports['./client'] !== './client.js') {
     throw Error('单包清单不符合精确版本、入口或无钩子约定');
   }
+  const local = await adapterFiles(adapter);
   const files = {
-    'index.js': await bundle(source, 'host'),
+    'index.js': await bundle(source, 'host', manifest.version, !!adapter),
     'client.js': await bundle(source, 'client', manifest.version),
     'cordis.patch.yml': `- insert:\n    - id: ${name}\n      name: ${name}\n      config: {}\n`,
     'icon.svg': await asset('icon.svg'),
     'locale/en.json': await asset('locale/en.json'),
     'locale/zh.json': await asset('locale/zh.json'),
     'README.md': await read(join(repo, 'docs/DSHOME-C.md')),
+    ...local,
     LICENSE: await read(join(repo, 'LICENSE')) + '\nZod\n' + await read(join(zod, 'LICENSE'))
       + `\n${protocol}/remote-info\n` + await read(join(dirname(locate(`${protocol}/package.json`)), 'LICENSE'))
       + '\n' + await asset('NOTICE'),
@@ -130,9 +158,11 @@ export async function publish(target, files) {
   const out = await checkTarget(target);
   const { ['package.json']: manifest, ...assets } = files;
   const expected = ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'locale/en.json', 'locale/zh.json', 'README.md', 'LICENSE'];
+  if (assets[modules[0]]) expected.push(...modules);
   if (!manifest || Object.keys(assets).length !== expected.length || expected.some(path => !assets[path])) throw Error('分发文件清单不符');
   await mkdir(out);
   await mkdir(join(out, 'locale'));
+  if (assets[modules[0]]) await mkdir(join(out, 'studio'));
   for (const path of expected) await writeFile(join(out, path), assets[path], { flag: 'wx' });
   await writeFile(join(out, 'package.json'), manifest, { flag: 'wx' });
   return out;

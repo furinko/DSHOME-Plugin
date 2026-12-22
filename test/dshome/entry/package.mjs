@@ -30,7 +30,7 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.4');
-assert.equal(pkg.version, '0.5.0-preview.29');
+assert.equal(pkg.version, '0.5.0-preview.30-novel.1');
 assert.match(files['client.js'], /正在切换会话/);
 assert.match(files['client.js'], /dswh-assist-bar/);
 assert.match(JSON.parse(files['locale/zh.json']).meta.description, /「新建会话」右侧同行并排一枚 104×38 的「聊天／工作台」单拨动按钮；整个按钮任意位置点一下即可进入鲸鱼工作台或返回聊天/);
@@ -75,7 +75,7 @@ assert.match(files['README.md'], /同页各会话合计最多 24 份文档的容
 assert.match(files['README.md'], /已消耗的序号不复用/);
 assert.doesNotMatch(files['README.md'], /按住 Shift 拖动测当前默认路径|按住 Ctrl 拖动测原路径|失败 ×N \/ 已停止 ×N/);
 const repoReadme = await readFile(new URL('../../../README.md', import.meta.url), 'utf8');
-assert.match(repoReadme, /## 当前预览：0\.5\.0-preview\.29（异常摘要换行、预设按下、小地图诊断与笔记命名）/);
+assert.match(repoReadme, /## 当前预览：0\.5\.0-preview\.30-novel\.1（可选本地小说创作）/);
 assert.match(repoReadme, /小地图默认导航与诊断/);
 assert.match(repoReadme, /工具箱新建笔记命名/);
 assert.match(repoReadme, /预设按钮的按下/);
@@ -118,7 +118,7 @@ await assert.rejects(publish(first, files), /拒绝覆盖/);
 const second = await publish(join(trial, 'B'), await assemble());
 for (const root of [first, second]) {
   const entries = (await readdir(root, { recursive: true })).map(name => name.replaceAll('\\', '/')).sort();
-  assert.deepEqual(entries, ['locale', ...Object.keys(files)].sort());
+  assert.deepEqual(entries, ['locale', ...(process.env.DSHOME_STUDIO_SOURCE ? ['studio'] : []), ...Object.keys(files)].sort());
   for (const [name, expected] of Object.entries(files)) assert.ok((await readFile(join(root, name))).equals(Buffer.from(expected)), name);
 }
 // A tiny negative-control source tree must not obtain a legacy side entrance.

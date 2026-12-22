@@ -1,0 +1,46 @@
+// The host supplies the active locale. Keep manuscript text and stage names verbatim.
+const labels = {
+  desk: ['小说创作', 'Novel studio'], skip: ['跳到正文', 'Skip to manuscript'], library: ['书架', 'Library'],
+  switch: ['切换作品', 'Switch books'], contents: ['目录', 'Contents'], paper: ['正文', 'Manuscript'],
+  notes: ['资料', 'Notes'], focus: ['专注', 'Focus'], exit: ['退出专注', 'Exit focus'],
+  sample: ['隔离样稿 · 只读', 'Read-only sample'], practice: ['练习稿', 'Practice copy'], book: ['正式作品', 'Original work'],
+  sampleAI: ['另存后可编辑、续写和审稿', 'Make a copy to edit, continue or review'],
+  fork: ['另存为练习稿', 'Make practice copy'], forkHint: ['原稿只读。练习稿独立保存，不会转为正式作品。', 'The original is read-only. A practice copy stays separate from original works.'],
+  create: ['新建作品', 'New book'], createHint: ['从空白书稿开始，不沿用样稿内容。', 'Start with a blank book, without sample content.'],
+  volume: ['分卷', 'Volume'], first: ['第一卷', 'Volume 1'], newChapter: ['新建章节', 'New chapter'],
+  bookTitle: ['书名', 'Book title'], chapterTitle: ['章名', 'Chapter title'], write: ['写下故事的第一句…', 'Write the opening line…'],
+  edit: ['编辑', 'Edit'], cancel: ['取消', 'Cancel'], close: ['关闭', 'Close'], discard: ['放弃未保存的修改？', 'Discard unsaved changes?'],
+  save: ['保存新稿', 'Save new draft'], saveNote: ['保存资料', 'Save note'], readOnly: ['只读', 'Read-only'],
+  saved: ['已保存', 'Saved'], dirty: ['未保存', 'Unsaved'], return: ['返回正文', 'Back to manuscript'],
+  inProgress: ['先保存或取消当前编辑，再进行这项操作。', 'Save or cancel the current edit first.'],
+  loading: ['读取中…', 'Loading…'], saving: ['保存中…', 'Saving…'], checking: ['核对中…', 'Checking…'],
+  retry: ['重试', 'Retry'], refresh: ['刷新', 'Refresh'], history: ['版本历史', 'Version history'], version: ['版本', 'Version'],
+  latest: ['最新稿', 'Latest'], check: ['核对版本', 'Check version'], unchanged: ['与书库版本一致。', 'Revision matches the library.'],
+  different: ['书库有变动。请先复制未保存内容，再取消编辑并刷新。', 'The library changed. Copy unsaved text before cancelling and refreshing.'],
+  verify: ['保存结果未确认。请先核对书库，不要重复提交。', 'Save not confirmed. Check the library before trying again.'],
+  restored: ['已恢复未保存内容，请先核对版本。', 'Unsaved text restored. Verify the revision before saving.'],
+  lostPlace: ['上次阅读的章节不可用，已重新打开书架。', 'The last chapter is unavailable. Reopened the library.'],
+  select: ['全选手稿', 'Select manuscript'], copyHint: ['已全选。请复制手稿，另行保留。', 'Selection ready. Copy this text before leaving.'],
+  checkShelf: ['请先保留书名，关闭窗口并刷新书架，查看是否已创建作品。', 'Keep the title, close this dialog and refresh the library to check for a new book.'],
+  invalid: ['书库回执不完整，请刷新核对。', 'Incomplete library response. Refresh to check.'], offline: ['连接不可用，请重新打开工作台。', 'Connection unavailable. Reopen the workspace.'],
+  copied: ['练习稿已建立。', 'Practice copy created.'], empty: ['从第一章开始', 'Start the first chapter'],
+  by: ['作者', 'By'], chars: ['字', 'characters'], character: ['人物', 'Characters'], relation: ['关系', 'Relationships'],
+  setting: ['设定', 'Setting'], timeline: ['时间线', 'Timeline'], thread: ['伏笔', 'Threads'], reviews: ['审读', 'Reviews'],
+  reference: ['创作资料', 'Reference'], add: ['新增资料', 'Add note'], noteTitle: ['标题', 'Title'], text: ['内容', 'Content'],
+  type: ['类别', 'Type'], from: ['人物甲', 'First character'], to: ['人物乙', 'Second character'], status: ['进展', 'Status'],
+  range: ['关联章节', 'Related chapter'], all: ['全书', 'Entire book'], current: ['截至本章', 'Through this chapter'], same: ['当前版本', 'Current revision'],
+  noNotes: ['这里还没有资料。', 'No notes yet.'], noReview: ['本章还没有审读记录。', 'No reviews for this chapter.'],
+  needPeople: ['请先记录两位不同的人物。', 'Add two different characters first.'],
+  required: ['* 为必填项', '* Required'], blank: ['错误：请填写内容，不要只输入空格。', 'Error: Enter text, not just spaces.'],
+  continue: ['续写', 'Continue'], review: ['审稿', 'Review'], revise: ['润色', 'Polish'], ai: ['AI 协作', 'AI handoff'],
+  aiHint: ['核对最新稿后，交接请求只会放入空白对话草稿。由你确认发送。', 'After checking the latest revision, place the request in an empty chat draft. You decide whether to send.'],
+  writer: ['主笔', 'Writer'], editor: ['独立审稿人', 'Independent editor'], stage: ['放入对话草稿', 'Add to chat draft'],
+  staged: ['已放入对话草稿，尚未发送。', 'Added to the chat draft. Not sent.'],
+  blocked: ['无法填入空白草稿。原对话未改动，请手动复制。', 'No empty draft available. Copy the request manually.'],
+  other: ['其他版本', 'Other revision'], missing: ['没有可显示的稿件。', 'No manuscript available.'],
+};
+
+export function novelText(lang) {
+  const en = lang === 'en';
+  return key => labels[key]?.[en ? 1 : 0] ?? key;
+}

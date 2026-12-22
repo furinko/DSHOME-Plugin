@@ -1,4 +1,5 @@
 import { resultSchema } from '../data/wire.mjs';
+import { changesManuscript } from '../data/manuscript.mjs';
 import { mainScope } from '../ui/bridge.mjs';
 
 // The session anchor and panel are necessary, not sufficient. The UI also
@@ -47,7 +48,7 @@ export function createBridge(ctx, t) {
     if (!sessionId || sessionId !== session) return failure('entryChanged', { aborted: true });
     const owner = namespace, active = epoch, carrier = connection;
     const life = AbortSignal.any([signal, active.signal, carrier.signal].filter(Boolean));
-    const write = cmd?.action !== 'list' && cmd?.action !== 'get';
+    const write = cmd?.action === 'manuscript' ? changesManuscript(cmd.request?.action) : cmd?.action !== 'list' && cmd?.action !== 'get';
     const unknown = write ? { uncertain: true } : {};
     let reply;
     try {
@@ -76,6 +77,16 @@ export function createBridge(ctx, t) {
     if (!result.success) return failure('entryInvalid', unknown);
     const value = result.data;
     if (!value.ok) return value;
+    if (cmd?.action === 'manuscript') {
+      try {
+        if (value.source !== cmd.source) throw Error();
+        const data = JSON.parse(value.manuscript);
+        if (data?.ok === false && typeof data.error === 'string' && typeof data.code === 'string') return data;
+        if (data?.ok !== true || data.source !== cmd.source) throw Error();
+        if (cmd.request.action === 'handoff' ? typeof data.prompt !== 'string' : !Array.isArray(data.books)) throw Error();
+        return data;
+      } catch { return failure('entryInvalid', unknown); }
+    }
     const { scene, scenes } = value;
     const matched = cmd?.action === 'list'
       ? Array.isArray(scenes) && new Set(scenes.map(item => item.id)).size === scenes.length

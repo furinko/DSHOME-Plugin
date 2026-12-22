@@ -1,4 +1,5 @@
 import React from 'react';
+import { NovelDesk } from '../../whale/novel-view.mjs';
 import { REMOTE_WHALE } from '../data/wire.mjs';
 import { installWorkbench } from '../ui/index.mjs';
 import { uiZh, uiEn } from '../ui/locale.mjs';
@@ -38,7 +39,7 @@ export async function apply(ctx) {
     yield () => workspace.dispose();
     const companion = installCompanion(ctx, { React, t });
     yield () => companion.dispose();
-    const workbench = installWorkbench(ctx, { run: bridge.run, React, t, visual: createVisual(React), workspace, companion });
+    const workbench = installWorkbench(ctx, { run: bridge.run, React, t, visual: createVisual(React), workspace, companion, NovelDesk });
     yield () => workbench.dispose();
     yield installTheme(ctx, { React, t, version: __DSHOME_VERSION__, Mode: workbench.Mode });
     const guard = event => {

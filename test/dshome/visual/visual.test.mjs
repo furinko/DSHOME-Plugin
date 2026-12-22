@@ -137,7 +137,7 @@ test('explicit focus is temporary, never hides the only pane and is independent 
   assert.equal(paneVisibility({ ...state, draft: {} }, true, 'a').collapsed, false)
   const ui = await read('src/dshome/ui/index.mjs')
   assert.match(ui, /hidden: !files \}, h\(workspace.View, \{ sessionId, active: true \}\)/)
-  assert.match(ui, /hidden: !scene \}, h\(Panel,/)
+  assert.match(ui, /dedicated \? 'dswh-scene' : 'dswh-scene dswh-scenes', hidden: !scene \}, dedicated \|\| h\(Panel,/)
   assert.match(ui, /'aria-pressed': mode === view.mode/)
   assert.match(ui, /'data-pending': pending \|\| undefined/)
   assert.match(ui, /const onReveal = view && \(\(\) => reveal\('docs'\)\)/)

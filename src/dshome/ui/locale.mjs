@@ -1,4 +1,7 @@
 const words = {
+  Writing: ['小说创作', 'Writing'], Index: ['章节索引', 'Chapter index'], OtherScenes: ['普通场景', 'Scenes'],
+  ViewLanguage: ['zh', 'en'],
+  NewSceneOrNote: ['新建场景或便笺', 'New scene or note'],
   PaneLayout: ['工作区布局', 'Pane layout'], PaneScene: ['场景', 'Scene'],
   PanePending: ['场景有未完成操作', 'Unfinished scene action'],
   PaneDocs: ['文件与便笺', 'Files & notes'], PaneBoth: ['并排', 'Both'],
