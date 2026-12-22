@@ -1,13 +1,13 @@
 import { MIB } from '../../whale/data.mjs';
 import { assertData } from './core/index.mjs';
-import { requestSchema, resultSchema } from './wire.mjs';
+import { isStudioWrite, requestSchema, resultSchema, studioCode } from './wire.mjs';
 
 // Own the connection, not a selected Session or the lifetime of one main
 // element. A UI can unmount during a write and re-subscribe to the same API.
 export function createApi(ctx, t = (_key, fallback) => fallback) {
   const generation = ctx.connection.generation, listeners = new Set(), dirty = new Set();
   let connection = generation.getSnapshot(), epoch = new AbortController(), lease, closed = false;
-  let barrier = 0, blocked, writing = 0;
+  let barrier = 0, blocked, writing = 0, studioWrites = 0;
   const available = () => !!(!closed && lease && connection);
   const error = (code, message) => Object.assign(new Error(message), { code });
   function block(code) {
@@ -54,11 +54,13 @@ export function createApi(ctx, t = (_key, fallback) => fallback) {
       throw error('invalid', t('entryInvalid', '参数无效。'));
     }
     const before = barrier, life = signal ? AbortSignal.any([epoch.signal, signal]) : epoch.signal;
+    const studioWrite = isStudioWrite(request);
     let reply;
     if (write) writing++;
+    if (studioWrite) studioWrites++;
     try { reply = await lease.remote.run(request, life); }
     catch { /* A withdrawn namespace rejects; carrier failures are folded below. */ }
-    finally { if (write) writing--; }
+    finally { if (write) writing--; if (studioWrite) studioWrites--; }
     sync();
     const rejected = reply?.error?.code;
     if (!life.aborted && reply?.ok === false && ['remote-access/denied', 'gateway/input-invalid'].includes(rejected)) {
@@ -67,6 +69,13 @@ export function createApi(ctx, t = (_key, fallback) => fallback) {
     }
     const parsed = !life.aborted && reply?.ok === true && resultSchema.safeParse(reply.value);
     const value = parsed?.success && parsed.data;
+    if (request.action === 'studio') {
+      if (value?.studio) return value.studio;
+      if (value && !value.ok) throw error(value.code, value.error);
+      // Never unlock or block the old catalog on a v3 write. Reconcile board
+      // writes by requestId and scenario writes by reloading `scenarios`.
+      if (studioWrite) throw error('UNCERTAIN', t('platformCheck', '请先核对最新状态，不要重复提交。'));
+    }
     if (value && !value.ok) {
       if (['conflict', 'uncertain'].includes(value.code)) block(value.code);
       if (value.code === 'capacity') throw error('invalid', t('platformFull', value.error));
@@ -93,10 +102,18 @@ export function createApi(ctx, t = (_key, fallback) => fallback) {
     load: () => send({ action: 'load' }),
     dispatch: (command, expectedRevision) => send({ action: 'dispatch', command, expectedRevision }),
     ai: (request, signal) => send({ action: 'ai', request }, signal),
+    async studio(request, signal) {
+      try { return await send({ action: 'studio', request }, signal); }
+      catch (failure) {
+        const code = failure.code === 'offline' ? 'UNAVAILABLE' : failure.code?.toUpperCase();
+        if (!studioCode.safeParse(code).success) throw error('FAILED', t('platformCheck', '请先核对最新状态，不要重复提交。'));
+        throw error(code, failure.message);
+      }
+    },
     setDirty(key, value) { if (!closed && value) dirty.add(key); else dirty.delete(key); },
     subscribe(callback) { if (!closed) listeners.add(callback); return () => listeners.delete(callback); },
   });
-  return { api, bind, hasUnsaved: () => !!(writing || dirty.size || blocked === 'uncertain'),
+  return { api, bind, hasUnsaved: () => !!(writing || studioWrites || dirty.size || blocked === 'uncertain'),
     dispose() {
       if (closed) return;
       closed = true;

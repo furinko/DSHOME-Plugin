@@ -9,10 +9,15 @@ const packageName = 'dshome-whale-platform';
 // Strict envelopes. Do not turn arbitrary API payloads into Zod records: doing
 // so can drop keys before the shared, budgeted data guard sees them. Operation
 // specific fields are checked by the domain that executes the command.
-const data = z.custom(value => {
+const record = (limit, check = () => true) => z.custom(value => {
   if (!isRecord(value)) return false;
-  try { assertData(value, MIB); return true; } catch { return false; }
+  try { assertData(value, limit); return check(value); } catch { return false; }
 });
+const data = record(MIB);
+const studioRequest = record(8 * MIB, value => Object.hasOwn(value, 'action') && typeof value.action === 'string' && /^[a-z][a-zA-Z]{0,63}$/.test(value.action));
+const studioWrites = new Set(['confirm', 'edit', 'restore', 'saveScenario', 'deleteScenario']);
+export const isStudioWrite = request => request.action === 'studio' && studioWrites.has(request.request.action);
+export const studioCode = z.enum(['INVALID', 'UNAVAILABLE', 'DENIED', 'STALE', 'CANCELLED', 'NOT_FOUND', 'FAILED', 'CAPACITY', 'UNCERTAIN']);
 export const stateSchema = z.custom(value => {
   try { validateState(value); return true; } catch { return false; }
 });
@@ -20,12 +25,14 @@ export const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('load') }),
   z.strictObject({ action: z.literal('dispatch'), expectedRevision: z.int().nonnegative(), command: data }),
   z.strictObject({ action: z.literal('ai'), request: data }),
+  z.strictObject({ action: z.literal('studio'), request: studioRequest }),
 ]);
 export const resultSchema = z.union([
   z.strictObject({ ok: z.literal(true), state: stateSchema }),
   z.strictObject({ ok: z.literal(true), result: data }),
+  z.strictObject({ ok: z.literal(true), studio: record(64 * MIB) }),
   z.strictObject({ ok: z.literal(false), error: z.string().min(1).max(512),
-    code: z.enum(['invalid', 'capacity', 'conflict', 'denied', 'unavailable', 'uncertain', 'cancelled', 'ai']) }),
+    code: z.union([studioCode, z.enum(['invalid', 'capacity', 'conflict', 'denied', 'unavailable', 'uncertain', 'cancelled', 'ai'])]) }),
 ]);
 
 const codec = (name, schema) => ({ mode: 'strict', typeSymbol: `${packageName}#${name}`, create: () => schema });

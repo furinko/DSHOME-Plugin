@@ -30,12 +30,14 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.4');
-assert.equal(pkg.version, '0.5.0-preview.32-whale.1');
+assert.equal(pkg.version, '0.5.0-preview.33-whale.4');
 assert.match(files['client.js'], /dshome-whale-platform/);
 assert.doesNotMatch(files['client.js'], /sidebar\.panellist/);
 for (const marker of ['sidebar.workspaces', 'sidebar.footer.action', 'dh-legacy-entry', 'dh-make-board', 'selectPanel'])
   assert.ok(files['client.js'].includes(marker), marker);
 assert.match(files['index.js'], /dshome_platform/);
+// Legacy session tools belong to the plugin lifetime, never each new agent.
+assert.doesNotMatch(files['index.js'], /agents?\/created/);
 assert.match(JSON.parse(files['locale/zh.json']).meta.description, /制作工作台.*会话工作台/);
 assert.match(JSON.parse(files['locale/en.json']).meta.description, /New board.*Session desk/);
 assert.match(files['client.js'], /正在切换会话/);
@@ -82,7 +84,7 @@ assert.match(files['README.md'], /同页各会话合计最多 24 份文档的容
 assert.match(files['README.md'], /已消耗的序号不复用/);
 assert.doesNotMatch(files['README.md'], /按住 Shift 拖动测当前默认路径|按住 Ctrl 拖动测原路径|失败 ×N \/ 已停止 ×N/);
 const repoReadme = await readFile(new URL('../../../README.md', import.meta.url), 'utf8');
-assert.match(repoReadme, /## 当前候选：0\.5\.0-preview\.32-whale\.1（聊天与鲸鱼双模式）/);
+assert.ok(repoReadme.includes(`## 当前候选：${pkg.version}（鲸鱼制作区与通用工作台）`));
 assert.match(repoReadme, /小地图默认导航与诊断/);
 assert.match(repoReadme, /工具箱新建笔记命名/);
 assert.match(repoReadme, /预设按钮的按下/);
@@ -90,6 +92,8 @@ assert.doesNotMatch(files['README.md'], /100×30|两段拨动|蓝色选中片|�
 assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-theme'));
 assert.match(files.LICENSE, /FishLogo[\s\S]+Copyright \(c\) 2026 DeepSeek[\s\S]+Permission is hereby granted/);
 assert.ok(files['README.md'].includes(pkg.version));
+assert.match(files['README.md'], /24 步[\s\S]+试算和校验都不等于提交/);
+for (const script of ['index.js', 'client.js']) assert.ok(files[script].includes('WH-A-LIMIT'), script);
 assert.match(files['client.js'], /dswh-canvas/);
 assert.match(files['index.js'], /重新打开「会话工作台」并核对场景 ID 和修订号/);
 assert.doesNotMatch(files['client.js'], /鲸鱼 · 工作区|Whale · Workspace|dswh-project|whaleStudioMode|whaleDestination/);
@@ -101,7 +105,8 @@ for (const file of ['client.js', 'index.js']) {
   assert.doesNotMatch(files[file], /ui-brand-official|dualShellP0|DSHOMEWorkbenchV2|sidebar\.right\.pane|sourceMappingURL|[A-Z]:\\\\Users/i);
 }
 assert.deepEqual([...new Set(Array.from(files['client.js'].matchAll(/\brequire\("([^"]+)"\)/g), m => m[1]))], ['react']);
-assert.doesNotMatch(files['client.js'], /node:crypto|node:fs|createWorkbenchFiles\(/);
+assert.doesNotMatch(files['client.js'], /node:crypto|node:fs|node:zlib|createWorkbenchFiles\(/);
+assert.match(files['index.js'], /node:zlib/);
 assert.match(files['client.js'], /dh-mode-session/);
 assert.doesNotMatch(files['client.js'], /__DSHOME_VERSION__|\.toggleSidebar\(|\.toggleExpanded\(|\.setTheme\(|\.closeRightbar\(|\.setSidebar\(|\.setRightbar\(|data-side="sidebar"|shell\.leading|--dsh-windows-sidebar-width|grid-template-columns: 0px minmax/);
 for (const marker of [pkg.version, 'dh-mode-seat', 'dh-mode-button', 'dh-mode-thumb', 'dh-mode-labels', 'dh-mode-label', 'dh-mode-badge', 'dh-mode-status', 'dh-mode-status-glyph', '--dshome-mode-field', '--dshome-mode-ink', '--dshome-mode-focus', '--dshome-mode-disabled-field', '模式：聊天／工作台', 'Mode: Chat / Desk', '当前模式：聊天。按一下切换到鲸鱼工作台。', 'Current mode: Whale Desk. Press to switch to Chat.', 'dh-home-signature', 'sidebar.brand.name', 'conversation.hero.brand.mark',
@@ -147,6 +152,19 @@ await mkdir(join(escaped, 'src/dshome/platform'));
 await writeFile(join(escaped, 'src/dshome/entry/host.mjs'), "import '../platform/client.mjs';\n", { flag: 'wx' });
 await writeFile(join(escaped, 'src/dshome/platform/client.mjs'), 'export const browserOnly = true;\n', { flag: 'wx' });
 await assert.rejects(assemble(escaped), /未授权的 host 输入：src\/dshome\/platform\/client\.mjs/);
+// The original project adapter's child-process permission must not reach the maker.
+const illicit = join(trial, 'illicit');
+await mkdir(join(illicit, 'src/dshome/entry'), { recursive: true });
+await mkdir(join(illicit, 'src/dshome/platform/studio/maker'), { recursive: true });
+await writeFile(join(illicit, 'src/dshome/entry/host.mjs'), "import '../platform/studio/maker/index.mjs';\n", { flag: 'wx' });
+await writeFile(join(illicit, 'src/dshome/platform/studio/maker/index.mjs'), "import 'node:child_process';\n", { flag: 'wx' });
+await assert.rejects(assemble(illicit), /未授权的 Studio 外部依赖：node:child_process/);
+const stages = join(trial, 'stages');
+await mkdir(join(stages, 'src/dshome/entry'), { recursive: true });
+await mkdir(join(stages, 'src/dshome/platform/studio/agent'), { recursive: true });
+await writeFile(join(stages, 'src/dshome/entry/host.mjs'), "import '../platform/studio/agent/stages.mjs';\n", { flag: 'wx' });
+await writeFile(join(stages, 'src/dshome/platform/studio/agent/stages.mjs'), "import 'node:crypto';\n", { flag: 'wx' });
+await assert.rejects(assemble(stages), /制作诊断词典不得引入依赖/);
 const runner = fileURLToPath(new URL('./sdk.mjs', import.meta.url));
 const { error, status } = spawnSync(executable, [runner, trial], { stdio: 'inherit', windowsHide: true, timeout: 60000,
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_SDK_ROOT: sdk } });

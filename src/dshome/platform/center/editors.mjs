@@ -1,7 +1,6 @@
 import { composeApp, exportPackage, importPackage, parseApp, templates, validateApp } from '../apps/index.mjs';
 import { collectionTemplate } from '../apps/collection.mjs';
 import { previewRevision } from '../core/index.mjs';
-import { designApp } from '../ai/client.mjs';
 import { boardsFor, pickModules, previewCommand, stalePreview } from './session.mjs';
 
 export function revisionImpact(board, app) {
@@ -22,49 +21,10 @@ export function modelIndex(models, selected) {
 
 export function createEditors(React, ui) {
   const { h, el, row, note, button, input, icon, select, field, check, Project, Cover } = ui;
-  function Maker({ x }) {
-    const { api, t, view, update, preview, session } = x;
-    const [models, setModels] = React.useState(null);
-    const index = modelIndex(models, view.designModel);
-    const choose = i => {
-      const { provider, model } = models[i];
-      update({ designModel: { provider, model } });
-    };
-    const [error, setError] = React.useState('');
-    const [round, refresh] = React.useState(0);
-    const working = !!view.designing;
-    React.useEffect(() => {
-      const ctrl = new AbortController();
-      setError(''); setModels(null);
-      Promise.resolve().then(() => api.ai({ action: 'models' }, ctrl.signal)).then(result => {
-        if (ctrl.signal.aborted) return;
-        const models = result.models || [];
-        setModels(models);
-        if (models.length && !session.view().designModel) {
-          const { provider, model } = models[0];
-          update({ designModel: { provider, model } });
-        }
-      }).catch(e => { if (!ctrl.signal.aborted) { setModels([]); setError(e.message); } });
-      return () => ctrl.abort();
-    }, [api, round, session, update]);
-    const generate = () => {
-      const model = models?.[index];
-      if (!model || working || !view.prompt.trim()) return;
-      choose(index);
-      session.generate(signal => designApp(api, view.prompt.trim(), { provider: model.provider, model: model.model, signal }));
-    };
-    return el('div', 'stack', el('div', 'prompt', h('textarea', { className: 'whc-input', rows: 3, value: view.prompt,
-      'aria-label': t('Create'), 'data-whale-focus': 'prompt', placeholder: t('Prompt'), maxLength: 4000, disabled: working, onChange: e => update({ prompt: e.target.value }) }),
-    note(t('Privacy')), models === null ? h('progress', { 'aria-label': t('Loading') }) : !models.length ?
-      row(note(t('NoModel')), button(t('Retry'), () => refresh(round + 1))) : row(
-        select(index, [...(index < 0 ? [[-1, t('ChooseModel')]] : []), ...models.map((m, i) => [i, `${m.name || m.model} · ${m.provider}`])],
-          v => choose(+v), { disabled: working, 'aria-label': t('Model') }),
-        !working && button('✧ ' + t('Generate'), generate, 'primary', { disabled: index < 0 || !view.prompt.trim() })),
-    working && row(t('Designing'), h('progress'), button(t('Cancel'), session.cancelDesign)),
-    (error || view.designError) && h('p', { className: 'whc-error', role: 'alert' }, error || view.designError)),
-    h('h3', null, t('Templates')), el('div', 'templates', manualTemplates().map((app, i) => button(
+  function Legacy({ x: { t, preview } }) {
+    return el('div', 'stack', h('h3', null, t('Templates')), el('div', 'templates', manualTemplates().map((app, i) => button(
       [h('b', { key: 'title' }, app.name), h('small', { key: 'desc' }, app.modules.map(m => m.title).join(' · '))],
-      () => preview(app), 'template', { key: i, disabled: working }))));
+      () => preview(app), 'template', { key: i }))));
   }
   function Import({ x }) {
     const { t, sheet, amend, attempt, preview, session } = x;
@@ -162,5 +122,5 @@ export function createEditors(React, ui) {
           row(...b.app.modules.map((m, i) => h('div', { key: m.key, ...draggable(b, m.key) }, check(`${m.title} · ${m.key} · ${(b.instances[i].project ?? project) || t('None')}`, keys.includes(m.key), on => pick(b, m.key, on))))));
       }) : note(t('NoResults'))), button(t('Preview'), build, 'primary', { disabled: !selected.length || !sheet.name?.trim() }));
   }
-  return { Create: Maker, Preview, Import, Compose, Share };
+  return { Legacy, Preview, Import, Compose, Share };
 }

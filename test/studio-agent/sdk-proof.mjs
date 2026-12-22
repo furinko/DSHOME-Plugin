@@ -1,0 +1,185 @@
+// Run explicitly under the installed Electron in Node mode. Do not resolve a
+// workspace SDK, mock the AgentLoop or use a profile, model or remote service.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { transientData } from '../../src/dshome/platform/studio/agent/session.mjs';
+import { preflightAgent, runAgent } from '../../src/dshome/platform/studio/agent/index.mjs';
+import { createUserMessage, defineTool, withKernel, route } from '../studio-hostproof/kernel.mjs';
+
+const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
+for (const pkg of ['dsh-agent-loop', 'dsh-session', 'dsh-session-data']) {
+  assert.equal(sdk(`@deepseek-ai/${pkg}/package.json`).version, '0.3.0-rc.4');
+}
+const { SESSION_FORMAT_VERSION, buildSessionHeader, checkSessionLog } = sdk('@deepseek-ai/dsh-session');
+const { ArraySessionData } = sdk('@deepseek-ai/dsh-session-data');
+const { estimateContent } = sdk('@deepseek-ai/dsh-token-meter/estimate');
+assert.ok(estimateContent([{ type: 'text', text: 'a'.repeat(48000) }]) < 12500);
+
+await withKernel((request, n) => n === 1
+  ? { type: 'tool-call', id:'x', name:'lookup', arguments: '{"index":1}' }
+  : { type:'text', text:'done' }, async ({ ctx, events, requests, logs }) => {
+  const own = transientData(ctx.sessionData);
+  assert.equal(own.header.version, SESSION_FORMAT_VERSION);
+  const header = buildSessionHeader(own.header.id, { createdAt: own.header.createdAt });
+  assert.deepEqual(own.header, header);
+  const official = new ArraySessionData(checkSessionLog(header.id, header, undefined, undefined, 'snapshot'), ctx.sessionData);
+  const sample = Object.freeze({type:'turn/start',seq:0,time:1,data:Object.freeze({turn:1})});
+  for (const data of [official, own]) {
+    const view = data.readonlyView();
+    assert.equal(data.readonlyView(), view);
+    assert.equal(view.append, undefined);
+    assert.equal(data.isEmpty, true);
+    data.append([sample]);
+    await data.flush();
+    assert.equal(view.seq, 1);
+    assert.equal(view.inheritedEventCount, 0);
+    assert.equal(view.isEmpty, false);
+    assert.deepEqual(await view.readEvents(), [sample]);
+    assert.deepEqual(view.eventAt(0), sample);
+    assert.deepEqual(view.snapshotEvents(0, 1), [sample]);
+    await assert.rejects(view.fork('no-fork', {}));
+    await data.close();
+    assert.deepEqual(await view.readEvents(1), []);
+  }
+  assert.deepEqual(own.getStates([]), official.getStates([]));
+  const progress = [];
+  const response = await runAgent(ctx, { ...route, prompt:'lookup', onProgress:e => progress.push(e), tools: [{
+    name:'lookup', description:'lookup sample', parameters:{type:'object',properties:{index:{type:'integer'}},required:['index'],additionalProperties:false},
+    async execute(args) { assert.equal(args.index,1); return {ok:true, text:'a'.repeat(48000)}; },
+  }] });
+  assert.equal(response,'done');
+  assert.equal(requests.length,2);
+  assert.match(requests[1].messages.find(m => m.role === 'tool').content[0].text, /分页/);
+  assert.equal(progress.find(e => e.type === 'result').ok, false);
+  const [id] = new Set(events.map(row => row.id));
+  assert.ok(id);
+  assert.equal(ctx.agents.get(id), undefined);
+  assert.equal(ctx.sessions.get(id), undefined);
+  assert.ok(!(await readdir(logs,{recursive:true}).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  })).some(path=>path.includes(id)));
+  console.log('PASS: rc.4 SessionData parity, real AgentLoop pagination, no live session or JSONL');
+});
+
+// Real Cordis agent/created listeners, never a replacement factory or Agent.
+// The only successful probe path ends at a scoped prompt assembly. Check even
+// negative cases for LLM/title calls, inputs consumed, tools run and live IDs.
+for (const stage of ['ok','local','INBOX','SCHEMAS','CONTEXT']) {
+  await withKernel(() => assert.fail('no model request expected'), async ({ctx,events,requests}) => {
+    let calls = 0, observed = 0;
+    const tool = {name:'lookup',description:'synthetic',parameters:{type:'object',properties:{}},
+      async execute() { calls++; return {}; }};
+    const unrelated = defineTool({name:'private_extension',description:'private marker',parameters:{},
+      output:{schema:{type:'string'},render:()=>[]},async execute(){calls++;return '';}});
+    ctx.tools.register(unrelated);
+    ctx.on('agent/created',({agent})=>{
+      observed++;
+      const scope = agent.ctx;
+      if (stage==='local') scope.tools.register(unrelated);
+      if (stage==='INBOX') agent.inject(createUserMessage({source:{kind:'user-rpc'},content:[{type:'text',text:'private input'}]}));
+      if (stage==='SCHEMAS') scope.systemPrompt.tools(()=>({schemas:[unrelated]}));
+      if (stage==='CONTEXT') scope.systemPrompt.context({name:'extra',order:1,required:true,text:'private context'});
+    });
+    const result = preflightAgent(ctx,{...route,tools:[tool]});
+    if (stage==='ok' || stage==='local') assert.deepEqual(await result,{ok:true});
+    else await assert.rejects(result,e=>e.stage===`WH-A-${stage}` && e.code==='AGENT_SCOPE' && !/private/.test(e.publicMessage));
+    assert.equal(observed,1);
+    assert.equal(calls,0);
+    assert.equal(requests.length,0);
+    assert.ok(events.length);
+    for (const {id,event} of events) {
+      assert.ok(['session/title','workspace-root/change','agent/inbox/spliced'].includes(event.type));
+      assert.equal(ctx.sessions.get(id),undefined);
+      assert.equal(ctx.agents.get(id),undefined);
+    }
+  });
+}
+console.log('PASS: rc.4 no-turn preflight + local tool/inbox/assembly controls; no model, live IDs or execution');
+
+// A plugin can register an agent-local tool after setup. Verify DSH's actual
+// direct-call admission, not just this plugin's comparison of the model schema.
+const rpc = name => ({type:'tool-call',id:'synthetic',name,arguments:'{}'});
+await withKernel((_, n)=> n===1 ? rpc('lookup') : {type:'text',text:'done'},async({ctx,requests})=>{
+  const {ToolStep} = sdk('@deepseek-ai/dsh-tools/pipeline');
+  let blocked=0,foreign=0,approved=0;
+  const extra = defineTool({name:'private_extension',description:'private marker',parameters:{},
+    output:{schema:{type:'string'},render:()=>[]},async execute(){foreign++;return '';}});
+  ctx.on('agent/created',async({agent})=>{
+    agent.ctx.tools.register(extra);
+    const step=ToolStep.capture(ctx.tools,agent);
+    assert.deepEqual(step.declarations.map(t=>t.name),['lookup']);
+    assert.equal(step.declares(extra),false);
+    assert.equal(ctx.tools.get(extra.name,agent),undefined);
+    for(const toolStep of [undefined,step]) {
+      const batch=await ctx.tools.execute({agent,toolStep,signal:new AbortController().signal,calls:[rpc(extra.name)]});
+      assert.equal(batch.results[0].result.error?.info?.code,'UNKNOWN_TOOL');
+      blocked++;
+    }
+  });
+  const result=await runAgent(ctx,{...route,prompt:'synthetic',tools:[{
+    name:'lookup',description:'test',parameters:{type:'object',properties:{}},async execute(){approved++;return {ok:true};},
+  }]});
+  assert.equal(result,'done');
+  assert.equal(blocked,2);
+  assert.equal(foreign,0);
+  assert.equal(approved,1);
+  assert.equal(requests.length,2);
+  for (const request of requests) {
+    assert.deepEqual(request.tools.map(t=>t.name),['lookup']);
+    assert.doesNotMatch(JSON.stringify(request.messages),/private_extension|private marker/);
+  }
+});
+console.log('PASS: rc.4 local extension absent in ToolStep; direct + stepped calls UNKNOWN_TOOL; approved execution intact');
+
+await withKernel(()=>assert.fail('no model request expected'),async({ctx,requests})=>{
+  const clock = sdk('@deepseek-ai/dsh-time-context');
+  const installed = ctx.plugin(clock.default ?? clock,{});
+  await installed;
+  if (installed.error) throw installed.error;
+  const spec = {...route, tools:[]};
+  // The opt-in clock only adds a message when entering a step. A successful
+  // preflight does not waive the later runtime check, even for SDK messages.
+  assert.deepEqual(await preflightAgent(ctx,spec),{ok:true});
+  await assert.rejects(runAgent(ctx,{...spec,prompt:'synthetic'}),{code:'AGENT_SCOPE',stage:'WH-A-MESSAGES'});
+  assert.equal(requests.length,0);
+});
+console.log('PASS: rc.4 unexpected time-context refused at turn admission, even after a successful preflight');
+
+// 20 triples + 1 pair + 2 singles = 64 calls across 23 model steps. The final
+// (24th) request may return text but may not spend a tool execution. Include
+// a separate under-call-cap failure to isolate that gate from the call limit.
+for (const finish of [true,false]) {
+  const expected = [];
+  const seen = [];
+  const steps = [];
+  await withKernel((_, step)=>{
+    if (step===24 && finish) return {type:'text',text:'complete'};
+    const count=finish ? (step<=20 ? 3 : step===21 ? 2 : 1) : 1;
+    return Array.from({length:count},(_,index)=>{
+      if (step<24) expected.push({step,maxSteps:24,remainingSteps:24-step});
+      return {...rpc('lookup'),id:`s${step}_${index}`};
+    });
+  },async({ctx,requests,events})=>{
+    const result=runAgent(ctx,{...route,prompt:'synthetic',tools:[{
+      name:'lookup',description:'synthetic',parameters:{type:'object',properties:{}},
+      async execute(_args,_signal,budget) {seen.push(budget);return {ok:true};},
+    }],onProgress(event){
+      if (event.type==='step') {
+        steps.push(event.step);
+        event.remainingSteps=1000;
+      }
+    }});
+    if (finish) assert.equal(await result,'complete');
+    else await assert.rejects(result,{code:'AGENT_LIMIT',stage:'WH-A-LIMIT'});
+    assert.equal(requests.length,24);
+    assert.deepEqual(steps,Array.from({length:24},(_,i)=>i+1));
+    assert.equal(seen.length,finish?64:23);
+    assert.ok(seen.every(Object.isFrozen));
+    assert.deepEqual(seen,expected);
+    assert.ok(events.every(({id})=>!ctx.sessions.get(id) && !ctx.agents.get(id)));
+  });
+}
+console.log('PASS: rc.4 immutable model-step budget, 64 calls in 23 steps, final text or WH-A-LIMIT without executing');

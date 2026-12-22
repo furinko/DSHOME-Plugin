@@ -19,10 +19,10 @@ export const platformEn = { ...centerEn, ...moduleEn, ...aiEn, ...navigationEn,
   platformFull: 'Saving would exceed the 16 MiB catalog limit. Keep a separate copy of the draft and reduce the amount of stored data.',
 };
 
-export function registerPlatform(ctx, React, api, version) {
+export function registerPlatform(ctx, React, api, version, Studio) {
   const panel = 'dshome-whale-platform';
   const h = React.createElement, tr = translator(api.t), center = centerTranslator(api);
-  const Center = createCenter(React);
+  const Center = createCenter(React, Studio);
   const ModeSwitch = createModeSwitch(React, tr);
   const subscribeLocale = fn => ctx.locale.subscribe(fn);
   const locale = () => ctx.locale.getSnapshot();
@@ -72,7 +72,7 @@ export function registerPlatform(ctx, React, api, version) {
       const hasRow = useRemoteAccess('session/create');
       return wide && hasRow ? null : h(Mode, null, (active, _, feedback) => h(Control, { active, compact: true, ...feedback }));
     }
-    const Main = () => h(Center, { api, navigation });
+    const Main = () => h(Center, { api, navigation, subscribeLocale, locale });
     const releases = [ctx.slots.register({ name: 'main', key: panel }, Main)];
     function dispose() {
       if (disposed) return;

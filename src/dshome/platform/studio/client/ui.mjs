@@ -1,0 +1,67 @@
+export function controls(React) {
+  const h = React.createElement;
+  const box = (kind, ...children) => h('div', { className: `wsc-${kind}` }, ...children);
+  const row = (...children) => box('row', ...children);
+  const stack = (...children) => box('stack', ...children);
+  const note = (...children) => h('p', { className: 'wsc-note' }, ...children);
+  const btn = (label, onClick, disabled = false, variant = '', options = {}) => h('button', {
+    className: 'wsc-btn ' + variant, type: 'button', disabled, onClick, ...options,
+  }, label);
+  const field = (label, child) => h('label', { className: 'wsc-field' }, h('span', null, label), child);
+  const props = (value, change, extra) => ({ className: 'wsc-input', value: value ?? '', onChange: e => change(e.target.value), ...extra });
+  const input = (value, change, extra) => h('input', props(value, change, extra));
+  const area = (value, change, extra) => h('textarea', props(value, change, extra));
+  const select = (value, choices, change, extra) => h('select', props(value, change, extra), choices.map(([key,label]) => h('option', { value: key, key }, label)));
+  const check = (label, checked, change, extra) => h('label', { className: 'wsc-check' },
+    h('input', { type: 'checkbox', checked, onChange: e => change(e.target.checked), ...extra }), label);
+  const heading = title => h('h2', { className: 'wsc-title' }, title);
+  const summary = (title, children, open = false) => h('details', { className: 'wsc-details', open: open || undefined }, h('summary', null, title), children);
+  const progress = text => h('progress', { className: 'wsc-progress', 'aria-label': text });
+  function Paged({ t, items, render }) {
+    const [index, move] = React.useState(0);
+    const size = 12, total = Math.ceil(items.length / size), page = Math.min(index, total - 1);
+    return stack(...items.slice(page * size, (page + 1) * size).map(render), total > 1 && row(
+      btn(t('Previous'), () => move(page - 1), page === 0), `${page + 1} / ${total}`,
+      btn(t('More'), () => move(page + 1), page + 1 === total)));
+  }
+  return { h, box, row, stack, note, btn, field, input, area, select, check, heading, summary, progress, Paged };
+}
+
+export const style = `
+.wsc-root{--ws-accent:var(--dsw-alias-brand-primary);--ws-paper:var(--dsw-alias-bg-layer-1);--ws-muted:var(--dsw-alias-label-secondary);--ws-line:var(--dsw-alias-border-l1);--ws-tint:color-mix(in srgb,var(--ws-accent) 8%,var(--ws-paper));--ws-danger:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);flex:1;display:flex;flex-direction:column;overflow:hidden;container:studio / inline-size;min-width:0;min-height:0;width:100%;font-size:14px;line-height:1.55}
+.wsc-root [class^=wsc-]{box-sizing:border-box;min-width:0;scrollbar-width:thin;overflow-wrap:anywhere}
+.wsc-root[hidden],.wsc-root [class^=wsc-][hidden]{display:none!important}
+.wsc-root :is(.wsc-input,.wsc-btn){appearance:auto;max-width:100%;font:inherit;color:inherit;border:1px solid var(--ws-line);border-radius:10px;background:var(--ws-paper);padding:7px 12px;min-height:36px}
+.wsc-root .wsc-input{width:100%;resize:vertical}.wsc-root select.wsc-input{white-space:nowrap;text-overflow:ellipsis}
+.wsc-root .wsc-btn{cursor:pointer;display:inline-flex;justify-content:center;align-items:center;gap:6px;text-align:center;transition:border-color .12s,background .12s}
+.wsc-root .wsc-btn.plain{color:var(--ws-muted);background:none;border-color:transparent}
+.wsc-root .wsc-btn:is(.primary,[aria-pressed=true]){background:var(--ws-tint);color:var(--ws-accent);font-weight:650;border-color:color-mix(in srgb,var(--ws-accent) 28%,var(--ws-line))}
+.wsc-root .wsc-btn.danger{color:var(--ws-danger)}.wsc-root .wsc-btn:not(:disabled):hover{border-color:var(--ws-accent);background:var(--dsw-alias-interactive-bg-hover)}
+.wsc-root :is(.wsc-btn,.wsc-input):disabled{opacity:.52;cursor:not-allowed}
+.wsc-root :is(.wsc-input,.wsc-btn,.wsc-check input,.wsc-details>summary):focus-visible{outline:2px solid var(--ws-accent);outline-offset:2px}
+.wsc-stack,.wsc-panel,.wsc-card,.wsc-content,.wsc-form,.wsc-hero,.wsc-details[open]>.wsc-stack{display:flex;flex-direction:column;gap:14px}
+.wsc-row,.wsc-tabs,.wsc-group,.wsc-check,.wsc-bar,.wsc-alert,.wsc-status,.wsc-confirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wsc-tabs{padding:5px 10px;flex:none;overflow-x:auto;flex-wrap:nowrap;border-bottom:1px solid var(--ws-line);background:var(--ws-paper)}
+.wsc-panes{display:flex;flex:1;min-height:0;gap:2px;background:var(--ws-line)}.wsc-root .wsc-tabs select.wsc-input{width:140px;flex:none}.wsc-root .wsc-panel{container:studio / inline-size;background:var(--dsw-alias-bg-base)}
+@container studio (max-width:820px){.wsc-panes{flex-direction:column}}
+.wsc-tabs>.wsc-btn,.wsc-tabs>.wsc-group{flex:none;white-space:nowrap}.wsc-root .wsc-group{gap:0;flex-wrap:nowrap}
+.wsc-root .wsc-group>.wsc-btn{display:block;max-width:185px;overflow:hidden;text-overflow:ellipsis}.wsc-root .wsc-group>.wsc-btn.plain{padding:3px 8px}
+.wsc-panel,.wsc-library{flex:1;min-height:0;overflow:auto;position:relative;overscroll-behavior:contain;scroll-padding-block:64px;outline:none}
+.wsc-root .wsc-panel{display:block}.wsc-library,.wsc-content{padding:clamp(12px,2cqw,28px);width:100%;margin:0 auto}
+.wsc-library{max-width:1140px}.wsc-form{width:min(100%,800px);margin:0 auto;padding-block:clamp(4px,3cqw,40px)}
+.wsc-hero{padding:clamp(16px,3cqw,32px);background:linear-gradient(118deg,var(--ws-tint),var(--ws-paper));border-radius:22px;border:1px solid var(--ws-line)}
+.wsc-root .wsc-title{font-size:clamp(18px,2.1cqw,24px);font-weight:680;line-height:1.3;letter-spacing:-.025em;margin:0}
+.wsc-note,.wsc-root .wsc-code{font-size:13px;color:var(--ws-muted);margin:0;white-space:pre-wrap}.wsc-code{overflow:auto;max-height:260px;padding:10px;background:var(--dsw-alias-bg-base);border-radius:8px}
+.wsc-field{display:flex;flex-direction:column;gap:5px;flex:1;min-width:min(100%,200px)!important;font-size:14px}.wsc-check{cursor:pointer;flex-wrap:nowrap;align-items:baseline}.wsc-root .wsc-check input{accent-color:var(--ws-accent);flex:none}
+.wsc-card,.wsc-details{padding:14px 16px;background:var(--ws-paper);border:1px solid var(--ws-line);border-radius:14px}
+.wsc-details>summary{cursor:pointer;font-weight:600}.wsc-details[open]>summary{margin-bottom:12px}
+.wsc-grid,.wsc-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px}.wsc-cards{grid-template-columns:repeat(auto-fill,minmax(min(100%,245px),1fr))}
+.wsc-root .wsc-btn.cover{padding:20px;align-items:flex-start;flex-direction:column;min-height:96px;border-radius:15px;text-align:left;background:linear-gradient(145deg,var(--ws-tint),var(--ws-paper))}
+.wsc-cover small{color:var(--ws-muted)}.wsc-grow{flex:1}.wsc-bar{padding:9px 12px;background:var(--ws-paper);border-bottom:1px solid var(--ws-line)}
+.wsc-alert,.wsc-status,.wsc-confirm{padding:10px 14px;background:var(--ws-tint)}.wsc-alert{color:var(--ws-danger)}.wsc-status{color:var(--ws-accent)}
+.wsc-confirm{position:sticky;top:0;z-index:5;border-bottom:1px solid var(--ws-line);max-height:100%;overflow:auto}
+.wsc-progress{width:100%;height:5px;accent-color:var(--ws-accent)}.wsc-stats{display:flex;flex-wrap:wrap;gap:12px 28px;color:var(--ws-muted);font-size:13px}
+.wsc-log{max-height:18rem;overflow:auto;list-style-position:inside;margin:0;padding:0}.wsc-log li{padding-block:5px;border-bottom:1px solid var(--ws-line);white-space:pre-wrap}
+.wsc-flag{color:var(--dsw-alias-state-warn-primary);font-size:13px}.wsc-text{white-space:pre-wrap;max-height:300px;overflow:auto}
+@container studio (max-width:570px){.wsc-content{padding:10px}.wsc-hero,.wsc-card,.wsc-details{padding:12px}.wsc-bar{gap:5px}.wsc-root .wsc-btn{padding:6px 9px}.wsc-root .wsc-group>.wsc-btn{max-width:126px}.wsc-grid{grid-template-columns:1fr}.wsc-row>.wsc-field{flex-basis:100%}}
+`;

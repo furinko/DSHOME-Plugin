@@ -1,6 +1,6 @@
 import { applyCommand, emptyState } from './core/index.mjs';
 import { createAI } from './ai/index.mjs';
-import { PLATFORM_TYPERT, requestSchema, resultSchema, service, stateSchema } from './wire.mjs';
+import { isStudioWrite, PLATFORM_TYPERT, requestSchema, resultSchema, service, stateSchema, studioCode } from './wire.mjs';
 
 const failure = (code, error) => ({ ok: false, code, error });
 const denied = failure('denied', '仅已认证的本机使用者可以打开鲸鱼中心。');
@@ -62,6 +62,7 @@ export function createCatalog(facility) {
 export class PlatformService {
   constructor(ctx) {
     this.ctx = ctx;
+    this.grants = new WeakMap();
     Object.defineProperty(this, Symbol.for('cordis.tracker'), { value: { associate: service, property: 'ctx' } });
     this.typertRemote = Object.freeze({ service: this, serviceKey: service, namespace: service });
     ctx.provide(service, this);
@@ -72,15 +73,45 @@ export class PlatformService {
     // A local service caller has no invocation context. Cordis may throw on
     // that property rather than returning undefined outside the Gateway.
     try { peer = this.ctx.invocation?.peer; } catch { return denied; }
-    if (peer?.principal?.kind !== 'owner' || !peer.signal || peer.signal.aborted || signal?.aborted) return denied;
     const scope = this.scope;
+    const peerSignal = peer?.signal;
+    if (!peerSignal) return denied;
+    if (peer.principal?.kind !== 'owner' || peerSignal.aborted) {
+      // A short demotion can begin and end between job monitor ticks. Fence
+      // in-flight authorizations as well as revoking the peer's existing jobs.
+      this.grants.delete(peerSignal);
+      scope?.studio?.revoke?.(peerSignal);
+      return denied;
+    }
+    if (signal?.aborted) return denied;
     if (!scope) return unavailable;
-    const lifetime = AbortSignal.any([peer.signal, signal, scope.catalog.signal].filter(Boolean));
-    const authorized = () => !lifetime.aborted && peer.principal.kind === 'owner' && scope === this.scope;
+    if (!this.grants.has(peerSignal)) this.grants.set(peerSignal, {});
+    const grant = this.grants.get(peerSignal);
+    const lifetime = AbortSignal.any([peerSignal, signal, scope.catalog.signal].filter(Boolean));
+    const owner = () => this.grants.get(peerSignal) === grant && !peerSignal.aborted && !scope.catalog.signal.aborted &&
+      peer.principal?.kind === 'owner' && peer.signal === peerSignal && scope === this.scope;
+    const authorized = () => !lifetime.aborted && owner();
     const parsed = requestSchema.safeParse(request);
     if (!parsed.success) return invalid;
+    request = parsed.data;
+    if (request.action === 'studio') {
+      // The RPC may finish before the task. Only the original connection signal
+      // can identify its owner and revoke access after the start receipt.
+      const lost = isStudioWrite(request) ? failure('UNCERTAIN', uncertain.error) : denied;
+      try {
+        const studio = await scope.studio.run(request.request, lifetime, peerSignal, owner);
+        if (!authorized()) return lost;
+        const reply = resultSchema.safeParse({ ok: true, studio });
+        return reply.success ? reply.data : failure('UNCERTAIN', uncertain.error);
+      } catch (error) {
+        if (!authorized()) return lost;
+        const code = studioCode.safeParse(error?.code);
+        const message = code.success && typeof error.publicMessage === 'string' && error.publicMessage.slice(0, 512);
+        return failure(code.success ? code.data : 'FAILED', message || '工作台操作未完成，请核对最新状态。');
+      }
+    }
     if (request.action !== 'ai') {
-      const reply = await scope.catalog.run(parsed.data, authorized);
+      const reply = await scope.catalog.run(request, authorized);
       return authorized() ? reply : request.action === 'dispatch' ? uncertain : denied;
     }
 
@@ -92,7 +123,7 @@ export class PlatformService {
       return result.state;
     };
     try {
-      const result = await scope.ai.run({ userId, load, request: parsed.data.request, signal: lifetime });
+      const result = await scope.ai.run({ userId, load, request: request.request, signal: lifetime });
       if (!authorized()) return denied;
       const reply = resultSchema.safeParse({ ok: true, result });
       return reply.success ? reply.data : invalid;
@@ -104,15 +135,23 @@ export class PlatformService {
   }
 }
 
-export function applyPlatform(ctx) {
+export function applyPlatform(ctx, createStudioHost) {
   const platform = new PlatformService(ctx);
   ctx.typert.register(PLATFORM_TYPERT);
   ctx.inject(['storageDomain'], child => {
-    const scope = { catalog: createCatalog(child.storageDomain), ai: createAI(child) };
+    const catalog = createCatalog(child.storageDomain);
+    const scope = { catalog, ai: createAI(child), studio: createStudioHost(child, {
+      async loadLegacy(signal) {
+        const authorized = () => signal && !signal.aborted && scope === platform.scope;
+        const reply = await catalog.run({ action: 'load' }, authorized);
+        if (!reply.ok || !authorized()) throw Error('unavailable');
+        return reply.state;
+      },
+    }) };
     platform.scope = scope;
     child.effect(() => async () => {
       if (platform.scope === scope) platform.scope = undefined;
-      await Promise.all([scope.catalog.close(), scope.ai.dispose()]);
+      await Promise.all([catalog.close(), scope.ai.dispose(), scope.studio.dispose()]);
     });
   });
 }

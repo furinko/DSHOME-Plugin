@@ -63,6 +63,8 @@ const list = { action: 'list' };
 
 async function context(t, f, withChat = true) {
   const ctx = new Context(), model = stores(), calls = [];
+  const peer = new AbortController();
+  t.after(() => peer.abort());
   t.after(() => ctx.fiber.dispose());
   const core = new SlotCore();
   const frame = 'conversation.hero.frame';
@@ -116,7 +118,7 @@ async function context(t, f, withChat = true) {
       if (endpoint === 'dshomePlatform/run') {
         assert.deepEqual(Object.keys(payload.args), ['request']);
         calls.push(payload.args.request.action);
-        return f.carrier.call(prefix, endpoint, payload, signal, { id: 'local', principal: { kind: 'owner' }, signal });
+        return f.carrier.call(prefix, endpoint, payload, signal, { id: 'local', principal: { kind: 'owner' }, signal: peer.signal });
       }
       if (endpoint === 'dshomeProjectFiles/run') {
         assert.equal(Object.getPrototypeOf(payload.args), null);
@@ -393,6 +395,54 @@ test('global panel without chat: packed Client API, SDK Storage, guards, unload 
   await assert.rejects(api.dispatch({ type: 'home' }, 1), { code: 'conflict' });
   assert.deepEqual(calls, ['load', 'dispatch', 'dispatch']);
   assert.deepEqual(await api.load(), saved);
+  // A route can exist without an independent Agent driver. Never degrade to
+  // the old prompt-only generator or make model availability a manual gate.
+  assert.equal(f.ctx.get('agents'), undefined);
+  let fallback = false, catalogs = 0, modelLookups = 0;
+  f.ctx.provide('llm', {
+    listProviders() { catalogs++; return [{ id: 'offline' }]; },
+    listModels() { modelLookups++; return [{ provider: 'offline', id: 'test' }]; },
+    stream() { fallback = true; throw Error('Unexpected direct model call'); },
+  });
+  const probe = { action: 'preflight', provider: 'offline', model: 'test', withSource: false };
+  const incomplete = { action: 'preflight', provider: 'offline', model: 'test' };
+  for (const request of [incomplete, { ...probe, withSource: 1 }, ...['root', 'project', 'prompt', 'path'].map(key =>
+    ({ ...probe, [key]: 'MUST_NOT_REACH_AGENT' }))]) {
+    await assert.rejects(api.studio(request), { code: 'INVALID', message: /\[WH-H-INPUT\]/ });
+  }
+  assert.equal(catalogs, 0, 'reject extra fields before any route discovery');
+  for (const withSource of [false, true]) {
+    await assert.rejects(api.studio({ ...probe, withSource }), { code: 'UNAVAILABLE', message: /\[WH-A-SERVICE\]/ });
+  }
+  await assert.rejects(api.studio({ ...probe, provider: 'absent' }), { code: 'UNAVAILABLE', message: /\[WH-H-ROUTE\]/ });
+  // Even an unfamiliar model ID must not trigger a remote catalog request in preflight.
+  await assert.rejects(api.studio({ ...probe, model: 'absent' }), { code: 'UNAVAILABLE', message: /\[WH-A-SERVICE\]/ });
+  assert.equal(modelLookups, 0);
+  assert.equal(fallback, false); assert.equal(f.sessions.size + f.agents.size, 0);
+  assert.deepEqual(await api.studio({ action: 'list' }), { boards: [] });
+  const start = await api.studio({ action: 'start', prompt: 'test', provider: 'offline', model: 'test', consent: true });
+  const job = await api.studio({ action: 'poll', jobId: start.jobId });
+  assert.ok(modelLookups > 0, 'the actual start still validates the model');
+  assert.equal(job.status, 'failed'); assert.match(job.error, /Agent.*不可用/);
+  assert.equal(fallback, false);
+  const draft = await api.studio({ action: 'manual', project: 'Fixture', data: { items: [{ _id: 'r1', amount: 4 }] },
+    definition: { version: 3, name: 'Independent',
+    tables: [{ key: 'items', label: 'Items', fields: [{ key: 'amount', label: 'Amount', type: 'number' }] }],
+    views: [{ key: 'grid', title: 'Grid', kind: 'table', table: 'items' }] } });
+  assert.equal(draft.status, 'ready');
+  assert.deepEqual(await api.studio({ action: 'list' }), { boards: [] });
+  const board = await api.studio({ action: 'confirm', jobId: draft.jobId, revision: draft.revision, confirm: true, requestId: 'manual-test' });
+  assert.equal(board.name, 'Independent'); assert.equal(board.revision, 1);
+  const [entry] = (await api.studio({ action: 'list' })).boards;
+  assert.equal(entry.project, 'Fixture'); assert.equal(entry.revision, 1);
+  await assert.rejects(api.studio({ action: 'inspectBinding', id: board.id, expectedRevision: 1,
+    path: 'unopened.csv', root: 'NO_GRANT', consent: false }), { code: 'DENIED' });
+  await assert.rejects(api.studio({ action: 'amend', jobId: 'absent', revision: 1, definition: board.definition }), { code: 'NOT_FOUND' });
+  const scenario = { id: 'aae9d42e-166d-4ba1-9270-56ed50eff685', name: 'What if', version: 0, baselineRevision: 1,
+    deltas: [{ table: 'items', id: 'r1', field: 'amount', value: 6 }] };
+  const scenarios = await api.studio({ action: 'saveScenario', id: board.id, expectedRevision: 1, scenario });
+  assert.deepEqual(scenarios, { scenarios: [{ ...scenario, version: 1 }] });
+  assert.deepEqual(await api.load(), saved);
   await plugin.dispose();
   assert.equal(main().length + side().length, 0);
   assert.equal(count('sidebar.session.action') + count('sidebar.footer.action') + count('sidebar.workspaces'), 0);
@@ -403,6 +453,11 @@ test('global panel without chat: packed Client API, SDK Storage, guards, unload 
   await f.mount(host.apply);
   const again = launch(); await again;
   assert.notEqual(getApi(), api); assert.deepEqual(await getApi().load(), saved);
+  assert.deepEqual(await getApi().studio({ action: 'get', id: board.id }), board);
+  assert.deepEqual(await getApi().studio({ action: 'scenarios', id: board.id }), scenarios);
+  assert.deepEqual(await getApi().studio({ action: 'deleteScenario', id: board.id, expectedRevision: 1,
+    scenarioId: scenario.id, version: 1 }), { scenarios: [] });
+  assert.deepEqual(await getApi().studio({ action: 'get', id: board.id }), board);
   assert.equal(f.sessions.size + f.agents.size, 0);
   await again.dispose();
 });
@@ -410,7 +465,12 @@ test('global panel without chat: packed Client API, SDK Storage, guards, unload 
 test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, JSON, unload and reload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, model, core, names, dictionaries, calls } = await context(t, f);
-  assert.match(f.ctx.tools.get('dshome_whale').description, /场景 ID、修订号.+「会话工作台」→「场景」/);
+  const legacy = f.ctx.tools.get('dshome_whale');
+  assert.match(legacy.description, /场景 ID、修订号.+「会话工作台」→「场景」/);
+  for (const agent of f.agents.values()) {
+    assert.equal(f.ctx.tools.get('dshome_whale', agent), legacy);
+    assert.deepEqual(f.ctx.tools.getAll(agent).filter(tool => tool.name === 'dshome_whale'), [legacy]);
+  }
   const launch = () => ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
   const plugin = launch(); await plugin;
   const counts = () => names.map(name => core.entriesOfSlot(name).length);
@@ -479,7 +539,15 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   await f.fiber.dispose();
   assert.equal(f.ctx.get('dshomeProjectFiles'), undefined);
   assert.equal(f.ctx.tools.get('dshome_whale'), undefined); assert.equal(f.ctx.get('dshomeWhale'), undefined);
+  for (const agent of f.agents.values()) assert.equal(f.ctx.tools.get('dshome_whale', agent), undefined);
   await f.mount(host.apply);
+  const restored = f.ctx.tools.get('dshome_whale');
+  assert.ok(restored); assert.notEqual(restored, legacy);
+  for (const agent of f.agents.values()) {
+    assert.equal(f.ctx.tools.get('dshome_whale', agent), restored);
+    assert.deepEqual(f.ctx.tools.getAll(agent).filter(tool => tool.name === 'dshome_whale'), [restored]);
+  }
+  assert.equal((await f.model({ action: 'get', id })).scene.revision, 1);
   const again = launch(); await again;
   assert.equal(typeof ctx.get('remote').dshomeProjectFiles?.run, 'function');
   assert.equal(typeof f.ctx.get('dshomeProjectFiles')?.run, 'function');

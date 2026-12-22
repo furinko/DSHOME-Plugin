@@ -36,10 +36,11 @@ export function createNavigation(ctx, React, api, { panel, enter, leave }) {
     snapshot = next;
     for (const notify of listeners) notify();
   }
-  function publish({ state, home, disabled, onHome, onOpen, onCreate }) {
+  function publish({ state, home, disabled, onHome, onOpen, onCreate, studio, hasStudio, studioRows = [] }) {
     if (disposed || !snapshot.active) return noop;
-    const view = { active: true, ready: !!state, disabled: !state || !!disabled, home: !!home,
-      items: state ? project(state, home) : [] };
+    const ready = !!(state || hasStudio);
+    const view = { active: true, ready, disabled: !ready || !!disabled, home: !!home,
+      items: state ? [...studioRows, ...project(state, home || studio)] : hasStudio ? studioRows : [] };
     const lease = owner = { onHome, onOpen, onCreate, view };
     update(view);
     return () => {

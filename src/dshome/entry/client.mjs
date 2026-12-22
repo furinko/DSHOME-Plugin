@@ -14,6 +14,7 @@ import { en, zh } from './locale.mjs';
 import { createApi } from '../platform/bridge.mjs';
 import { REMOTE_PLATFORM, service } from '../platform/wire.mjs';
 import { registerPlatform, platformZh, platformEn } from '../platform/client.mjs';
+import { createStudio, disposeStudio, studioZh, studioEn } from '../platform/studio/client/index.mjs';
 
 export const name = 'dshome-plugin';
 export const inject = ['slots', 'connection', 'locale', 'layout'];
@@ -22,8 +23,8 @@ const legacy = ['sessions', 'uiSession', 'uiSession.sessionStatus'];
 export async function apply(ctx) {
   const dictionary = `${name}.workbench`;
   await ctx.effect(async function* () {
-    yield ctx.locale.register(dictionary, 'zh', { ...zh, ...uiZh, ...workspaceZh, ...progressZh, ...platformZh });
-    yield ctx.locale.register(dictionary, 'en', { ...en, ...uiEn, ...workspaceEn, ...progressEn, ...platformEn });
+    yield ctx.locale.register(dictionary, 'zh', { ...zh, ...uiZh, ...workspaceZh, ...progressZh, ...platformZh, ...studioZh });
+    yield ctx.locale.register(dictionary, 'en', { ...en, ...uiEn, ...workspaceEn, ...progressEn, ...platformEn, ...studioEn });
     const translate = ctx.locale.bind(dictionary);
     const t = (key, fallback = key) => {
       const value = translate(key);
@@ -34,7 +35,8 @@ export async function apply(ctx) {
     const lease = mountRemote(ctx, REMOTE_PLATFORM, platform, service);
     yield () => lease.dispose();
     await lease;
-    yield registerPlatform(ctx, React, platform.api, __DSHOME_VERSION__);
+    yield () => disposeStudio(platform.api);
+    yield registerPlatform(ctx, React, platform.api, __DSHOME_VERSION__, createStudio(React));
     let pending;
     const guard = event => {
       if (platform.hasUnsaved() || pending?.()) {

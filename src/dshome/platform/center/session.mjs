@@ -9,7 +9,8 @@ export function centerSession(api) {
 export function createSession(api) {
   const listeners = new Set();
   const flushers = new Map();
-  const local = { focus: new Map(), ui: { group: 'Home', prompt: '', query: '', sheet: null } };
+  const local = { focus: new Map(), ui: { group: 'Home', prompt: '', query: '', sheet: null,
+    studioBoards: [], studioRoute: { initialMode: 'home', navigationKey: 0 } } };
   let design;
   let snapshot = { state: null, pending: 0, loading: false, blocked: false, issue: '', reloadEpoch: 0 };
   let generation = 0, tail = Promise.resolve(), unsubscribe;
@@ -140,6 +141,13 @@ export function createSession(api) {
   // The API owns the listener set and disposes it with its plugin lifetime.
   return {
     local, dispatch, reload, connect, beginDesign, generate, cancelDesign: () => design?.abort(),
+    hasStudio: typeof api.studio === 'function',
+    // A read-only projection for navigation; never put v3 rows into the v1 catalog.
+    onCatalog(boards, currentId, openedIds = [currentId]) {
+      const opened = new Set(openedIds);
+      const studioBoards = boards.map(({ id, name, project, revision }) => ({ id, name, project, revision, open: opened.has(id) }));
+      update({ studioBoards, studioCurrent: currentId });
+    },
     attempt, run, update, view: () => local.ui,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     read: () => snapshot,
@@ -154,7 +162,7 @@ export function createSession(api) {
       // later guards if the user switches panels during the first save.
       const guards = [...new Set(ids)].map(id => [id, flushers.get(id)]);
       for (const [id, original] of guards) {
-        if (snapshot.blocked || snapshot.loading || ticket !== generation) throw stale();
+        if (!snapshot.state || snapshot.blocked || snapshot.loading || ticket !== generation) throw stale();
         const guard = flushers.get(id) || original;
         await guard?.();
       }
@@ -165,33 +173,58 @@ export function createSession(api) {
 
 // The rail and the center use the same open path. Recheck on invocation:
 // React can still be showing a previous publication during a second click.
+const studioPrefix = 'studio:'; // legacy board IDs are b[1-9][0-9]*
+export function findStudioBoards(boards, query) {
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/);
+  return boards.filter(({ name, id, project, revision }) => {
+    const title = [name, id, project, revision && `v${revision}`].join(' ').toLocaleLowerCase();
+    return terms.every(term => title.includes(term));
+  });
+}
 export function navigationState(session) {
-  const { state } = session.read();
-  const home = !state?.active || (session.view().home ?? session.local.startHome);
+  const { state, blocked } = session.read();
+  const view = session.view();
+  const studio = view.sheet?.kind === 'Create';
+  const home = !studio && (blocked || !state?.active || (view.home ?? session.local.startHome));
   const disabled = () => {
     const { blocked, loading, state } = session.read();
     const { sheet, busy, designing } = session.view();
-    return !state || !!(blocked || loading || sheet || busy || designing);
+    return !!(!session.hasStudio && (!state || blocked || loading) || busy || designing || sheet && (!studio || view.sheet !== sheet));
   };
+  const enter = (initialMode, extra) => {
+    const navigationKey = session.view().studioRoute.navigationKey + 1;
+    session.update({ sheet: { kind: 'Create' }, studioRoute: { initialMode, navigationKey, ...extra }, error: '', notice: '' });
+    return true;
+  };
+  const openStudio = id => !disabled() && session.view().studioBoards.some(board => board.id === id) && enter('open', { initialBoardId: id });
   return {
-    state, home, disabled: disabled(),
+    state: blocked ? null : state, home, studio, hasStudio: session.hasStudio, disabled: disabled(), openStudio,
+    studioRows: view.studioBoards.map(({ id, name, project, revision, open }) => ({ id: studioPrefix + id,
+      name: [name, project, revision && `v${revision}`].filter(Boolean).join(' · '),
+      current: studio && view.studioCurrent === id, open, space: false, favorite: false })),
     onHome() {
       if (disabled()) return false;
-      session.update({ home: true, group: 'Home', query: '' });
+      session.update({ home: true, group: 'Home', query: '', sheet: null });
       return true;
     },
-    onCreate() {
-      if (disabled()) return false;
-      session.update({ sheet: { kind: 'Create' }, error: '', notice: '' });
-      return true;
+    onCreate: () => !disabled() && enter('create'),
+    resumeStudio: () => !disabled() && enter('resume'),
+    upgrade(boardId) {
+      const sheet = session.view().sheet;
+      if (sheet?.kind !== 'Manage' || sheet.boardId !== boardId) return false;
+      return session.run(async () => {
+        await session.flush([boardId]);
+        if (sheet === session.view().sheet) enter('upgrade', { legacyBoardId: boardId });
+      });
     },
     async onOpen(boardId) {
-      const current = session.read().state;
-      if (disabled() || !current.boards.some(b => b.id === boardId && !b.archived)) return false;
+      if (typeof boardId === 'string' && boardId.startsWith(studioPrefix)) return openStudio(boardId.slice(studioPrefix.length));
+      const { state: current, blocked, loading } = session.read();
+      if (disabled() || blocked || loading || !current?.boards.some(b => b.id === boardId && !b.archived)) return false;
       return session.run(async () => {
         if (current.active && current.active !== boardId) await session.flush([current.active]);
         await session.dispatch({ type: 'open', boardId });
-        session.update({ home: false, undo: null, notice: '', query: '' });
+        session.update({ home: false, sheet: null, undo: null, notice: '', query: '' });
       });
     },
   };

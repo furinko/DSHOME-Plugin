@@ -1,0 +1,39 @@
+import { CANVAS_GUIDE } from '../canvas/index.mjs';
+import { build } from './schema.mjs';
+import { checkData, checkUI, materialize } from './runtime.mjs';
+import { apply, associate } from './actions.mjs';
+export { ENGINE_LIMITS } from './guard.mjs';
+export { viewRows, selectedRow, viewVisible, actionEnabled } from './actions.mjs';
+export { formulaTables, renameFormulaTables } from './expression.mjs';
+
+export function validateDefinition(definition) { return build(definition).definition; }
+export function validateData(definition,data) { return checkData(build(definition),data); }
+export function createEngine(definition) {
+  const plan = build(definition);
+  Object.values(plan.units).forEach(Object.freeze);
+  Object.freeze(plan.units);
+  let previous;
+  function evaluate(data,ui = {}) {
+    const {result,cache} = materialize(plan,checkData(plan,data),checkUI(plan,ui),previous);
+    previous = cache;
+    return associate(result,plan,cache);
+  }
+  function applyAction(data,ui,action) {
+    const draft = evaluate(data,ui);
+    apply(draft,action);
+    return evaluate(draft.data,draft.ui);
+  }
+  return {evaluate,applyAction};
+}
+export function evaluate(definition,data,ui = {}) { return createEngine(definition).evaluate(data,ui); }
+export function applyAction(definition,data,ui,action) { return createEngine(definition).applyAction(data,ui,action); }
+
+export const ENGINE_GUIDE = [
+  'v3 definition={version:3,name,tables:[Table],views:[View],layout?,actions?,extensions?}。? 表示可省略，未知键拒绝。key 是 1–48 位英文字母起头的字母数字下划线，禁原型键和 true/false。label/title/name 用非空单行文字。定义内不放记录或授权。',
+  'Table={key,label,fields:[Field],primary?,singleton?,readonly?,scan?}。primary=本表唯一非空原始字段 key；singleton:true 为至多一行。scan:{field,min,max,step} 仅用于虚表，field 是本表唯一原始数字轴，其余为公式，最多 4096 点，不传入记录。',
+  'Field={key,label,type,formula?,default?,readonly?,required?}。type=number/text/longtext/richtext/boolean/date/enum。date 为 YYYY-MM-DD，richtext 存安全 Markdown。number 可加 unit,precision(0–12),min,max,step；enum 必填 options:string[]，可加 transitions:[[from,to],...] 限状态转换并设 default 初态。公式列不传值也不设默认。data 为表 key 到记录数组，记录 {_id:稳定非空字符串,原始字段key:值或null}。',
+  'formula 为表达式字符串：数字、带引号文字、true/false、同表字段 key、单例表 table.field、括号、+ - * / ^ == != < > <= >= && || !。if(test,a,b) abs(x) round(x[,digits]) floor(x) ceil(x) min(a,b) max(a,b) coalesce(a,b) lookup(table.primary,本行键,table.value) sum(table.value[,table.group,本行键]) avg/count/min/max 同聚合。单位用名称与 * /，相加比较及分支单位一致；标量数字无单位，必要时 convert(x,factor,"目标单位") 显式换算。数值公式可省 unit 推导。未知传播，不擅自补零。',
+  'View={key,title,kind,table,fields?:字段key[],labelField?,link?:{table,field,target},sort?:{field,desc?},visibleWhen?:布尔表达式,actions?:动作key[]}。link 使本表 field 等于已选 table 行的 target。kind=table/form/detail/metrics/list/text/controls/board/chart/extension。board 另必填 group 枚举字段；chart 另必填 x 字段和 series:[{field:数值字段,label?,kind?:line/bar/area/scatter,color?:#RRGGBB}]。layout={columns:1..12,items:[{view:视图key,span:列跨度}]} 按顺序每个视图恰一次。',
+  'actions:[{key,label,table,when?:布尔表达式,effects:[{type:set或transition,field,formula:表达式字符串}]}]，同一行按旧值计算，一次提交；状态转换须符合 transitions。直接交互 type 为 select(table,id)、filter(table,value)、edit/transition(table,id,field,value)、add(table,id,values)、remove(table,id)、run(key,id)，用对象字段，不要调用脚本。',
+  CANVAS_GUIDE,
+].join('\n');
