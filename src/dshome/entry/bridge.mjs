@@ -113,14 +113,14 @@ export function createBridge(ctx, t) {
 
 // One mount per Remote service lifetime. A physical carrier generation change
 // cancels requests but is *not* a reason to register the descriptors again.
-export function mountRemote(ctx, info, bridge) {
+export function mountRemote(ctx, info, bridge, namespace = 'dshomeWhale') {
   // Make acquisition part of fiber startup, not an unawaited child effect.
   return ctx.inject(['remote'], async function* ownRemote(owner) {
     let release;
     try { release = await owner.remote.$mount(info); }
     catch { return; } // Remain unavailable; never borrow someone else's namespace.
     yield release;
-    const lease = owner.inject(['remote.dshomeWhale'], child => bridge.bind(child.get('remote').dshomeWhale));
+    const lease = owner.inject([`remote.${namespace}`], child => bridge.bind(child.get('remote')[namespace]));
     yield () => lease.dispose();
     await lease;
   });

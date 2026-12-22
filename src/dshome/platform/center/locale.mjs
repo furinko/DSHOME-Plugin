@@ -1,0 +1,46 @@
+const labels = {
+  Title: ['鲸鱼工作台', 'Whale Workbench'], Home: ['启动台', 'Home'], All: ['全部', 'All'], Favorites: ['收藏', 'Favorites'],
+  Spaces: ['空间', 'Spaces'], Solo: ['独立台', 'Standalone'], Archive: ['归档', 'Archived'], Open: ['已打开', 'Open'],
+  Search: ['搜索工作台、空间、项目或模块', 'Find a board, space, project or module'], Quick: ['快速切换', 'Switch'],
+  Create: ['制作工作台', 'New board'], Compose: ['组合空间', 'Compose space'], Import: ['导入', 'Import'], Settings: ['个性化', 'Preferences'],
+  Manage: ['管理', 'Manage'], Back: ['返回现场', 'Back to work'], Close: ['关闭', 'Close'], Cancel: ['取消', 'Cancel'],
+  Continue: ['继续上次的工作', 'Pick up where you left off'], Resume: ['继续工作', 'Resume'], Empty: ['今天，想做点什么？', 'What would you like to do today?'],
+  Welcome: ['说说你想怎么工作，或直接选择一个模板。', 'Describe your workflow or start with a template.'],
+  Prompt: ['例如：我想写小说，左侧列章节，中间写正文，右侧看人物。', 'For example: chapters on the left, my novel in the middle, and characters on the right.'],
+  Generate: ['制作预览', 'Generate preview'], Designing: ['正在设计工作台…', 'Designing your board…'], Templates: ['手动从模板开始', 'Start with a template'],
+  Privacy: ['只把这段描述发给所选模型。确认前不会创建工作台。', 'Only this description is sent to the selected model. Review before creating.'],
+  NoModel: ['没有可用模型，请在 DSH 配置模型，或使用下方模板。', 'No model is available. Configure one in DSH or choose a template below.'],
+  Model: ['设计模型', 'Design model'], Retry: ['重试', 'Retry'], Loading: ['正在读取…', 'Loading…'], Preview: ['审阅与修改', 'Review and edit'],
+  Name: ['名称', 'Name'], Modules: ['模块', 'Modules'], Edit: ['编辑定义', 'Edit definition'], Save: ['保存', 'Save'], CreateOpen: ['确认并打开', 'Create and open'],
+  SaveAs: ['另存为独立台', 'Save as standalone'], Share: ['分享独立包', 'Share package'], Download: ['下载独立包', 'Download package'],
+  Disclosure: ['仅含定义，不含运行数据、项目绑定或授权。名称、标题、字段、公式等文本会一并分享，请逐项审阅。', 'Definition only: no runtime data, bindings or access grants. Review names, labels, fields and formulas before sharing.'],
+  ReadPackage: ['选择或粘贴鲸鱼 JSON 独立包', 'Choose or paste a Whale JSON package'], Raw: ['完整定义 · JSON', 'Full definition · JSON'], Apply: ['应用修改', 'Apply changes'],
+  Project: ['项目', 'Project'], SpaceProject: ['空间默认项目', 'Space project'], BoardProject: ['工作台项目', 'Board project'], Inherit: ['跟随上层', 'Inherit'],
+  None: ['明确不关联', 'No project'], Specify: ['指定项目', 'Use a named project'], ProjectName: ['输入或选取项目名', 'Enter or select a project name'],
+  ProjectHelp: ['项目只区分工作数据，不授予文件读写权。切换后，原项目内容仍会保留。模块可在工作区单独指定项目。', 'Projects separate data, not file permissions. Switching preserves other project data. Modules may override the board project.'],
+  Projects: ['常用项目', 'Saved projects'], Add: ['添加', 'Add'], Remove: ['移除', 'Remove'], Position: ['位置', 'Location'], NewSpace: ['新建空间', 'New space'],
+  Selection: ['勾选或拖入整台与模块，只组合定义，不同步来源内容。关联模块需一起选择。', 'Select or drag whole boards or modules. Only definitions are copied. Select dependencies together.'],
+  Drop: ['把工作台或模块拖到这里', 'Drop boards or modules here'], Full: ['整台', 'Entire board'], History: ['版本历史', 'Version history'],
+  Rollback: ['回退到此定义', 'Restore this definition'], HistoryHelp: ['回退会创建新版本，不会把业务数据改成历史快照。', 'Restoring creates a version; it does not rewind runtime data.'],
+  Restore: ['恢复', 'Restore'], Undo: ['重新打开', 'Reopen'], Closed: ['已关闭，内容仍保留', 'Closed without deleting data'],
+  Unstar: ['取消收藏', 'Remove favorite'], Star: ['收藏', 'Favorite'], Cards: ['卡片', 'Cards'], List: ['列表', 'List'],
+  Startup: ['启动时直接恢复上次现场', 'Resume the active board at startup'], Sections: ['启动台显示区域', 'Home sections'], Recent: ['最近使用', 'Recent'],
+  NoResults: ['这里还没有匹配的工作台', 'No matching boards'], Assistant: ['助手', 'Assistant'], Reload: ['核对最新状态', 'Review latest state'],
+  Conflict: ['已暂停写入。待保存内容留在本次页面，请先重新读取并核对，勿重复提交。', 'Writes paused. Pending drafts remain on this page. Review the latest state before resubmitting.'],
+  Checked: ['已重新读取。请核对修改和草稿，未自动重发。', 'Reloaded. Review your drafts; nothing was replayed.'], Working: ['正在保存…', 'Saving…'], Saved: ['已保存', 'Saved'],
+  More: ['更多', 'More'], Up: ['上移', 'Move up'], Down: ['下移', 'Move down'], Review: ['预览', 'Preview'], Clear: ['清空', 'Clear'],
+  Expired: ['工作台或模块已关闭或变更，请返回工作区重新打开助手。', 'This board or module closed or changed. Return to the desk to start again.'],
+  TooLarge: ['独立包不能超过 64 KiB。', 'Packages cannot exceed 64 KiB.'], Board: ['看板', 'Board'], View: ['默认视图', 'Default view'],
+  Updated: ['原定义已更新。可以保留当前稿并另存为独立台。', 'The definition changed. Save this draft as a standalone board.'],
+  Reset: ['以下模块与原配置不兼容，将新建空白实例并跟随工作台项目，不再沿用模块的项目选择（包括明确不关联）：', 'These modules will start empty and inherit the board project instead of their overrides, including explicit no-project settings:'],
+  Retire: ['以下模块将从当前版本移除：', 'These modules will be removed from the current version:'],
+  ConfirmReset: ['我了解原实例和各项目数据保留在历史版本，可以回退恢复。', 'I understand that earlier instances and project data can be recovered from history.'],
+  Change: ['返回修改', 'Back to edit'], SavedProjects: ['常用项目仅是快捷名单，移除不会删除数据或解除已有关联。', 'Removing a shortcut preserves data and current bindings.'],
+  Fields: ['字段', 'Fields'], Actions: ['操作', 'Actions'], States: ['状态流转', 'Transitions'],
+};
+const dictionary = index => Object.fromEntries(Object.entries(labels).map(([key, row]) => ['center' + key, row[index]]));
+export const centerZh = dictionary(0);
+export const centerEn = dictionary(1);
+export function translator(api) {
+  return name => api.t?.('center' + name, centerZh['center' + name]) || centerZh['center' + name];
+}

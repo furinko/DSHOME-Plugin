@@ -30,7 +30,11 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.4');
-assert.equal(pkg.version, '0.5.0-preview.30-novel.1');
+assert.equal(pkg.version, '0.5.0-preview.31-whale.1');
+assert.match(files['client.js'], /dshome-whale-platform/);
+assert.match(files['index.js'], /dshome_platform/);
+assert.match(JSON.parse(files['locale/zh.json']).meta.description, /全局侧栏打开「鲸鱼工作台中心」/);
+assert.match(JSON.parse(files['locale/en.json']).meta.description, /Whale workbench center from the global sidebar/);
 assert.match(files['client.js'], /正在切换会话/);
 assert.match(files['client.js'], /dswh-assist-bar/);
 assert.match(JSON.parse(files['locale/zh.json']).meta.description, /「新建会话」右侧同行并排一枚 104×38 的「聊天／工作台」单拨动按钮；整个按钮任意位置点一下即可进入鲸鱼工作台或返回聊天/);
@@ -75,7 +79,7 @@ assert.match(files['README.md'], /同页各会话合计最多 24 份文档的容
 assert.match(files['README.md'], /已消耗的序号不复用/);
 assert.doesNotMatch(files['README.md'], /按住 Shift 拖动测当前默认路径|按住 Ctrl 拖动测原路径|失败 ×N \/ 已停止 ×N/);
 const repoReadme = await readFile(new URL('../../../README.md', import.meta.url), 'utf8');
-assert.match(repoReadme, /## 当前预览：0\.5\.0-preview\.30-novel\.1（可选本地小说创作）/);
+assert.match(repoReadme, /## 当前候选：0\.5\.0-preview\.31-whale\.1（独立鲸鱼工作台中心）/);
 assert.match(repoReadme, /小地图默认导航与诊断/);
 assert.match(repoReadme, /工具箱新建笔记命名/);
 assert.match(repoReadme, /预设按钮的按下/);
@@ -134,6 +138,12 @@ await mkdir(join(crossed, 'src/dshome/adapters'));
 await writeFile(join(crossed, 'src/dshome/entry/host.mjs'), "import '../adapters/index.mjs';\n", { flag: 'wx' });
 await writeFile(join(crossed, 'src/dshome/adapters/index.mjs'), 'export const browserOnly = true;\n', { flag: 'wx' });
 await assert.rejects(assemble(crossed), /未授权的 host 输入：src\/dshome\/adapters\/index\.mjs/);
+const escaped = join(trial, 'escaped');
+await mkdir(join(escaped, 'src/dshome/entry'), { recursive: true });
+await mkdir(join(escaped, 'src/dshome/platform'));
+await writeFile(join(escaped, 'src/dshome/entry/host.mjs'), "import '../platform/client.mjs';\n", { flag: 'wx' });
+await writeFile(join(escaped, 'src/dshome/platform/client.mjs'), 'export const browserOnly = true;\n', { flag: 'wx' });
+await assert.rejects(assemble(escaped), /未授权的 host 输入：src\/dshome\/platform\/client\.mjs/);
 const runner = fileURLToPath(new URL('./sdk.mjs', import.meta.url));
 const { error, status } = spawnSync(executable, [runner, trial], { stdio: 'inherit', windowsHide: true, timeout: 60000,
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_SDK_ROOT: sdk } });

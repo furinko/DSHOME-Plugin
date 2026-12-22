@@ -31,7 +31,7 @@ const { TypertRegistry } = sdk('@deepseek-ai/dsh-typert-registry');
 const gateway = sdk('@deepseek-ai/dsh-api-gateway/client');
 const { fixture } = await import(pathToFileURL(join(trial, 'test/dshome/data/sdk.mjs')));
 const host = await import(pathToFileURL(join(bundle, 'index.js')));
-assert.equal(host.name, 'dshome-plugin'); assert.deepEqual(host.inject, ['sessions', 'typert']);
+assert.equal(host.name, 'dshome-plugin'); assert.deepEqual(host.inject, ['typert']);
 
 function load(path, target = {}) {
   const rows = [];
@@ -61,7 +61,7 @@ const client = registration.factory(id => { assert.equal(id, 'react'); return Re
 assert.equal(client.name, host.name);
 const list = { action: 'list' };
 
-async function context(t, f) {
+async function context(t, f, withChat = true) {
   const ctx = new Context(), model = stores(), calls = [];
   t.after(() => ctx.fiber.dispose());
   const core = new SlotCore();
@@ -73,6 +73,8 @@ async function context(t, f) {
     scope: name === frame || name === 'settings.section' ? 'root' : 'session' }]));
   names.push('sidebar.session.action');
   children['sidebar.session.action'] = { kind: 'hoc', scope: 'root' };
+  children.main = { kind: 'keyed', scope: 'root' };
+  children['sidebar.panellist'] = { kind: 'list', scope: 'root' };
   for (const key of branding) children[key] = { kind: 'single', scope: 'root' };
   core.register({ name: 'root', children }, () => null);
   const original = () => null;
@@ -99,13 +101,20 @@ async function context(t, f) {
       dictionaries.set(lang, dict); return () => dictionaries.delete(lang); },
     bind: () => key => dictionaries.get('zh')?.[key] ?? key,
   });
-  ctx.provide('sessions', model.sessions); ctx.provide('layout', model.layout);
-  ctx.provide('uiSession', model.uiSession);
-  ctx.provide('uiSession.sessionStatus', model.uiSession.sessionStatus);
+  if (withChat) {
+    ctx.provide('sessions', model.sessions); ctx.provide('layout', model.layout);
+    ctx.provide('uiSession', model.uiSession);
+    ctx.provide('uiSession.sessionStatus', model.uiSession.sessionStatus);
+  }
   ctx.provide('connection', { ...model.connection, interactions: 'none', rpc: {
     open() { throw Error('unexpected stream'); },
     async call(prefix, endpoint, payload, signal) {
       assert.equal(prefix, '/api');
+      if (endpoint === 'dshomePlatform/run') {
+        assert.deepEqual(Object.keys(payload.args), ['request']);
+        calls.push(payload.args.request.action);
+        return f.carrier.call(prefix, endpoint, payload, signal, { id: 'local', principal: { kind: 'owner' }, signal });
+      }
       if (endpoint === 'dshomeProjectFiles/run') {
         assert.equal(Object.getPrototypeOf(payload.args), null);
         assert.deepEqual({ ...payload.args }, { agentId: 'A', cmd: { action: 'project' } });
@@ -188,7 +197,7 @@ test('source switch: SDK React renders one native pressed button with decorative
 test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior layer and restores it on unload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, core, theme, adopt, original } = await context(t, f);
-  assert.ok(client.inject.includes('theme'));
+  assert.deepEqual(client.inject, ['slots', 'connection', 'locale']);
   const key = '--dsw-alias-brand-primary';
   const previous = { light: 'gray', dark: 'silver' };
   const release = theme.overrideTokens('prior', { [key]: previous });
@@ -331,6 +340,45 @@ test('isolated package: optional writing view uses one SDK Gateway and Tool, fix
   assert.equal((await call({ ...open, book, chapter: 1, version: saved.chapter.version })).chapter.body, draft.body);
   await writeFile(join(root, '.novel-desk.json'), '{}');
   assert.equal((await call(open)).code, 'DISABLED');
+});
+
+test('global panel without chat: packed Client API, SDK Storage, guards, unload and remount', async t => {
+  const f = await fixture(t, host.apply);
+  f.sessions.clear(); f.agents.clear();
+  const { ctx, core, calls, dictionaries } = await context(t, f, false);
+  const launch = () => ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
+  const plugin = launch(); await plugin;
+  const panel = 'dshome-whale-platform';
+  const main = () => core.entriesOfSlot('main').filter(e => e.options.key === panel);
+  const side = () => core.entriesOfSlot('sidebar.panellist').filter(e => e.options.id === panel);
+  assert.equal(main().length, 1); assert.equal(side().length, 1);
+  assert.equal(side()[0].options.label(), '鲸鱼工作台中心');
+  assert.equal(dictionaries.get('en').platformName, 'Whale workbench center');
+  assert.equal(ctx.get('remote.dshomeWhale'), undefined);
+  const getApi = () => main()[0].component({}).props.api;
+  const api = getApi(); assert.equal(api, getApi());
+  const initial = await api.load();
+  assert.equal(initial.revision, 0); assert.deepEqual(initial.boards, []);
+  const app = { name: 'Isolated', modules: [{ key: 'm', kind: 'notes', title: 'Memo' }] };
+  const saved = await api.dispatch({ type: 'create', app }, initial.revision);
+  assert.equal(saved.revision, 1); assert.equal(saved.boards[0].app.name, app.name);
+  assert.equal(f.ctx.storageDomain.get('dshome_platform'), undefined);
+  assert.deepEqual(calls, ['load', 'dispatch']);
+  assert.equal((await f.ctx.dshomePlatform.run({ action: 'load' })).code, 'denied');
+  await assert.rejects(api.dispatch({ type: 'home' }, 0), { code: 'conflict' });
+  await assert.rejects(api.dispatch({ type: 'home' }, 1), { code: 'conflict' });
+  assert.deepEqual(calls, ['load', 'dispatch', 'dispatch']);
+  assert.deepEqual(await api.load(), saved);
+  await plugin.dispose();
+  assert.equal(main().length + side().length, 0);
+  assert.equal(ctx.get('remote.dshomePlatform'), undefined);
+  await assert.rejects(api.load(), { code: 'offline' });
+  await f.fiber.dispose(); assert.equal(f.ctx.get('dshomePlatform'), undefined);
+  await f.mount(host.apply);
+  const again = launch(); await again;
+  assert.notEqual(getApi(), api); assert.deepEqual(await getApi().load(), saved);
+  assert.equal(f.sessions.size + f.agents.size, 0);
+  await again.dispose();
 });
 
 test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, JSON, unload and reload', async t => {

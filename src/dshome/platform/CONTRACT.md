@@ -1,0 +1,37 @@
+# 鲸鱼工作台中心 · 集成接口
+
+适用 `dshome-plugin@0.5.0-preview.31-whale.1`、DSH `0.3.0-rc.4`。本目录是原包中的独立主面板，不是新包或另一个服务进程。仍由 `scripts/build-dshome.mjs` 一次构建双方，运行包保留原工具、会话工作台和工作区适配。未安装时不改变原有界面和数据。
+
+## 入口与生命周期
+
+- `entry/host.mjs` 注入 `typert`，调用 `applyPlatform(ctx)` 注册 `dshomePlatform/run`；会话工作台与项目文件在 `sessions` 可用时作为独立子作用域启动。新中心不注册模型工具，不通过会话、agent 或目录定位所有者。
+- `entry/client.mjs` 共享宿主 React、`slots`、`connection`、`locale`，复用 `mountRemote`，等待自己获得的命名空间租约。`main` 键及 `sidebar.panellist` 的 ID 均为 `dshome-whale-platform`，先注册主面板再展示入口。原工作台依赖齐备时其子作用域等待原两条 Remote 后再发布 UI。卸载释放各自注册和租约。
+- `createApi(ctx,t)` 返回 `{api,bind,hasUnsaved,dispose}`。`api` 在 Client 插件生命周期保持引用，`createCenter(React)` 生成的组件接收 `{api}`。`api.load()` 和 `api.dispatch(command,expectedRevision)` 返回完整状态，`api.ai(request,signal?)` 返回模型或流程结果；三者均为 Promise，失败以带 `code` 的错误拒绝。`available()` 只反映当前连接及租约，`subscribe(fn)` 监听其变化，`setDirty(key,boolean)` 标出本页未保存项，`t(key,fallback)` 取文案。
+- `centerSession(api)` 串行发送各台命令并管理重载屏障。`createDesk(React)` 接受 `{api,state,board,dispatch,active,onAssistant,registerFlush,reloadEpoch}`；`dispatch(command)` 由中心补充全局修订。模块保存队列按实例、有效项目、代次和内容修订检查；关闭、切项目等操作先处理待保存内容。工作区重新挂载时只可在匹配的现场恢复焦点，不把失焦当作持久化成功。
+
+## 传输、存储与权限
+
+`wire.mjs` 的 Typert direct 方法只有一个 JSON 参数 `request`，另由宿主提供取消信号。三种互斥形状：
+
+```js
+{ action: 'load' }
+{ action: 'dispatch', command, expectedRevision }
+{ action: 'ai', request: assistantRequest }
+```
+
+Host 只信任当前调用 `peer.principal.kind === 'owner'`，要求连接信号有效。没有调用上下文、其他身份、额外自报身份字段都不能读写。**每个 profile 只有一份 owner 目录**，项目名区分工作数据，不是身份、文件权限或用户隔离机制。中心不读取聊天场景，也不访问真实项目目录。
+
+`storageDomain` 使用 `dshome_platform` v1、single、`catalogs` 表、`owner` 键。每次事务在同一 Host 串行打开、读取、校验、必要时写入，关闭后才允许下一次；不支持多个宿主进程争用。同修订的并发写入至多一个成功。成功仅发布 `revision + 1`，写入回执不明时不自动重放。连接代次变化、冲突和未知结果需显式 `load`；迟到的旧读不能解除后设屏障。重读只核对，不以新版本号覆盖旧草稿。
+
+- [核心命令与状态](./core/README.md)：命令 JSON 限 1 MiB（UTF-8，正文保存含整个章节来源），目录含所有历史、项目分区与数据共 16 MiB。归档不清空。普通写入不代替集合的受限动作；不兼容的结构会创建新实例，定义回退不等同于数据快照。
+- [可分享应用定义](./apps/README.md)：最多 32 个模块、64 KiB；有记录集合使用 v2，否则 v1。导入、模板、生成、组合均应先审阅，再显式创建。分享不含业务数据、绑定或授权，但名称、标题、字段、动作和公式均为可读内容。
+
+## 模型边界
+
+`createAI(ctx)` 在 Host 侧按需使用宿主 `llm`，单次模型请求不占用目录事务。`models` 列出可用项；`design` 只返回经校验的裸定义预览；`grant`、`status`、`ask`、`stop`、`revoke` 管理建议流程。`createAssistant(React)` 收到 `{state,board,moduleKey,api,dispatch,onClose}`；可保存配方，不能把配方当授权。授权和任务仅在宿主内存，重启失效。
+
+每次接力至多五个不重复端点，同一有效项目，手动发起。各步复核授权、端点、内容戳和模型；不执行工具，不自动写回。若选择附带内容，Host 自行重算同项目内允许披露的摘录，不采信客户端文本作为摘录。内容会传至选定模型并可能随上一步建议继续传递；取消不能收回已经发送的请求。
+
+## 验收入口
+
+在有锁定依赖的隔离副本中，按 [离线复核说明](../../../docs/DSHOME-C.md) 使用 Node 24 和安装版 SDK。`node --test "test/platform-*/*.test.mjs"` 检查纯逻辑及边界；`node test/dshome/entry/package.mjs` 双构建、拒绝越界依赖，并验证打包后无聊天挂载、原入口兼容与释放；`node test/platform-acceptance/run.mjs <临时候选包> <临时原版包>` 用四个独立进程依次执行原版写入、候选操作、原版回退、候选重读。测试只用合成样例、隔离目录与离线模型适配器，不代表实机视觉、在线模型、实际安装或真实用户数据迁移已验收。

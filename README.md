@@ -1,6 +1,10 @@
 # DSHOME-Plugin
 
-## 当前预览：0.5.0-preview.30-novel.1（可选本地小说创作）
+## 当前候选：0.5.0-preview.31-whale.1（独立鲸鱼工作台中心）
+
+全局侧栏进入鲸鱼工作台中心；原聊天工作台保留。候选包面向 DSH 0.3.0-rc.4，只用 `node scripts/build-dshome.mjs <不存在的仓外绝对目录>` 构建，根目录的旧 `build` 脚本不是此包入口。见[使用及回退](docs/DSHOME-C.md)与[集成契约](src/dshome/platform/CONTRACT.md)。未安装、未部署。
+
+## 上版：0.5.0-preview.30-novel.1（可选本地小说创作）
 
 原生工作台新增按本地项目启用的「小说创作」视图。普通离线构建不包含本地 Python 适配器，不激活书库工具；定向构建只读取已审定的两份模块，不携带作品、席位映射或个人路径。见[构建与回退](docs/DSHOME-C.md)。
 
