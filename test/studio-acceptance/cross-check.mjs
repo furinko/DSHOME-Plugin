@@ -1,5 +1,6 @@
 // Run explicitly with `node --test test/studio-acceptance/cross-check.mjs`.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -134,7 +135,12 @@ test('scripted maker tools: real mapped workbook, invalid citation, unconfirmed 
     await call('workbench_submit',{},false);
     await call('workbench_simulate',{data:mineData,actions:[tweak],expect:[{table:'layer',id:'s1',field:'net',value:14}]});
     await call('workbench_compare',{expect:[{table:'layer',id:'5',field:'net',value:14}]},false);
-    await call('workbench_compare',{expect:[{table:'layer',id:'5',field:'net',value:11}]});
+    const expect=[{table:'layer',id:'5',field:'net',value:11}];
+    const missing=await call('workbench_compare',{expect},false);
+    assert.match(missing.error,/correction/);
+    const correction='误将模拟调价后的试算值作为源记录预期，按未调价原始单价重新手算。';
+    const corrected=await call('workbench_compare',{expect,correction});
+    assert.equal(corrected.passed,1);
     await call('workbench_validate');
     await call('workbench_submit');
   };
@@ -142,9 +148,32 @@ test('scripted maker tools: real mapped workbook, invalid citation, unconfirmed 
   await assert.rejects(runMaker({}, {...req,runAgent:async()=>({text:'done'})}),{code:'INCOMPLETE'});
   const {kind,draft}=await runMaker({}, {...req,runAgent});
   assert.equal(kind,'draft');
+  assert.ok(draft.warnings.some(w=>/更正.*预期.*独立核对/.test(w)),'corrected expectation must remain visible for independent review');
   assert.equal(draft.definition.views[3].title,'净收益曲线');
   assert.equal(draft.evidence[0].line,1);
   assert.equal(draft.bindings.ore.sheet,'售价');
   const {evaluate}=await engine();
   assert.deepEqual(evaluate(draft.definition,draft.data).rows.layer.map(r=>r.net),[11,-1,33,null]);
+}));
+
+test('refresh A accepts only an owned pristine fixture and invalidates the original source',()=>run(async(f,open)=>{
+  const refresh=root=>{
+    const child=spawnSync(process.env.STUDIO_QA_PYTHON,['-I','-B','-X','utf8',join(import.meta.dirname,'workbook.py'),'--refresh-a',root],{
+      cwd:f.root,timeout:20000,windowsHide:true,stdio:'inherit',
+    });
+    if(child.error) throw child.error;
+    return child.status;
+  };
+  const src=await open(f.mine), path='核算.xlsx';
+  const original=await src.run({action:'inspect',path});
+  assert.equal(refresh(f.mine),2,'must pass the scratch root, not an arbitrary directory');
+  await withScratch(async empty=>{ assert.equal(refresh(empty),2,'ownership marker alone is insufficient'); });
+  assert.equal(await src.verify(),true);
+  assert.equal(refresh(f.root),0);
+  await assert.rejects(src.verify([original.receipt]),{code:'STALE'});
+  const fresh=await open(f.mine);
+  const result=await fresh.run({action:'sample',path,sheet:'售价'});
+  assert.deepEqual(result.rows,[{代码:'cu',单价:7},{代码:'ni',单价:null},{代码:'fe',单价:1}]);
+  assert.equal(refresh(f.root),2,'must refuse to replace an already changed source');
+  assert.equal(await fresh.verify(),true);
 }));

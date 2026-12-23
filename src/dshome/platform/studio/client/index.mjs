@@ -38,7 +38,7 @@ export function createStudio(React) {
     React.useLayoutEffect(() => { ref.current?.focus(); }, [pending]);
     return h('div', { className: 'wsc-confirm', role: 'group', 'aria-label': t(pending.label),
       onKeyDown: e => { if (e.key === 'Escape') { e.preventDefault(); cancel(); } } },
-    note(t('DiscardHint')), btn(t('Keep'), cancel, false, '', { ref }),
+    note(t(pending.hint || 'DiscardHint')), btn(t('Keep'), cancel, false, '', { ref }),
     btn(t(pending.label), () => { cancel(); pending.action(); }, false, 'danger'));
   }
   function Panel({ shared, tab }) {
@@ -52,7 +52,7 @@ export function createStudio(React) {
       if (current.instance === s.instance && current.valid !== value) tab.set({ valid: value });
     }, [tab, s.instance]);
     const x = { ...shared, tab, active: visible, s, validity: valid,
-      ask: (label, action) => tab.set({ guard: { label, action } }) };
+      ask: (label, action, hint) => tab.set({ guard: { label, action, hint } }) };
     const goBack = () => isDirty(s) ? x.ask('Discard', tab.reset) : tab.reset();
     const Component = s.job ? Job : components[s.page];
     const showStop = ['start', 'refresh', 'revise', 'bind'].includes(s.busy);

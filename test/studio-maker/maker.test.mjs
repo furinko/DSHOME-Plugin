@@ -72,7 +72,9 @@ test('mechanical source, row IDs, locator, verified rule line and reproducible c
     await call('data_cite',{...cite,line:2},false);
     await call('data_cite',{...cite,line:1});
     await call('workbench_compare',{expect:[{table:'orders',id:'A-1',field:'cost',value:99}]},false);
-    await call('workbench_compare',{expect:[{table:'orders',id:'A-1',field:'cost',value:16}]});
+    const corrected = [{table:'orders',id:'A-1',field:'cost',value:16}];
+    await call('workbench_compare',{expect:corrected},false);
+    await call('workbench_compare',{expect:corrected,correction:'根据已读取的规则重新手算。'});
     await submit(call);
   },{source});
   assert.equal(result.kind,'draft');
@@ -84,6 +86,8 @@ test('mechanical source, row IDs, locator, verified rule line and reproducible c
   assert.equal(d.evidence[0].line,1);
   assert.deepEqual(d.assumptions,[]);
   assert.match(d.checks.join(' '),/预期一致/);
+  assert.match(d.warnings.join(' '),/更正/);
+  assert.doesNotMatch(d.warnings.join(' '),/重新手算/);
   assert.equal(await source.verify([d.bindings.orders.receipt,d.evidence[0].receipt]),true);
 });
 

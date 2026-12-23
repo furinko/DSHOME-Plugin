@@ -7,6 +7,8 @@ import { missingInputs } from '../portable/inputs.mjs';
 import { resolveRefresh } from '../store/resolve.mjs';
 import { caption, definitionChanges, measure } from './forms.mjs';
 
+export const hasAuthoringNotes = draft => [draft.warnings, draft.assumptions, draft.checks].some(list => list?.length);
+
 export function preview(React, ui) {
   const { h, row, stack, box, heading, btn, note, field, area, summary, progress, Paged } = ui;
   const Views = createStudioViews(React);
@@ -26,6 +28,7 @@ export function preview(React, ui) {
     diff.length > 0 && summary(`${t('ChangeSet')} · ${diff.length}`, h(Paged, { items: diff, t,
       render: change => summary(`${t(change.kind)} · ${change.label} (${change.key})`,
         stack(change.before && item(change.before), change.after && item(change.after))) }), diff.some(d => d.kind === 'remove')),
+    hasAuthoringNotes(draft) && box('flag', t('StaticNotes')),
     group('Warnings', draft.warnings, true), group('Assumptions', draft.assumptions, true),
     summary(t('Provenance'), stack(!bindings.length && !draft.evidence?.length && note(t('NoEvidence')),
       ...bindings.map(([table, source]) => summary(`${table} · ${source.path} · ${source.sheet}`, item(source))),
@@ -51,7 +54,7 @@ export function preview(React, ui) {
     const { locale, tab, s, validity } = x;
     const instance = s.instance;
     return h(Views, { key: instance, draftOwner: tab, instance, definition: draft.definition, data, locale, sources: draft, baseline,
-      readOnly, busy: !!s.busy || !!s.pending || s.stale || scenarioBusy(s),
+      readOnly, hideAuthoringNotes: true, busy: !!s.busy || !!s.pending || s.stale || scenarioBusy(s),
       ...(!readOnly && { onValidityChange: validity, onAction: (action, next) => tab.action(instance, action, next) }),
       ...(desk && { ui: s.ui, onUiChange: ui => { if (tab.read().instance === instance) tab.set({ ui }); } }) });
   }
@@ -59,22 +62,25 @@ export function preview(React, ui) {
     const { t, s, tab } = x, { job, form } = s;
     const question = job.status === 'question';
     return stack(question ? stack(heading(t('Question')), box('text', job.question)) : note(t('ReviseLabel')),
+      !question && box('flag', t('ReviseRisk')),
       field(t('Reply'), area(form.reply, reply => tab.amend({ reply }), { rows: 3, maxLength: 4000 })),
-      note(t('FollowupScope')), row(btn(t(question ? 'Answer' : 'Revise'), () => tab.revise(form.reply), !form.reply.trim() || !!s.trial || !s.valid || s.stale, 'primary')));
+      note(t('FollowupScope')), note(t('Budget')), row(btn(t(question ? 'Answer' : 'Revise'), () => tab.revise(form.reply), !form.reply.trim() || !!s.trial || !s.valid || s.stale, 'primary')));
   }
   function Job({ x }) {
     const { s, t, tab } = x, { job, page, board, form } = s;
     const { events = [], draft, refresh, status } = job;
     const base = React.useMemo(() => refresh ? resolveRefresh(refresh, s.resolutions) : draft?.data,
       [refresh, s.resolutions, draft]);
-    const log = events.length > 0 && summary(`${t('JobLog')} · ${events.length}`,
-      h('ol', { className: 'wsc-log', reversed: true }, [...events].reverse().map((e, i) => h('li', { key: events.length - i }, e.message))), status === 'running');
+    const log = ui.log(t, events, status === 'running');
     if (s.stopFailed && !s.busy) return box('form', heading(t('StopFailed')), btn(t('RetryStop'), tab.stop, false, 'danger'));
     const activity = t(page === 'bind' ? 'Binding' : page === 'refresh' ? 'Reading' : 'Running');
     if (status === 'running') return box('form', box('hero', heading(activity),
+      page === 'create' && note(t('Budget')),
       !s.stalled && progress(activity), h('div', { role: 'status' }, events.at(-1)?.message),
       row(btn(t(s.expired ? 'BackForm' : 'Stop'), tab.stop, false, 'danger'), s.stalled && !s.expired && btn(t('RetryPoll'), tab.poll))), log);
     if (status === 'question') return box('form', box('hero', h(Followup, { x }), btn(t('Stop'), tab.stop)), log);
+    if (status === 'failed' && s.lastFailure) return box('form', heading(t('Failed')),
+      row(btn(t('BackForm'), tab.stop)), ui.failedRun(t, s.lastFailure));
     if (status !== 'ready' || !draft) return box('form', heading(t(status === 'stopped' ? 'Stopped' : 'Failed')),
       h('div', { role: 'alert' }, job.error), log, btn(t('BackForm'), tab.stop));
     if (s.amendment) return stack(row(heading(t('EditDraft')), box('grow'),
@@ -86,10 +92,13 @@ export function preview(React, ui) {
     const missing = portable ? missingInputs(draft.definition) : [];
     const readonly = portable && draft.definition.tables.some(table => !table.scan && (table.readonly || table.fields.some(f => f.readonly && !f.formula)));
     return stack(box('card', row(heading(draft.definition.name), note(t('Preview')), box('grow'),
-      btn(t('DropDraft'), () => x.ask('DropDraft', tab.stop)),
+      refresh ? btn(t('CancelRefresh'), () => x.ask('CancelRefresh', () => tab.cancelRefresh(s.instance), 'CancelRefreshHint'))
+        : btn(t('DropDraft'), () => x.ask('DropDraft', tab.stop)),
+      refresh && btn(t('EditRefresh'), () => x.ask('EditRefresh', () => tab.editRefresh(s.instance), 'EditRefreshHint'), false, 'plain'),
       !refresh && btn(t('EditDraft'), tab.editDraft, !s.valid || !!s.trial || !!form.reply.trim() || s.stale),
       btn(t(refresh ? 'ApplyRefresh' : board ? 'Apply' : 'Confirm'), tab.confirm,
         unresolved || !s.valid || !!s.trial || !!form.reply.trim() || s.stale, 'primary')),
+    refresh && note(t('RefreshNotes')),
     note(t('Trial')), (!s.valid || s.trial) && row(btn(t('ResetTrial'), tab.untrial), note(t('InvalidApply'))),
     s.stale && box('flag', t('ExpiredDraft')), portable && note(t('BindHint')),
     missing.length > 0 && box('flag', t('NoInput') + missing.map(table => table.label).join(' · ')),

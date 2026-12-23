@@ -63,7 +63,7 @@ export function authoring(React, ui) {
       return box('form', box('hero', heading(t('Review')), h('b', null, t('PromptSent')), box('text', prompt),
         note(`${t('Model')} · ${model} / ${provider}`), note(`${t('Project')} · ${s.board?.project || form.project.trim() || t('Unbound')}`),
         root ? stack(h('strong', null, root), note(t('FolderScope'))) : h('strong', null, t('NoFiles')),
-        s.board && note(t('ReviseScope')), note(t('Privacy')), note(t('Lease')),
+        s.board && note(t('ReviseScope')), note(t('Privacy')), note(t('Budget')), note(t('Lease')),
         box('card', row(btn(t('Preflight'), tab.preflight, !!s.busy), s.busy === 'preflight' && btn(t('Cancel'), tab.clearPreflight)),
           note(t('PreflightHint')), s.busy === 'preflight' && h('div', { role: 'status' }, t('PreflightBusy'), progress(t('PreflightBusy'))),
           s.readiness && (s.readiness.ok ? h('div', { role: 'status', className: 'wsc-status' }, t('PreflightReady')) :
@@ -74,7 +74,8 @@ export function authoring(React, ui) {
     return box('form', box('hero', note(t('Builder')), heading(t(s.board ? 'Modify' : 'Prompt')),
       area(form.prompt, prompt => tab.amend({ prompt, ...(!form.explicitRoot && { root: suggestFolder(prompt) }) }), {
         'aria-label': t('Prompt'), rows: 5, maxLength: 4000, placeholder: t(s.board ? 'AmendHint' : 'Hint'), 'data-whale-focus': 'studio-request',
-      }), folder(x, false), note(t('PathHint')), box('grid', project(x), field(t('Model'),
+      }), s.lastFailure && ui.summary(t('PreviousRun'), ui.failedRun(t, s.lastFailure, true)),
+      folder(x, false), note(t('PathHint')), box('grid', project(x), field(t('Model'),
         !choices ? progress(t('Models')) : select(index, [[-1, t('Choose')], ...choices.map((m, i) => [i, `${m.name || m.model} · ${m.provider}`])],
           value => tab.amend({ model: choices[Number(value)] || null }, false)))),
       choices && !choices.length && note(issue || t('NoModel')),

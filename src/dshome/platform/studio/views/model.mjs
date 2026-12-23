@@ -137,3 +137,24 @@ export function labelOf(field,units) {
   const u = units?.[field.key] ?? field.unit;
   return field.label + (u ? ` · ${u}` : '');
 }
+
+// Some accessibility bridges expose only the output's name, not its text child.
+export function outputProps(value,field,units,locale) {
+  const children = textOf(value,field,locale);
+  const spoken = value == null || children === '' ? translate(locale)('空值','No value') : children;
+  return {children, title:field.formula, 'aria-label':`${labelOf(field,units)}: ${spoken}`};
+}
+
+export function authoringNotes(sources,locale,hideAuthoringNotes=false) {
+  if (hideAuthoringNotes || !sources) return [];
+  const t = translate(locale);
+  const suffix = t('制作时说明，非实时','At creation, not live');
+  return [
+    ['assumptions',t('试算假设 · 非项目事实','Assumptions · not source facts')],
+    ['warnings',t('待核对','Review')],
+    ['checks',t('校验说明','Checks')],
+  ].flatMap(([key,label])=>{
+    const messages = sources[key]?.filter(v=>typeof v==='string' && v);
+    return messages?.length ? [{key,title:`${label} · ${suffix}`,messages}] : [];
+  });
+}

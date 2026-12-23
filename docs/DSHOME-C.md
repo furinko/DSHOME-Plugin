@@ -1,4 +1,4 @@
-# DSHOME · 工作台（0.5.0-preview.33-whale.4）
+# DSHOME · 工作台（0.5.0-preview.33-whale.5）
 
 这是给 **DSH 0.3.0-rc.4** 的一个原生包 `dshome-plugin`，不是另一套聊天客户端，也不需要安装独立鲸鱼包。仅限这个宿主版本；不能用版本豁免冒充兼容。本文说明设计范围和验证路径，不代表已安装或已完成实机验收。
 
@@ -10,7 +10,13 @@
 
 制作环境自检只核对本机是否已登记所选服务商、模型标识格式是否正确，以及独立会话和工具环境是否兼容。自检不查询远程模型目录、不调用模型，也不传项目名、目录路径或制作要求。通过自检不代表所选模型可用，也不授予读取目录的权限；开始制作时才会核验具体模型。
 
-一次自动制作最多 24 步，工具调用总计最多 64 次。第 24 步只允许文字回复。助手需要在此前明确提交通过校验的预览，或在关键资料不足时向你提问。试算和校验都不等于提交。若达到上限仍未完成，制作会停止，不会自动保存或重试。你可以缩小本次需求后重新制作，或改用手工设计。预览仍需由你确认后才会保存。
+每轮自动制作最多 24 步、64 次工具调用。助手最迟须在第 23 步提交通过校验的草案或向你提问，第 24 步只作答。试算和校验都不等于提交。若达到上限仍未完成，制作会停止，不会自动保存或重试。失败记录只保留在当前标签内，关闭标签或重新制作前请记下需要保留的信息。
+
+预览不等于保存。如果想保留当前草案，请先确认创建或应用修改，再从工作台选择「交给助手修改」。直接在草案上继续制作时，新一轮失败可能导致草案无法恢复，已保存的工作台不受影响。若提示授权已失效，请返回核对范围并重新授权。
+
+刷新项目数据时，请按本次差异和表格核对。假设、提醒和验算记录是制作时说明，不会随数据刷新。选「取消刷新，返回工作台」并确认，将放弃本次刷新预览、冲突选择和试调，已保存版本不变。若要更换目录，请返回修改目录并重新授权。
+
+指标和只读字段的无障碍名称包含字段名、可用单位和当前显示值。空值标为「空值」，与数值 0 区分。
 
 启动台并列展示新版和旧版工作台。「旧版模板」「导入旧版包」仍创建旧版台，旧台的「管理 → 预览升级副本」不替换原台。未配置模型不影响手工编辑。断开连接、旧版本冲突或保存结果不明时先核对最新状态，不能自动重发。刷新、重载、关闭或回退前请保存编辑。回退时按原安装过程恢复 32，不并行加载两个同名包；32 只访问旧版目录，不会编辑新版台。保留新版存储后可切回 33 核对。
 
@@ -104,16 +110,45 @@
 
 在独立源码副本中用已核对的 Node 24、pnpm 11、esbuild 0.25.12、acorn 8.15.0、Zod 4.4.3、`@deepseek-ai/dsh-typert-protocol` 0.2.1-rc.2。没有在线安装步骤。不要使用根构建；下列 `node` 命令可统一用 `pnpm --config.verify-deps-before-run=false --config.offline=true --config.ignore-scripts=true exec node` 运行。SDK 路径由 `DSH_SDK_ROOT` 或宿主提供的 `DSH_INSTALL_DIR` 指向安装版 SDK；ASAR 还需宿主提供 `DSH_NODE_EXECUTABLE`。普通 Node 无法读取 ASAR 时，保留 `DSH_INSTALL_DIR`，用桌面可执行文件的 `ELECTRON_RUN_AS_NODE=1` 模式分别执行 `test/dshome/theme/theme.test.mjs`、`test/dshome/side/focus.test.mjs` 和 `test/dshome/progress/progress.test.mjs`，不要把跳过算通过。
 
+从含 `test/` 的源码根目录运行，不在解包目录运行。下列尖括号表示需替换的路径，含空格时加引号。桌面 ASAR 环境保留 `DSH_INSTALL_DIR` 和 `DSH_NODE_EXECUTABLE`，两者缺一不可；不要将 `DSH_SDK_ROOT` 指向普通 Node 无法读取的 ASAR 内部目录。制作区交叉对账还需将 `STUDIO_QA_PYTHON` 设为已核实的 Python 可执行文件绝对路径，环境须已有 `xlsxwriter` 和 `openpyxl`。
+
 ```sh
 node --test test/dshome/entry/entry.test.mjs
 node --test "test/platform-*/*.test.mjs"
-node --test test/dshome/*/*.test.mjs
+node --test "test/dshome/*/*.test.mjs"
+node --test "test/studio-*/*.test.mjs"
+node --test test/studio-acceptance/cross-check.mjs
 node test/dshome/data/run-sdk.mjs
 node test/dshome/adapters/run-sdk.mjs
 node test/dshome/entry/package.mjs
-node scripts/build-dshome.mjs <全新仓外绝对目录>
+```
+
+从最后一条输出的临时目录核对 `A`、`B` 和 `checksums.json`，以下候选路径用该目录下已审核的 `A` 绝对路径。只测当前模式切换与重开时，`platform-mode` 只传候选目录。与旧版对照时注意顺序：前两条候选在前，制作区升级则是 **32 在前、候选在后**。最后一条的第二个参数若换成 `--smoke32`，只验证 32 基线，不验证升级。
+
+```sh
 node test/platform-acceptance/run.mjs <TEMP下的候选包> <TEMP下的原版0.5.0-preview.30-novel.1包>
 node test/platform-mode/run.mjs <TEMP下的候选包> <TEMP下的31包>
+node test/studio-acceptance/upgrade.mjs <TEMP下已核哈希的32-whale.1绝对目录> <TEMP下已审核的33候选绝对目录>
+```
+
+在独立 PowerShell 进程中用安装版 Electron 的 Node 模式逐项复核。常规 Node 在 ASAR 环境跳过的制作区存储用例须在这里补跑。最后一条把 `$candidate` 设为上述候选目录绝对路径；三个开关仅选择本地夹具，不会切换桌面、推送或调用真实模型。该入口验证打包的 Host，不验证实际界面或读屏效果。
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE = '1'
+& $env:DSH_NODE_EXECUTABLE test/studio-store/sdk.test.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-agent/sdk-proof.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-hostproof/run.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-hostproof/readiness.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-hostproof/published-scope.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-hostproof/budget.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-hostproof/recovery.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-hostproof/bundle-loop.mjs $candidate --desktop --published --budget
+```
+
+核对上述结果后，回到普通 Node 环境独立构建，不把试验包直接用作安装源：
+
+```sh
+node scripts/build-dshome.mjs <全新仓外绝对目录>
 ```
 
 独立构建只读新入口、必要的原纯模块和静态资源，在内存完成依赖和语法检查后独占创建目录，清单最后写；父目录须已存在，名称不能是已有目录。输出仅含一个 insert、Host ESM、Client 惰性共享 React 工厂、图标、中英展示信息、说明、许可证和包清单。对两个新目录逐文件核对 SHA-256。测试输出仅供隔离复核，不是安装源。SDK 夹具会对临时项目文件和合成场景执行读写，验证原双 Remote 与独立 `dshomePlatform/run` 的启动、释放、重挂和权限边界，不等于实际模型、浏览器、界面或安装测试。四进程验收依次以旧版建样本、候选写入、旧版回退、候选重开，模型响应由合成适配器提供。

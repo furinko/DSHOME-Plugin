@@ -71,6 +71,9 @@ const table = field('已定义表的 key。');
 const receipt = field('本次工具实际返回的 receipt，不可自填。');
 const search = {path, query, ...position};
 const paging = {path,sheet,columns:list(field('源列名'),128),where:{...map,description:'源字段等值条件。'},...position};
+const expect = list({type:'object',properties:{table,id:field('记录 _id 字符串。'),field:field('目标字段 key。'),value:{description:'独立预期标量或 null。'}},
+  required:['table','id','field','value'],additionalProperties:false},32);
+const correction = field('仅当发现原预期有误并更改同一场景同一格的预期时，明确说明更正依据；不含项目内容。');
 export const sourceSpecs = [
   ['project_list','列出目录的直接子项。',{path,...position},[],'list'],
   ['project_find','按名称或相对路径递归查找。',search,['query'],'find'],
@@ -86,14 +89,14 @@ export const sourceSpecs = [
 ];
 export const designSpecs = [
   ['workbench_inspect','读取可用设计语法与当前草案定义；不含旧台记录。按 nextOffset 继续。',{part:{type:'string',enum:['guide','definition']},offset:index,limit:{type:'integer',minimum:1,maximum:7000,default:4000}},[]],
-  ['workbench_define','提出完整 v3 定义，不接收业务数据、授权或来源。已有草案优先局部修改。',{definition:map},['definition']],
+  ['workbench_define','提出完整 v3 定义；失败不留半成品，须修正后重提。',{definition:{...map,description:'{version:3,name,tables,views,layout?,actions?,extensions?}，精确语法见 workbench_inspect 的 guide。定义内不放记录。'}},['definition']],
   ['workbench_patch','局部原子修订定义；路径 /views/0/title，数组尾新增用 /views/-。',{changes:list({type:'object',properties:{op:{type:'string',enum:['add','replace','remove']},path:field('从定义根开始。'),value:{}},required:['op','path'],additionalProperties:false},64)},['changes']],
   ['workbench_layout','仅更新布局。',{layout:{...map,description:'{columns,items:[{view,span}]} 包含全部视图。'}},['layout']],
   ['workbench_simulate','仅在隔离的合成行上执行交互并试算；可按目标格断言，不持久化。',{
-    data:{...map,description:'表 key → 行数组，行含 _id。不得当作真实项目数据。'},actions:list(map,16),expect:list(map,32),
+    data:{...map,description:'表 key → 行数组，每行含 _id 字符串及原始字段，不含公式列。不会自动填入真实记录。'},actions:list(map,16),expect,correction,
   },[]],
   ['workbench_compare','将已映射数据的实际计算结果与独立预期值比较，不写入。',{
-    expect:{...list(map,32),description:'[{table,id,field,value}]，id 为主键字符串，无主键为从 1 起的序号字符串。'},
+    expect:{...expect,description:'id 为主键字符串，无主键为从 1 起的序号字符串。不同表可一起核验。'},correction,
   },['expect']],
   ['workbench_validate','单独预检当前版本，不会交付。通过后直接 workbench_submit({})；只需最终校验时可直接用 workbench_submit({validate:true})。',{},[]],
   ['workbench_ask','只有关键歧义或资料不足时才向用户提出一个具体问题；结束本轮，不提交工作台。',{question:field('简述冲突与建议，最多 500 字单行。')},['question']],

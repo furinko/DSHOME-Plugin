@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEngine, selectedRow, viewRows, actionEnabled } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { prepare, reference, locateIssue, createStudioViews } from '../../src/dshome/platform/studio/views/index.mjs';
-import { fieldAction, cellInfo } from '../../src/dshome/platform/studio/views/model.mjs';
+import { authoringNotes, fieldAction, cellInfo, outputProps } from '../../src/dshome/platform/studio/views/model.mjs';
 import { chartModel } from '../../src/dshome/platform/studio/views/chart.mjs';
 
 const table={key:'lines',label:'Lines',primary:'key',fields:[
@@ -69,4 +69,30 @@ test('unsupported extension and executable definition fields are rejected before
     assert.throws(()=>createEngine(d));
   }
   assert.throws(()=>prepare(createEngine(definition),definition,{...data,sweep:[]},{}),{code:'READONLY'});
+});
+
+test('formula output names include derived units and displayed values without changing visible text or help', () => {
+  const f={key:'net',label:'净收益',type:'number',precision:2,formula:'qty * price - cost'};
+  const def={version:3,name:'Output',tables:[{key:'t',label:'Records',fields:[
+    {key:'qty',label:'Quantity',type:'number'}, {key:'price',label:'Price',type:'number',unit:'币'},
+    {key:'cost',label:'Cost',type:'number',unit:'币'},f,
+  ]}],views:[{key:'grid',kind:'table',table:'t',title:'Grid'}]};
+  const {rows,units}=createEngine(def).evaluate({t:[2,0,1,null].map((qty,i)=>({_id:String(i),qty,price:3,cost:3}))});
+  assert.deepEqual(rows.t.map(row=>outputProps(row.net,f,units.t,'zh-CN')),
+    ['3.00','-3.00','0.00','—'].map(children=>({children,title:f.formula,'aria-label':`净收益 · 币: ${children==='—'?'空值':children}`})));
+  assert.equal(outputProps(null,f,units.t,'en')['aria-label'],'净收益 · 币: No value');
+  assert.equal(outputProps(false,{key:'ok',label:'OK'},null,'en')['aria-label'],'OK: No');
+});
+
+test('only static authoring notes are optional; standalone labels distinguish them from live issues and sources',()=>{
+  const sources={assumptions:['A'],warnings:['W'],checks:['C'],evidence:[{path:'rules.md'}],
+    bindings:{lines:{fields:{cost:'Amount'},firstRow:2,path:'data.csv'}}};
+  const notes=authoringNotes(sources,'zh');
+  assert.deepEqual(notes.map(n=>n.messages),[['A'],['W'],['C']]);
+  assert.ok(notes.every(n=>n.title.includes('制作时说明，非实时')));
+  assert.ok(authoringNotes(sources,'en').every(n=>n.title.includes('not live')));
+  assert.deepEqual(authoringNotes(sources,'zh',true),[]);
+  assert.equal(cellInfo(table,data.lines[0],table.fields[2],data,sources).path,'data.csv');
+  assert.deepEqual(sources.evidence,[{path:'rules.md'}]);
+  assert.equal(prepare(createEngine(definition),definition,data,{}).result.issues[0].code,'DIV_ZERO');
 });

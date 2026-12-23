@@ -1,5 +1,5 @@
 import { createEngine, viewVisible, viewRows } from '../engine/index.mjs';
-import { arrange, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, translate } from './model.mjs';
+import { arrange, authoringNotes, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, translate } from './model.mjs';
 import { createCard } from './cards.mjs';
 import { css } from './style.mjs';
 
@@ -41,14 +41,12 @@ function attempt(fn) {
 export function createStudioViews(React) {
   const {createElement:h,useLayoutEffect,useState,useMemo,useRef} = React;
   const Card = createCard(React);
-  function Notes({values,title}) {
-    const messages=values?.filter(v=>typeof v==='string' && v);
-    if (!messages?.length) return null;
+  function Notes({messages,title}) {
     return h('details',{className:'wsv-inset'},h('summary',null,title,' · ',messages.length),
       h('ul',null,messages.map((text,i)=>h('li',{key:i},text))));
   }
   return function StudioViews({definition,data,ui:controlled,onUiChange,onAction,onValidityChange,locale='zh',
-    busy=false,readOnly=false,baseline,compare=false,sources,extensions,draftOwner,instance}) {
+    busy=false,readOnly=false,baseline,compare=false,sources,hideAuthoringNotes=false,extensions,draftOwner,instance}) {
     const t = translate(locale);
     const [local,saveUi] = useState(()=>tabDraft(draftOwner,instance)?.ui || {});
     const ui = controlled ?? local;
@@ -98,9 +96,7 @@ export function createStudioViews(React) {
       pending && h('div',{className:'wsv-inset wsv-inline',role:'status'},finish,
         h('button',{type:'button',onClick:()=>root.current?.querySelector('[data-draft] :is(input,select,textarea,button):not(:disabled)')?.focus()},t('返回输入','Return to input')),
         h('button',{type:'button',onClick:()=>saveDraft(null)},t('放弃输入','Discard input'))),
-      h(Notes,{values:sources?.assumptions,title:t('试算假设 · 非项目事实','Assumptions · not source facts')}),
-      h(Notes,{values:sources?.warnings,title:t('待核对','Review')}),
-      h(Notes,{values:sources?.checks,title:t('校验说明','Checks')}),
+      authoringNotes(sources,locale,hideAuthoringNotes).map(({key,title,messages})=>h(Notes,{key,title,messages})),
       result.issues.length>0 && h('details',{className:'wsv-inset wsv-problems'},
         h('summary',null,`${t('计算提示','Calculation issues')} · ${result.issues.length}`),
         h('ul',null,result.issues.map((issue,i)=>h('li',{key:i},

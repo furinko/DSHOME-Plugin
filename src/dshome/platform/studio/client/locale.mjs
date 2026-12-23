@@ -21,7 +21,8 @@ const agentStageEn = {
   'WH-A-SCHEMAS': 'Unexpected tool declarations after assembly.',
   'WH-A-INBOX': 'Additional session input detected.',
   'WH-A-TURN': 'Unexpected session turn.',
-  'WH-A-STEP': 'Unexpected studio step.',
+  'WH-A-STEP': 'Unexpected studio step sequence.',
+  'WH-A-LIMIT': 'The investigation limit was reached without a usable draft.',
   'WH-A-ROUTE': 'Model selection mismatch.',
   'WH-A-STEP-TOOLS': 'Studio tools changed during execution.',
   'WH-A-MESSAGES': 'Unexpected studio context.',
@@ -43,6 +44,14 @@ const labels = {
   Bind: ['手工绑定来源', 'Bind a source'],
   BindHint: ['确认建台后，可手工为符合条件的空表绑定来源，或选择「交给助手修改」，指定目录和要填充的空表。', 'After creation, bind eligible empty tables manually, or use the assistant with a folder and a list of tables to populate.'],
   FollowupScope: ['继续即允许所选模型查看当前草案定义，包括手工修改的字段、公式和默认值，不附带工作台记录。', 'Continuing lets the selected model inspect this draft’s definition, including manual field changes, formulas and defaults. Workbench records are not attached.'],
+  Budget: ['每轮最多 24 步、64 次工具调用。助手最迟须在第 23 步提交草案或提问，第 24 步只作答。', 'Each round allows up to 24 steps and 64 tool calls. The assistant must submit a draft or ask a question by step 23. Step 24 is for the final response only.'],
+  ReviseRisk: ['若要保留当前草案，请先确认创建或应用修改，再从工作台选择「交给助手修改」。新一轮制作若失败，当前草案可能无法恢复。已保存的工作台不受影响。', 'To keep this draft, create the workbench or apply the changes first, then choose “Revise with the assistant” from the workbench. If the next round fails, this draft may be unrecoverable. Previously saved workbenches are unaffected.'],
+  LimitReason: ['助手用尽了本轮的步骤或工具调用次数（最多 24 步、64 次工具调用），未能提交可用草案。可缩小范围，例如只指定一张表和一个目标。', 'The assistant ran out of steps or tool calls (up to 24 steps and 64 calls per round) before submitting a usable draft. Consider narrowing the request to one table and one goal.'],
+  StepReason: ['制作步骤顺序异常，任务已停止。', 'The task stopped because the steps were out of sequence.'],
+  Ended: ['本次任务已结束，未提交的草案无法恢复。不会自动重试；新任务需重新核对并授权。', 'This task has ended. Unsubmitted drafts cannot be recovered. No automatic retries. A new task requires review and authorization.'],
+  PreviousRun: ['上次未完成的制作记录', 'Previous incomplete task'],
+  RecordScope: ['失败记录仅在当前标签内供参考。关闭标签或开始下一次制作后，记录将清除。', 'This failure record is only available in this tab. Closing the tab or starting the next task clears it.'],
+  PreviousReplies: ['已发送的补充内容（仅供参考，不会自动带入新任务）', 'Previous replies (for reference only, not included in a new task)'],
   Lease: ['单轮最多 5 分钟，草案最多保留 30 分钟。切换标签或返回聊天不会停止任务；如需撤权，请主动停止。', 'Each turn lasts up to 5 minutes, drafts up to 30 minutes. Switching tabs or returning to chat does not stop the task. Stop explicitly to revoke access.'],
   ExpiredDraft: ['草案已失效，请返回修改，重新发起。', 'Draft expired. Return to the form and start again.'],
   Create: ['制作工作台', 'Create a workbench'], Blank: ['手工设计', 'Design manually'], Edit: ['修改设计', 'Edit design'],
@@ -100,10 +109,16 @@ const labels = {
   Provenance: ['依据与验证', 'Sources & validation'], NoEvidence: ['没有可追溯的文件依据，请核对规则后使用。', 'No verifiable file sources. Review the rules before use.'],
   Evidence: ['读取依据', 'References'], Mappings: ['字段映射', 'Mappings'], Checks: ['验算记录', 'Checks'], Warnings: ['需留意', 'Review'],
   Assumptions: ['假设与待确认项（非项目事实）', 'Assumptions and open questions, not project facts'],
+  StaticNotes: ['制作时说明 · 非实时数据。需留意、假设和验算记录中的数值可能已过期，请核对当前表格与来源。', 'Notes from creation, not live data. Values in review notes, assumptions and checks may be outdated. Verify them against the current tables and sources.'],
+  RefreshNotes: ['本次刷新只更新来源数据，不会更新制作说明。请以本次差异和表格中的数值为准。', 'Refreshing source data does not update the authoring notes. Check the values in the changes and tables.'],
   Bindings: ['数据绑定', 'Source bindings'], ChangeSet: ['设计变化', 'Design changes'], Reread: ['重新读取工作台', 'Reload workbench'],
   History: ['版本历史', 'Version history'], Restore: ['确认恢复为新版本', 'Restore as a new revision'], Snapshot: ['历史快照 · 只读', 'Historical snapshot · read only'],
   HistoryHint: ['恢复所选版本的定义与数据，当前版本仍会保留在历史中。', 'Restore the selected design and data. The current revision stays in history.'],
   Refresh: ['刷新项目数据', 'Refresh from project'], Compare: ['授权只读并比较', 'Authorize read-only comparison'], ApplyRefresh: ['确认更新数据', 'Apply refresh'],
+  CancelRefresh: ['取消刷新，返回工作台', 'Cancel refresh and return to workbench'],
+  CancelRefreshHint: ['放弃本次刷新预览、冲突选择和试调，返回工作台。已保存版本不变。', 'Discard this preview, conflict choices and trial edits and return to the workbench. The saved version stays unchanged.'],
+  EditRefresh: ['返回修改目录', 'Change source folder'],
+  EditRefreshHint: ['放弃本次刷新预览、冲突选择和试调，返回修改目录。再次读取需重新授权。', 'Discard this preview, conflict choices and trial edits to change the folder. Reading again requires fresh authorization.'],
   RefreshHint: ['仅在本地重读绑定文件，按稳定键与上次来源、工作台修改比较。不会写回项目，不调用模型。', 'Re-read bound files locally and compare by stable key with previous source and edits. No project writes or model calls.'],
   Changes: ['来源变化', 'Source changes'], Conflicts: ['冲突待处理', 'Conflicts to resolve'], Local: ['保留工作台值', 'Keep local'], Incoming: ['采用新来源', 'Use incoming'],
   ConflictHint: ['逐项选择后才能更新。未决项暂按工作台值显示。', 'Choose how to resolve each conflict. Undecided items show local values.'],
@@ -135,6 +150,12 @@ export function preflightStage(error) {
   if (typeof text !== 'string') return null;
   const stage = /^\[(WH-H-[A-Z0-9-]+)\]/u.exec(text)?.[1] || /\[(WH-A-[A-Z0-9-]+)\]$/u.exec(text)?.[1];
   return stage && Object.hasOwn(labels, stage) ? stage : null;
+}
+export function failureReason(t, error) {
+  const stage = preflightStage({ message: error });
+  if (stage === 'WH-A-LIMIT') return `${t('LimitReason')} [${stage}]`;
+  if (stage === 'WH-A-STEP') return `${t('StepReason')} [${stage}]`;
+  return error;
 }
 export function translator(api, locale) {
   const dict = locale === 'en' ? studioEn : studioZh;

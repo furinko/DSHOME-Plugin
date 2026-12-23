@@ -138,7 +138,7 @@ export function makeContext(rows, errors) {
 // invalidations are allowed, stale joins are not.
 export function materialize(plan,data,ui,previous) {
   const rows = {}, indexes = new Map(), changed = new Set(), errors = new Map();
-  const stats = {computed:0,reused:0}, issues = [];
+  const stats = {computed:0,reused:0}, issues = [], hardFaults = [];
   let dropped = 0, outputText = 0;
   for (const t of plan.tables.values()) {
     const source = t.scan ? scanRows(plan,t) : data[t.key] || [];
@@ -151,7 +151,7 @@ export function materialize(plan,data,ui,previous) {
     const name = `${t.key}.${f.key}`, current = rows[t.key];
     const prior = previous?.indexes.get(t.key), oldRows = previous?.rows[t.key];
     const rescan = expression && [...expression.external].some(dep => changed.has(dep));
-    let dirty = oldRows?.length !== current.length;
+    let dirty = oldRows?.length !== current.length, columnFault = false;
     const local = expression && [...expression.locals];
     for (let i = 0; i < current.length; i++) {
       const row = current[i], old = prior?.get(row._id);
@@ -177,8 +177,16 @@ export function materialize(plan,data,ui,previous) {
         if (code) {
           if (!errors.has(name)) errors.set(name,new Map());
           errors.get(name).set(row._id,code);
+          const full = issues.length === L.issues;
+          if (full) dropped++;
+          // Keep one code per affected column, even for cache hits and omitted
+          // rows. Only the first hard fault may displace a soft diagnostic.
+          if (!columnFault && hard(code)) {
+            if (full && !hardFaults.length) issues.pop();
+            hardFaults.push({table:t.key,field:f.key,code});
+            columnFault = true;
+          }
           if (issues.length < L.issues) issues.push({code,path:`rows.${t.key}[${i}].${f.key}`,message:faults[code],table:t.key,row:row._id,field:f.key});
-          else dropped++;
         }
       } else row[f.key] ??= null;
       if (!dirty && (oldRows[i]._id !== row._id || !old || old[f.key] !== row[f.key] ||
@@ -191,6 +199,6 @@ export function materialize(plan,data,ui,previous) {
     tableRows.forEach(Object.freeze); Object.freeze(tableRows);
   }
   Object.freeze(rows);
-  const result = {data,ui,rows,issues,stats,units:plan.units};
+  const result = {data,ui,rows,issues,hardFaults,stats,units:plan.units};
   return {cache:{rows,indexes,errors},result};
 }

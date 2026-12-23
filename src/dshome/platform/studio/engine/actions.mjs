@@ -75,12 +75,13 @@ const signatures = new Map([
   ['select',['table','id']],['filter',['table','value']],['edit',['table','id','field','value']],
   ['transition',['table','id','field','value']],['add',['table','id','values']],['remove',['table','id']],['run',['key','id']],
 ]);
-function setValue(row, f, value, type) {
+function setValue(row, f, value, type, fromEffect = false) {
   ensure(f && !f.formula && !f.readonly,'action.field','无法写入该字段','READONLY');
+  if (fromEffect) ensure(validScalar(f,value),`action.${f.key}`,'动作结果不满足字段约束','RANGE');
   if (f.transitions) {
     ensure(type === 'transition' && f.transitions.some(([from,to]) => from === row[f.key] && to === value),'action','不允许此状态迁移','TRANSITION');
   } else ensure(type !== 'transition','action','该字段未定义状态迁移','TRANSITION');
-  ensure(validScalar(f,value),'action.value','值不符合字段类型或约束','TYPE');
+  if (!fromEffect) ensure(validScalar(f,value),'action.value','值不符合字段类型或约束','TYPE');
   row[f.key] = value;
 }
 // Only mutate the private checked copy. No operation is emitted until the
@@ -135,7 +136,7 @@ export function apply(result,input) {
     for (const effect of command.effects) {
       const computed = context.run(effect.formula,before);
       ensure(!computed.code,`action.${effect.field.key}`,'动作结果缺失或无效',computed.code);
-      setValue(row,effect.field,computed.value,effect.field.transitions ? 'transition' : 'set');
+      setValue(row,effect.field,computed.value,effect.field.transitions ? 'transition' : 'set',true);
     }
   } else setValue(row,t.fields.find(f => f.key === field),value,type);
 }

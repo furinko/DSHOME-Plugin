@@ -201,3 +201,67 @@ test('same null value with distinct error invalidates local and aggregate caches
   data.t[0].n=null;
   assert.deepEqual(e.evaluate(data).rows,first.rows);
 });
+
+test('truncated missing-only diagnostics stay bounded without inventing a hard fault',()=>{
+  const limit = ENGINE_LIMITS.issues;
+  const d = definition([table('t',[field('n'),formula('value','1/n')])]);
+  const t = Array.from({length:limit+1},(_,i)=>({_id:`source-${i}`}));
+  const {issues,hardFaults} = evaluate(d,{t});
+  assert.deepEqual(hardFaults,[]);
+  assert.equal(issues.length,limit+1);
+  assert.ok(issues.slice(0,limit).every((issue,i)=>issue.code==='MISSING' && issue.row===t[i]._id));
+  assert.deepEqual(issues.at(-1),{code:'TRUNCATED',path:'issues',message:'另有 1 条问题未展示'});
+});
+
+test('truncation retains first hard fault location even after a full page of missing values',()=>{
+  const limit = ENGINE_LIMITS.issues;
+  const engine = createEngine(definition([table('t',[field('n'),formula('value','1/n',{min:0})])]));
+  const t = Array.from({length:limit},(_,i)=>({_id:`source-${i}`}));
+  t.push({_id:'first',n:0});
+  const initial = engine.evaluate({t});
+  assert.equal(initial.issues.length,limit+1);
+  assert.deepEqual(initial.issues.at(-2),{code:'DIV_ZERO',message:'除数为零',table:'t',row:'first',field:'value',path:`rows.t[${limit}].value`});
+  assert.equal(initial.issues.at(-1).code,'TRUNCATED');
+  t.push({_id:'later',n:-1},{_id:'last',n:0});
+  for (const [n,code] of [[0,'DIV_ZERO'],[-1,'RANGE'],[Number.MIN_VALUE,'NON_FINITE']]) {
+    t[limit].n = n;
+    const {issues} = engine.evaluate({t});
+    assert.equal(issues.length,limit+1);
+    assert.equal(issues.at(-2).code,code);
+    assert.equal(issues.at(-2).row,'first');
+    assert.deepEqual(issues.at(-1),{code:'TRUNCATED',path:'issues',message:'另有 3 条问题未展示'});
+  }
+});
+
+test('hardFaults reports each formula column once across truncation, cache hits and repairs',()=>{
+  const engine = createEngine(definition([
+    table('a',[field('n'),formula('inverse','1/n',{min:0}),formula('limited','n+1',{max:0})]),
+    table('b',[field('n'),formula('inverse','1/n')]),
+  ]));
+  const a = Array.from({length:ENGINE_LIMITS.issues},(_,i)=>({_id:String(i)}));
+  a.push({_id:'zero',n:0},{_id:'low',n:-1});
+  const data = {a,b:[{_id:'tiny',n:Number.MIN_VALUE},{_id:'zero',n:0}]};
+  const expected = [{table:'a',field:'inverse',code:'DIV_ZERO'},{table:'a',field:'limited',code:'RANGE'},
+    {table:'b',field:'inverse',code:'NON_FINITE'}];
+  const first = engine.evaluate(data);
+  assert.deepEqual(first.hardFaults,expected);
+  assert.equal(first.issues.filter(i=>i.code!=='MISSING' && i.code!=='TRUNCATED').length,1);
+  first.hardFaults.length = 0;
+  const cached = engine.evaluate(data);
+  assert.equal(cached.stats.computed,0);
+  assert.deepEqual(cached.hardFaults,expected);
+  const edited = engine.applyAction(data,{}, {type:'edit',table:'a',id:'zero',field:'n',value:null});
+  assert.deepEqual(edited.hardFaults,[{table:'a',field:'inverse',code:'RANGE'},expected[2]]);
+  assert.deepEqual(engine.evaluate({a:a.slice(0,-2)}).hardFaults,[]);
+});
+
+test('run constraint failure names the effect target but edit keeps its own type contract',()=>{
+  const d = definition([table('t',[field('n'),field('target','number',{max:2})])],undefined,
+    {actions:[{key:'copy',label:'copy',table:'t',effects:[{type:'set',field:'n',formula:'1'},{type:'set',field:'target',formula:'n'}]}]});
+  const engine = createEngine(d), data = {t:[{_id:'r',n:3,target:0}]};
+  const edit = {type:'edit',table:'t',id:'r',field:'target',value:3};
+  assert.throws(()=>engine.applyAction(data,{}, {type:'run',key:'copy',id:'r'}),{code:'RANGE',path:'action.target'});
+  assert.deepEqual(data.t[0],{_id:'r',n:3,target:0});
+  assert.throws(()=>engine.applyAction(data,{},edit),{code:'TYPE',path:'action.value'});
+  assert.equal(engine.applyAction(data,{}, {...edit,value:2}).data.t[0].target,2);
+});

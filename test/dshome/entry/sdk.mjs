@@ -481,6 +481,23 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   assert.equal(dictionaries.get('en').whaleStudioEntry, 'Workbench');
   assert.equal(dictionaries.get('zh').whaleStudioName, '鲸鱼工作台');
   assert.equal(dictionaries.get('en').whaleStudioName, 'Whale Desk');
+  // A stage code can survive bundling even when its English message is absent.
+  // Verify what the packed client actually publishes to the SDK, not just a token.
+  const limit = 'studioWH-A-LIMIT';
+  assert.match(dictionaries.get('zh')[limit], /\p{Script=Han}/u);
+  assert.match(dictionaries.get('en')[limit], /[a-z]{3,}\s+[a-z]{2,}/i);
+  assert.doesNotMatch(dictionaries.get('en')[limit], /\p{Script=Han}/u);
+  for (const lang of ['zh', 'en']) {
+    const words = dictionaries.get(lang);
+    assert.match(words.studioBudget, /\b24\b.*\b64\b.*\b23\b/);
+    assert.match(words.studioLimitReason, /\b24\b.*\b64\b/);
+    assert.notEqual(words[limit], words['studioWH-A-STEP']);
+    for (const key of ['ReviseRisk', 'RecordScope', 'StaticNotes', 'RefreshNotes',
+      'CancelRefresh', 'CancelRefreshHint', 'EditRefresh', 'EditRefreshHint']) {
+      assert.match(words['studio' + key], lang === 'zh' ? /\p{Script=Han}/u : /[a-z]+\s+[a-z]+/i, `${lang}: ${key}`);
+    }
+    assert.notEqual(words.studioCancelRefresh, words.studioEditRefresh);
+  }
   assert.equal(dictionaries.get('zh').whaleMode, '模式'); assert.equal(dictionaries.get('en').whaleMode, 'Mode');
   assert.equal(dictionaries.get('zh').whaleModeLabel, '模式：聊天／工作台');
   assert.equal(dictionaries.get('en').whaleModeLabel, 'Mode: Chat / Desk');

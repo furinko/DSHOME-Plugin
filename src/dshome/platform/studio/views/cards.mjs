@@ -1,5 +1,5 @@
 import { actionEnabled, selectedRow, viewRows } from '../engine/index.mjs';
-import { fieldAction, isWritable, labelOf, lanes, mutableRows, pages, recordName, route, textOf } from './model.mjs';
+import { fieldAction, isWritable, labelOf, lanes, mutableRows, outputProps, pages, recordName, route, textOf } from './model.mjs';
 import { createInputs } from './inputs.mjs';
 import { createChart } from './chart.mjs';
 import { createCanvas } from '../canvas/render.mjs';
@@ -75,7 +75,7 @@ export function createCard(React) {
     return h('div',{className:'wsv-metrics'},fields.map(f=>{
       const issue = problem(selected,f);
       return h('div',{key:f.key,className:'wsv-metric','data-field':f.key},note(labelOf(f,units)),
-        h('output',{'aria-label':f.label,title:f.formula},textOf(selected[f.key],f,locale)),
+        h('output',outputProps(selected[f.key],f,units,locale)),
         base && selected[f.key] !== base[f.key] && note(`${t('原值','Original')}: ${textOf(base[f.key],f,locale)}`),
         issue && h('span',{className:'wsv-error'},issue.message));
     }));

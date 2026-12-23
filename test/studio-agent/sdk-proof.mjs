@@ -17,6 +17,22 @@ const { ArraySessionData } = sdk('@deepseek-ai/dsh-session-data');
 const { estimateContent } = sdk('@deepseek-ai/dsh-token-meter/estimate');
 assert.ok(estimateContent([{ type: 'text', text: 'a'.repeat(48000) }]) < 12500);
 
+async function assertRetired(ctx, events, logs) {
+  const ids = new Set(events.map(row => row.id));
+  assert.equal(ids.size, 1);
+  const [id] = ids;
+  assert.ok(id);
+  assert.equal(ctx.agents.get(id), undefined);
+  assert.equal(ctx.sessions.get(id), undefined);
+  const files = await readdir(logs, {recursive:true}).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  assert.ok(!files.some(path=>path.includes(id) || path.endsWith('.jsonl')));
+  await assert.rejects(ctx.agents.resume({resumeSessionId:id, agentOptions:route}),
+    error=>error.name==='SessionPersistenceNotFoundError');
+}
+
 await withKernel((request, n) => n === 1
   ? { type: 'tool-call', id:'x', name:'lookup', arguments: '{"index":1}' }
   : { type:'text', text:'done' }, async ({ ctx, events, requests, logs }) => {
@@ -53,14 +69,7 @@ await withKernel((request, n) => n === 1
   assert.equal(requests.length,2);
   assert.match(requests[1].messages.find(m => m.role === 'tool').content[0].text, /分页/);
   assert.equal(progress.find(e => e.type === 'result').ok, false);
-  const [id] = new Set(events.map(row => row.id));
-  assert.ok(id);
-  assert.equal(ctx.agents.get(id), undefined);
-  assert.equal(ctx.sessions.get(id), undefined);
-  assert.ok(!(await readdir(logs,{recursive:true}).catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return [];
-  })).some(path=>path.includes(id)));
+  await assertRetired(ctx, events, logs);
   console.log('PASS: rc.4 SessionData parity, real AgentLoop pagination, no live session or JSONL');
 });
 
@@ -162,7 +171,7 @@ for (const finish of [true,false]) {
       if (step<24) expected.push({step,maxSteps:24,remainingSteps:24-step});
       return {...rpc('lookup'),id:`s${step}_${index}`};
     });
-  },async({ctx,requests,events})=>{
+  },async({ctx,requests,events,logs})=>{
     const result=runAgent(ctx,{...route,prompt:'synthetic',tools:[{
       name:'lookup',description:'synthetic',parameters:{type:'object',properties:{}},
       async execute(_args,_signal,budget) {seen.push(budget);return {ok:true};},
@@ -179,7 +188,45 @@ for (const finish of [true,false]) {
     assert.equal(seen.length,finish?64:23);
     assert.ok(seen.every(Object.isFrozen));
     assert.deepEqual(seen,expected);
-    assert.ok(events.every(({id})=>!ctx.sessions.get(id) && !ctx.agents.get(id)));
+    await assertRetired(ctx, events, logs);
   });
 }
 console.log('PASS: rc.4 immutable model-step budget, 64 calls in 23 steps, final text or WH-A-LIMIT without executing');
+
+// Exhaust the call budget *before* the step budget. The 65th call is a
+// separate request, not just an oversized batch rejected in its entirety.
+await withKernel((_, step)=>Array.from({length:step<=16 ? 4 : 1},(_,i)=>({
+  ...rpc('lookup'),id:`s${step}_${i}`,
+})),async({ctx,requests,events,logs})=>{
+  let executed=0;
+  await assert.rejects(runAgent(ctx,{...route,prompt:'synthetic',tools:[{
+    name:'lookup',description:'synthetic',parameters:{type:'object',properties:{}},
+    async execute(){executed++;return {ok:true};},
+  }]}),{code:'AGENT_LIMIT',stage:'WH-A-LIMIT'});
+  assert.equal(requests.length,17);
+  assert.equal(executed,64);
+  assert.equal(events.filter(({event})=>event.type==='tool/result' && !event.data.message.isError).length,64);
+  await assertRetired(ctx, events, logs);
+});
+console.log('PASS: rc.4 call 65 blocked at step 17, 64 completed receipts, no resumable session');
+
+await withKernel(()=>[rpc('lookup'),{...rpc('lookup'),id:'queued'}],async({ctx,requests,events,logs})=>{
+  const stop=new AbortController(), progress=[];
+  let executed=0, observedAbort=false;
+  await assert.rejects(runAgent(ctx,{...route,prompt:'synthetic',signal:stop.signal,
+    onProgress:({type})=>progress.push(type),tools:[{
+      name:'lookup',description:'synthetic',parameters:{type:'object',properties:{}},
+      async execute(_args,signal){
+        executed++;
+        stop.abort();
+        observedAbort=signal.aborted;
+        return {ok:true}; // Cancellation must beat this late result.
+      },
+    }]}),{code:'AGENT_ABORTED',stage:'WH-A-STOP'});
+  assert.equal(requests.length,1);
+  assert.equal(executed,1);
+  assert.equal(observedAbort,true);
+  assert.ok(!progress.includes('completed'));
+  await assertRetired(ctx, events, logs);
+});
+console.log('PASS: rc.4 stop suppresses queued tool and late success, no resumable session');

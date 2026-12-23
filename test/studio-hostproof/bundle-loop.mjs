@@ -32,6 +32,8 @@ const digest = await hash();
 const desktop = process.argv.includes('--desktop');
 const r1 = pkg.version === '0.5.0-preview.33-whale.1';
 const published = process.argv.includes('--published');
+const budget = process.argv.includes('--budget');
+if (budget) assert.ok(!r1 && !pkg.version.endsWith('whale.2') && !pkg.version.endsWith('whale.3'), 'Budget checks require .4+');
 const productionNames = ['project_list','project_find','project_search','project_read','data_inspect','data_sample',
   'data_query','data_bind','data_cite','workbench_inspect','workbench_define','workbench_patch','workbench_layout',
   'workbench_simulate','workbench_compare','workbench_validate','workbench_ask','workbench_submit'].sort();
@@ -97,16 +99,24 @@ const definition = {version:3, name:'批次结算', tables:[{key:table, label:'�
 const rows = [{_id:'T2',key:'T2',gross:531,fee:4},{_id:'T9',key:'T9',gross:13,fee:19}];
 const toolChain = ['project_list','project_read','data_inspect','data_sample','workbench_define',
   'data_bind','data_cite','workbench_simulate','workbench_compare','workbench_validate','workbench_submit'];
-function script({messages,tools}, n) {
+const sequence = budget ? [...toolChain.slice(0,9),...Array(13).fill('workbench_inspect'),'workbench_submit'] : toolChain;
+function script({messages,tools}, n,force) {
   assert.doesNotMatch(JSON.stringify(messages), /whale-sdk-proof-|whale-bundle-proof-|Current working directory/);
   const replies = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content[0].text));
   assert.equal(replies.length,n-1);
   for (const result of replies) assert.equal(result.ok,true,JSON.stringify(result));
-  if (n === toolChain.length+1) {
+  if (budget && n>1) assert.deepEqual(replies.at(-1).budget,
+    {step:n-1,maxSteps:24,remainingSteps:25-n,submitBy:23,callsLeft:65-n});
+  if (n === sequence.length+1 && !force) {
     assert.equal(replies.at(-1).submitted,true);
     return {type:'text',text:'已提交草案供确认。'};
   }
-  const name = toolChain[n-1];
+  if (budget && n>=10) {
+    const submit = n === (force ? 24 : 23);
+    return {type:'tool-call',name:submit?'workbench_submit':'workbench_inspect',id:`proof-${n}`,
+      arguments:JSON.stringify(submit ? {validate:true} : {part:'definition',offset:n,limit:64})};
+  }
+  const name = sequence[n-1];
   assert.ok(tools.some(t => t.name === name), `missing tool: ${name}`);
   const file = suffix => replies[0].entries.find(e => e.path.endsWith(suffix)).path;
   const input = [
@@ -122,9 +132,9 @@ function script({messages,tools}, n) {
 async function proof(storage) {
   let saved;
   const requestId = randomUUID();
-  let scriptError;
-  await mount(storage, (...args) => {
-    try { return script(...args); }
+  let scriptError, force = budget;
+  await mount(storage, (request,n) => {
+    try { return script(request,n,force); }
     catch (e) { scriptError ??= e; return {type:'text',text:'fixture failed'}; }
   }, async ({ctx,call,root,events,requests,created,providerCalls}) => {
     // Simulate a host plugin contributing to the already committed agent layer.
@@ -179,15 +189,35 @@ async function proof(storage) {
     await writeFile(join(project,'口径.md'),'实收等于原额减费用。',{flag:'wx'});
     await writeFile(join(project,'批次.csv'),'编号,原额,费用\nT2,531,4\nT9,13,19\n',{flag:'wx'});
     assert.deepEqual((await call({action:'list'})).boards,[]);
-    let job = await call({action:'start',root:project,consent:true,prompt:'按目录里的规则从 CSV 整表制作结算台。',...route});
-    const deadline = AbortSignal.timeout(15000);
-    while (job.status === 'running') {
-      await wait(40,undefined,{signal:deadline});
-      job = await call({action:'poll',jobId:job.jobId});
+    async function make() {
+      let job = await call({action:'start',root:project,consent:true,prompt:'按目录里的规则从 CSV 整表制作结算台。',...route});
+      const deadline = AbortSignal.timeout(15000);
+      while (job.status === 'running') {
+        await wait(40,undefined,{signal:deadline});
+        job = await call({action:'poll',jobId:job.jobId});
+      }
+      if (scriptError) throw scriptError;
+      return job;
     }
-    if (scriptError) throw scriptError;
+    if (budget) {
+      const bodies = [];
+      const off = ctx.on('tools/execute',(exec,next)=>{ bodies.push(exec.name); return next(); });
+      const denied = await make();
+      off();
+      assert.equal(denied.status,'failed');
+      assert.match(denied.error,/WH-A-LIMIT/);
+      assert.equal(denied.draft,undefined);
+      assert.equal(requests.length,24);
+      assert.deepEqual(bodies,[...sequence.slice(0,-1),'workbench_inspect']);
+      assert.deepEqual((await call({action:'list'})).boards,[]);
+      assert.equal(ctx.agents.list().length,0);
+      events.length = requests.length = created.length = 0;
+      force = false;
+      console.log('PASS packaged Host rejects step 24 submission before dispatch, no draft or saved data');
+    }
+    const job = await make();
     if (published) {
-      assert.deepEqual(publishedChecks,Array.from({length:3},()=>({listed:false,found:false})));
+      assert.deepEqual(publishedChecks,Array.from({length:budget ? 4 : 3},()=>({listed:false,found:false})));
       assert.equal(ambientCalls,0);
       for (const r of requests) {
         assert.deepEqual(sortedNames(r.tools),productionNames);
@@ -218,15 +248,16 @@ async function proof(storage) {
     assert.equal(foldConsumedWork(stream).end.data.reason.kind,'completed');
     assert.equal(ctx.agents.get(events[0].id),undefined);
     assert.equal(ctx.sessions.get(events[0].id),undefined);
-    assert.equal(requests.length,toolChain.length+1);
-    assert.deepEqual(stream.filter(e => e.type === 'tool/call').map(e => e.data.name),toolChain);
+    assert.equal(requests.length,sequence.length+1);
+    assert.deepEqual(stream.filter(e => e.type === 'tool/call').map(e => e.data.name),sequence);
     const replies = stream.filter(e => e.type === 'tool/result').map(e => JSON.parse(e.data.message.content[0].text));
-    assert.equal(replies.length,toolChain.length);
+    assert.equal(replies.length,sequence.length);
     assert.equal(replies[5].count,2);
     assert.equal(replies[7].passed,1);
     assert.equal(replies[8].passed,1);
-    assert.equal(replies[9].issueCount,0);
-    assert.equal(replies[10].submitted,true);
+    assert.equal(replies[budget ? 22 : 9].issueCount,0);
+    assert.equal(replies.at(-1).submitted,true);
+    if (budget) assert.equal(replies.at(-1).validated,true);
     assert.doesNotMatch(JSON.stringify(requests.map(r => r.messages)), /"T9"|\\"T9\\"/);
     assert.deepEqual(job.draft.data[table],rows,'binding must import the whole CSV, never simulated rows');
     assert.equal(job.draft.evidence[0].path,'口径.md');
@@ -237,7 +268,7 @@ async function proof(storage) {
     assert.equal(saved.revision,1);
     assert.deepEqual(saved.data[table],rows);
     assert.equal((await call({action:'list'})).boards.length,1);
-    console.log(`PASS packaged Host → ${requests.length} model requests, ${replies.length} native tools → ready → confirm`, toolChain.join(' → '));
+    console.log(`PASS packaged Host → ${requests.length} model requests, ${replies.length} native tools → ready → confirm`, sequence.join(' → '));
   });
   if (reproduce) return;
   // Both the initial SDK Context and its disposable source directory are gone.
@@ -253,10 +284,81 @@ async function proof(storage) {
   });
 }
 
+// Use the packaged RPC only. No imports from the source engine or maker:
+// a stale bundle must not pass on the strength of an updated working tree.
+async function multiFault(storage) {
+  const prefix = (kind,args={}) => ({name:`workbench_${kind}`,args});
+  const submit = prefix('submit',{validate:true});
+  const define = (computed, effects) => prefix('define',{definition:{version:3,name:'回归核对',
+    tables:[{key:'sales',label:'销售',fields:[{key:'gross',label:'原值',type:'number'},...computed]}],
+    views:[{key:'sheet',title:'金额',kind:'table',table:'sales'}],
+    ...(effects ? {actions:[{key:'cut',label:'结算',table:'sales',effects}]} : {}),
+  }});
+  const column = (key,formula) => ({key,label:key,type:'number',formula});
+  const first = column('first','gross / 0'), second = column('second','gross / 0');
+  const dual = define([first,second]), remaining = define([second]);
+  const fixed = define([column('second','gross - 1')]);
+  const crowded = prefix('simulate',{data:{sales:Array.from({length:2001},(_,i)=>({_id:`r${i}`,gross:5}))},
+    expect:[{table:'sales',id:'r0',field:'second',value:4}]});
+  const action = formulas => define(['first','second'].map(key=>({key,label:key,type:'number',max:5})),
+    Object.entries(formulas).map(([field,formula])=>({type:'set',field,formula})));
+  const run = prefix('simulate',{data:{sales:[{_id:'r',gross:0,first:1,second:1}]},
+    actions:[{type:'run',key:'cut',id:'r'}],expect:[{table:'sales',id:'r',field:'second',value:5}]});
+  const broken = action({first:'5 / gross',second:'5 / gross'});
+  const single = action({second:'5 / gross'}), repaired = action({second:'gross + 5'});
+  let steps;
+  await mount(storage,(_,n)=>{
+    const tool = steps[n-1];
+    return tool ? {type:'tool-call',name:tool.name,id:`probe-${n}`,arguments:JSON.stringify(tool.args)}
+      : {type:'text',text:'本轮已结束。'};
+  },async({call,ctx,events,requests})=>{
+    async function check(label,plan,bits,status,inspect) {
+      steps = plan;
+      events.length = requests.length = 0;
+      let job = await call({action:'start',consent:true,prompt:'制作一张手工录入的金额表。',...route});
+      const deadline = AbortSignal.timeout(10000);
+      while (job.status==='running') {
+        await wait(20,undefined,{signal:deadline});
+        job = await call({action:'poll',jobId:job.jobId});
+      }
+      const stream = events.map(row=>row.event);
+      const results = stream.filter(e=>e.type==='tool/result').map(e=>JSON.parse(e.data.message.content[0].text));
+      assert.equal(requests.length,plan.length+1,`${label}: ${job.error}`);
+      assert.deepEqual(stream.filter(e=>e.type==='tool/call').map(e=>e.data.name),plan.map(p=>p.name));
+      assert.equal(results.map(r=>Number(r.ok)).join(''),bits,`${label}: ${JSON.stringify(results.map(r=>r.error??r.ok))}`);
+      assert.equal(job.status,status,`${label}: ${job.error}`);
+      assert.equal(ctx.agents.list().length,0);
+      assert.deepEqual((await call({action:'list'})).boards,[]);
+      inspect(results);
+      if (status==='ready') {
+        assert.equal(results.at(-1).submitted,true);
+        assert.equal(results.at(-2).passed,1);
+        assert.equal(job.draft.data.sales?.length??0,0);
+        assert.equal((await call({action:'stop',jobId:job.jobId})).status,'stopped');
+      } else assert.equal(job.draft,undefined);
+      console.log(`PASS packaged ${label}: ${bits} → ${status}, no implicit save`);
+    }
+    await check('truncated dual faults', [dual,crowded,remaining,submit,fixed,crowded,submit],'1010111','ready',r=>{
+      assert.equal(r[1].state.failedTrials,2);
+      assert.equal(r[3].state.failedTrials,1);
+    });
+    await check('removed and restored formulas', [dual,crowded,define([]),dual,submit],'10110','failed',r=>{
+      assert.equal(r[4].state.failedTrials,2);
+    });
+    await check('multiple effects', [broken,run,single,submit,run,repaired,run,submit],'10100111','ready',r=>{
+      assert.match(r[1].error,/DIV_ZERO/);
+      assert.match(r[4].error,/DIV_ZERO/);
+    });
+    await check('out-of-range action', [action({second:'gross + 6'}),prefix('validate'),run,prefix('submit'),submit,repaired,run,submit],
+      '11000111','ready',r=>assert.match(r[2].error,/RANGE/));
+  });
+}
+
 const storage = await mkdtemp(join(tmpdir(),'whale-bundle-proof-'));
 const watchdog = setTimeout(() => {console.error('bundle-loop stalled');process.exit(1);},30000);
 try {
   console.log(`Testing ${pkg.name}@${pkg.version}, Host sha256=${digest}`);
+  if (process.argv.includes('--multi-fault')) await multiFault(storage);
   await proof(storage);
 } finally {
   clearTimeout(watchdog);

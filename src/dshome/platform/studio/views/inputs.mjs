@@ -1,4 +1,4 @@
-import { fieldAction, initialValues, inputValue, isWritable, labelOf, richLines, textOf } from './model.mjs';
+import { fieldAction, initialValues, inputValue, isWritable, labelOf, outputProps, richLines, textOf } from './model.mjs';
 
 export function createInputs(React) {
   const {createElement:h,useState} = React;
@@ -64,7 +64,7 @@ export function createInputs(React) {
       !compact && h('div',{className:'wsv-row'},h('span',null,label,required?' *':''),field.formula && h('small',{title:field.formula},'ƒx')),
       writable ? h(Control,{field,value,raw,change,t,disabled:locked,invalid:!!error,label,compact,required,
         onBlur:()=>{if(!error) reset();},onKeyDown:e=>{if(e.key==='Escape' && draft){e.stopPropagation();reset();}}})
-        : field.type==='richtext' && !compact && value!=null ? null : h('output',{'aria-label':label,title:field.formula},textOf(value,field,locale)),
+        : field.type==='richtext' && !compact && value!=null ? null : h('output',outputProps(value,field,units,locale)),
       writable && hasRange && h('div',{className:'wsv-row'},h('small',null,field.min),
         h('input',{type:'range',disabled:locked,min:field.min,max:field.max,step:field.step || 'any',value:value??field.min,
           'aria-label':`${label} · ${t('滑杆','Slider')}`,'aria-valuetext':value==null?t('未填写','Unset'):String(value),onChange:e=>change(e.target.value)}),h('small',null,field.max)),

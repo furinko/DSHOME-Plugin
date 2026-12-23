@@ -14,7 +14,7 @@ export function disposeStudio(api) {
 }
 
 const blank = () => ({ root: '', project: '', prompt: '', text: '', name: '', parts: [], reply: '' });
-const idle = () => ({ form: blank(), job: null, trial: null, resolutions: {}, issue: null, scenario: null, amendment: null, stopFailed: false,
+const idle = () => ({ form: blank(), job: null, replies: [], lastFailure: null, trial: null, resolutions: {}, issue: null, scenario: null, amendment: null, stopFailed: false, stopToDesk: false,
   valid: true, pending: null, checked: false, busy: '', notice: '', stale: false, expired: false, changes: [], ui: {}, checking: false, readiness: null });
 const failure = e => ({ code: String(e?.code || 'FAILED'), message: String(e?.publicMessage || e?.message || '').slice(0, 800) });
 const live = job => ['running', 'ready', 'question'].includes(job?.status);
@@ -120,30 +120,50 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
     async function renew() {
       if (closed || disposed || lease || s.pending || !live(s.job) || s.expired) return;
       const ctrl = lease = new AbortController();
-      const { jobId } = s.job;
+      const { jobId, revision, status } = s.job;
+      const current = () => !closed && !disposed && !ctrl.signal.aborted && lease === ctrl && !s.pending &&
+        s.job?.jobId === jobId && s.job.revision === revision && s.job.status === status;
       try {
         const result = await api.studio({ action: 'renew', jobId }, ctrl.signal);
         if (!result?.alive) throw Error('Expired');
       } catch (e) {
-        if (ctrl.signal.aborted || s.pending || s.job?.jobId !== jobId) return;
+        if (!current()) return;
+        if (status === 'running' && e?.code === 'CANCELLED') {
+          // A finished job can reject renewal before the next scheduled poll.
+          // Replace that poll with one terminal-only read, sharing its abort path.
+          clearPoll(); watcher = ctrl;
+          let terminal;
+          try { terminal = await api.studio({ action: 'poll', jobId }, ctrl.signal); }
+          catch { /* Unverified terminal state: keep the existing expiry guard. */ }
+          if (!current()) return;
+          if (terminal?.jobId === jobId && terminal.revision === revision && ['failed', 'stopped'].includes(terminal.status)) {
+            return accept(terminal);
+          }
+        }
         clearPoll(); clearLease(); release(s.job);
         if (s.busy === 'revise' || s.busy === 'amend') { flight?.abort(); flight = null; }
         set({ busy: '', expired: true, stale: true, stalled: true, issue: { code: 'Expired' } });
       } finally { if (lease === ctrl) lease = undefined; }
     }
-    function accept(job) {
+    function accept(job, reply) {
       clearPoll();
       const { status, revision, jobId } = job;
       if (!jobId || (s.job && (s.job.jobId !== jobId || s.job.revision > revision))) throw Error('STALE');
       if (!live(job)) clearLease();
       else if (!heartbeat && ['create', 'refresh', 'bind'].includes(s.page)) heartbeat = setInterval(renew, renewMs);
       const patch = { job, amendment: null, form: { ...s.form, reply: '' }, issue: null, trial: null, resolutions: {}, stalled: false, checking: false };
+      if (s.page === 'create') {
+        // Local reference only. Never merge old replies into a fresh request or
+        // retain the failed draft, a revoked ticket or a grant in the record.
+        patch.replies = reply ? [...s.replies, reply] : s.job ? s.replies : [];
+        patch.lastFailure = status === 'failed' ? { error: job.error, events: job.events ?? [], replies: patch.replies } : null;
+      }
       if (status === 'running' && s.job?.status === 'running') set(patch);
       else fresh(patch);
       if (status === 'running') timer = setTimeout(poll, pollMs);
     }
     async function poll() {
-      if (closed || disposed || flight || s.expired || s.job?.status !== 'running') return;
+      if (closed || disposed || flight || (watcher && watcher === lease) || s.expired || s.job?.status !== 'running') return;
       clearPoll();
       const ctrl = watcher = new AbortController();
       const { jobId } = s.job;
@@ -184,7 +204,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         if (ctrl.signal.aborted) return;
         const known = ['INVALID', 'CAPACITY', 'DENIED', 'NOT_FOUND', 'STALE', 'CANCELLED'].includes(e?.code);
         const stale = ['STALE', 'NOT_FOUND', 'DENIED', 'CANCELLED'].includes(e?.code);
-        if (action === 'stop' && ['NOT_FOUND', 'CANCELLED'].includes(e?.code)) then();
+        if (action === 'stop' && ['NOT_FOUND', 'CANCELLED'].includes(e?.code)) then(null, true);
         else set({ issue: failure(e), ...(write && known && { pending: null }), ...(stale && write && { stale: true }) });
       } finally {
         if (ctrl === flight) { flight = null; set({ busy: '' }); }
@@ -232,8 +252,14 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       if (request.action !== action || !['inspectBinding', 'bind'].includes(action) || request.consent !== true) throw Error('DENIED');
       return action === 'bind' ? run(request) : api.studio(request, signal);
     }
-    function stop() {
-      if (s.pending || closed || disposed) return;
+    function leaveRefresh(instance, toDesk) {
+      if (s.instance !== instance || s.page !== 'refresh' || !s.board || !s.job?.refresh || s.job.status !== 'ready' ||
+          s.busy || flight || s.stopFailed) return;
+      return stopJob(toDesk);
+    }
+    function stop() { return stopJob(s.stopToDesk); }
+    function stopJob(toDesk) {
+      if (s.pending || closed || disposed || (flight && s.busy === 'stop')) return;
       clearPoll(); clearLease();
       if (flight && !s.job && ['start', 'refresh', 'bind', 'stopping'].includes(s.busy)) {
         set({ busy: 'stopping', checking: false });
@@ -241,10 +267,17 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       }
       flight?.abort(); flight = null;
       const job = s.job;
-      const done = () => fresh({ job: null, busy: '', trial: null, checking: false, stalled: false, stale: false, amendment: null,
-        stopFailed: false, expired: false, notice: 'Stopped', issue: null });
-      if (!live(job)) return done();
-      set({ stale: true, stalled: true, stopFailed: true });
+      const done = (receipt, gone) => {
+        // A stop may already have revoked this ticket. Otherwise the response
+        // must identify this exact preview and cannot be a commit or live job.
+        if (job?.refresh && !gone && (receipt?.jobId !== job.jobId || receipt.revision !== job.revision ||
+            !['stopped', 'failed'].includes(receipt.status))) return;
+        if (toDesk) return fresh({ ...saved(s.board), ui: s.ui });
+        fresh({ job: null, busy: '', trial: null, checking: false, stalled: false, stale: false, amendment: null,
+          resolutions: {}, stopFailed: false, stopToDesk: false, expired: false, replies: [], notice: job?.status === 'failed' ? '' : 'Stopped', issue: null });
+      };
+      if (!live(job)) return done(null, true);
+      set({ stale: true, stalled: true, stopFailed: true, stopToDesk: toDesk });
       return call({ action: 'stop', jobId: job.jobId }, done);
     }
     function interrupt() {
@@ -275,6 +308,8 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       key, id: () => requestedId, read: () => s,
       subscribe: fn => { subscribe.add(fn); return () => subscribe.delete(fn); },
       set, fail, run, poll, confirm, interrupt, stop, reset, binding, preflight, clearPreflight,
+      cancelRefresh: instance => leaveRefresh(instance, true),
+      editRefresh: instance => leaveRefresh(instance, false),
       close: () => close(tab),
       amend(patch, modified = true) {
         if (!s.busy && !s.pending) set({ form: { ...s.form, ...patch, ...(modified && { modified: true }) }, issue: null, notice: '' });
@@ -310,7 +345,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       },
       revise(prompt) {
         if (s.stale || !s.valid || s.page !== 'create' || !['question', 'ready'].includes(s.job?.status) || !prompt.trim() || s.trial) return;
-        return call({ action: 'revise', jobId: s.job.jobId, revision: s.job.revision, prompt: prompt.trim() }, accept);
+        return call({ action: 'revise', jobId: s.job.jobId, revision: s.job.revision, prompt: prompt.trim() }, job => accept(job, prompt));
       },
       action(instance, action, next) {
         if (instance !== s.instance || s.busy || s.pending || s.stale || scenarioBusy(s)) throw Error('STALE');

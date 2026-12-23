@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStudio, disposeStudio, studioZh, studioEn } from '../../src/dshome/platform/studio/client/index.mjs';
 import { createStudioSession, studioSession, isDirty } from '../../src/dshome/platform/studio/client/session.mjs';
-import { preflightStage } from '../../src/dshome/platform/studio/client/locale.mjs';
+import { preflightStage, failureReason, translator } from '../../src/dshome/platform/studio/client/locale.mjs';
+import { hasAuthoringNotes } from '../../src/dshome/platform/studio/client/preview.mjs';
 import { definitionChanges, measure, request, review, suggestFolder } from '../../src/dshome/platform/studio/client/forms.mjs';
 import { emptyDefinition } from '../../src/dshome/platform/studio/editor/index.mjs';
 import { applyAction, evaluate } from '../../src/dshome/platform/studio/engine/index.mjs';
@@ -194,6 +195,50 @@ test('poll can be retried; stop failure keeps a stable handle and prevents confi
   failed = false; await tab.stop(); assert.equal(tab.read().job, null);
   assert.deepEqual(calls.map(r => r.action), ['start', 'poll', 'stop', 'stop']);
 });
+test('both locales disclose the submission deadline, preview risk and failure log lifetime', () => {
+  const zh = translator({}, 'zh'), en = translator({}, 'en');
+  assert.match(zh('Budget'), /24 步.*64 次工具调用.*第 23 步提交/);
+  assert.match(en('Budget'), /24 steps.*64 tool calls.*submit.*by step 23/);
+  assert.match(zh('ReviseRisk'), /先确认创建或应用修改.*交给助手修改.*失败.*无法恢复.*已保存的工作台不受影响/);
+  assert.match(en('ReviseRisk'), /create.*apply.*Revise with the assistant.*fails.*unrecoverable.*saved workbenches are unaffected/);
+  assert.match(zh('RecordScope'), /当前标签.*关闭标签.*开始下一次制作.*清除/);
+  assert.match(en('RecordScope'), /this tab.*Closing the tab.*starting the next task clears/);
+});
+test('budget exhaustion is distinct from a step sequence error in both languages', () => {
+  for (const lang of ['zh', 'en']) {
+    const t = translator({}, lang);
+    const limit = failureReason(t, `Agent：${AGENT_STAGES['WH-A-LIMIT']}。 [WH-A-LIMIT]`);
+    const step = failureReason(t, 'Agent：制作步骤不符。 [WH-A-STEP]');
+    assert.match(t('Budget'), /24/); assert.match(limit, /24/); assert.match(limit, /64/);
+    assert.match(limit, /WH-A-LIMIT/); assert.match(step, /WH-A-STEP/);
+    assert.doesNotMatch(step, /24|64|WH-A-LIMIT/);
+    assert.equal(failureReason(t, 'other'), 'other');
+  }
+});
+test('failed creation retains local inputs and logs, not a reusable draft, job or authorization', async t => {
+  const events = [{ message: 'read headers' }, { message: 'checking' }];
+  const error = `Agent：${AGENT_STAGES['WH-A-LIMIT']}。 [WH-A-LIMIT]`;
+  const { session, calls } = setup(t, { start: () => job('question'),
+    revise: r => r.revision === 1 ? job('ready', 2) : job('running', 3), poll: () => ({ ...job('failed', 3), error, events }) });
+  const tab = session.open('create', { model, root: 'D:\\fixture', prompt: 'original' });
+  tab.set({ checking: review(tab.read().form, x => x) }); await tab.run(request(tab.read()));
+  for (const reply of ['first answer', 'second change']) {
+    tab.amend({ reply }); await tab.revise(reply);
+  }
+  await tab.poll(); assert.equal(tab.read().job.status, 'failed');
+  const record = { error, events, replies: ['first answer', 'second change'] };
+  assert.deepEqual(tab.read().lastFailure, record);
+  await tab.confirm(); await tab.revise('late'); await tab.poll(); await tab.stop();
+  assert.equal(tab.read().job, null); assert.equal(tab.read().checking, false);
+  assert.equal(tab.read().form.prompt, 'original'); assert.equal(tab.read().form.root, 'D:\\fixture');
+  assert.deepEqual(tab.read().lastFailure, record);
+  assert.throws(() => request(tab.read()), /Consent/);
+  assert.deepEqual(calls.map(r => r.action), ['start', 'revise', 'revise', 'poll']);
+  tab.amend({ prompt: 'smaller' }); tab.set({ checking: review(tab.read().form, x => x) });
+  const next = request(tab.read());
+  assert.deepEqual(next, { ...start, prompt: 'smaller', root: 'D:\\fixture' });
+  await tab.run(next); assert.equal(tab.read().lastFailure, null);
+});
 test('question → revision → trial edits do not leak to confirm; duplicate submit is blocked', async t => {
   const { session, calls } = setup(t, { start: () => job('running'), poll: () => job('question'), revise: () => job('ready', 2) });
   const tab = session.open('create'); await tab.run(start); await tab.poll(); await tab.revise('test');
@@ -205,6 +250,87 @@ test('question → revision → trial edits do not leak to confirm; duplicate su
   await Promise.all([tab.confirm(), tab.confirm()]);
   assert.deepEqual(calls.filter(r => r.action === 'confirm'), [{ action: 'confirm', jobId: 'job1', revision: 2, confirm: true, requestId: 'request-1' }]);
   assert.equal(tab.read().page, 'desk'); assert.equal(tab.read().data, board.data);
+});
+test('authoring note warning needs no timestamp or comparison with live values', () => {
+  assert.equal(hasAuthoringNotes(board), false);
+  for (const key of ['warnings', 'assumptions', 'checks']) {
+    const notes = Object.freeze(['quote: 5']);
+    for (const value of ['6', '7']) {
+      const snapshot = Object.freeze({ ...board, [key]: notes, base: { price: '7' }, data: { price: value } });
+      assert.equal(hasAuthoringNotes(snapshot), true);
+      assert.deepEqual(snapshot[key], ['quote: 5']);
+    }
+  }
+  assert.match(studioZh.studioStaticNotes, /制作时.*非实时/);
+  assert.match(studioZh.studioRefreshNotes, /不.*更新.*制作说明/);
+  assert.match(studioEn.studioStaticNotes, /not live/);
+  assert.match(studioEn.studioRefreshNotes, /does not update/);
+});
+async function refreshPreview(t, handlers = {}) {
+  const snapshot = { ...job('ready'), refresh: { changes: [], conflicts: [{ conflictId: 'x' }] } };
+  const setupResult = setup(t, { refresh: () => snapshot, ...handlers });
+  const tab = setupResult.session.open('desk', { id: board.id }); await tick();
+  const original = tab.read().board;
+  tab.set({ ui: { selection: 'A' } });
+  tab.begin('refresh'); tab.amend({ root: 'D:\\test' }); await tab.run(request(tab.read()));
+  return { ...setupResult, tab, original };
+}
+test('cancel refresh waits for stop before returning to the same desk without changes', async t => {
+  const stop = Promise.withResolvers();
+  const { tab, original, calls } = await refreshPreview(t, { stop: () => stop.promise });
+  tab.resolve('x', 'local');
+  const { instance } = tab.read(); tab.action(instance, edit('B'), { data: {} });
+  const cancel = tab.cancelRefresh(instance);
+  await tab.cancelRefresh(instance); await tab.confirm();
+  assert.equal(tab.read().page, 'refresh'); assert.equal(tab.read().busy, 'stop');
+  stop.resolve(job('stopped')); await cancel;
+  const after = tab.read();
+  assert.equal(after.page, 'desk'); assert.equal(after.board, original); assert.equal(after.board.revision, 1);
+  assert.equal(after.data, original.data); assert.deepEqual(after.ui, { selection: 'A' });
+  assert.equal(after.job, null); assert.equal(after.trial, null); assert.deepEqual(after.resolutions, {});
+  assert.equal(after.form.root, ''); assert.equal(isDirty(after), false);
+  assert.deepEqual(calls.map(r => r.action), ['get', 'refresh', 'stop']);
+});
+test('failed cancellation keeps the return destination and rejects wrong stop receipts', async t => {
+  const outcomes = [() => { throw Error('offline'); }, () => ({ ...job('stopped'), jobId: 'other' }),
+    () => job('stopped', 2), () => job('ready'), () => job('committed'), () => job('stopped')];
+  const { tab, original, calls } = await refreshPreview(t, { stop: () => outcomes.shift()() });
+  await tab.cancelRefresh(tab.read().instance);
+  while (outcomes.length) {
+    assert.equal(tab.read().page, 'refresh'); assert.ok(tab.read().stopFailed);
+    assert.equal(tab.read().job.jobId, 'job1'); await tab.confirm(); await tab.stop();
+  }
+  assert.equal(tab.read().page, 'desk'); assert.equal(tab.read().board, original);
+  assert.equal(calls.filter(r => r.action === 'stop').length, 6);
+  assert.ok(!calls.some(r => r.action === 'confirm'));
+});
+test('a stop result from a disconnected refresh cannot close the next preview', async t => {
+  const pending = Promise.withResolvers(); let attempt = 0;
+  const { tab, original } = await refreshPreview(t, { stop: () => ++attempt === 1 ? pending.promise : job('stopped') });
+  const late = tab.cancelRefresh(tab.read().instance);
+  tab.interrupt(); assert.ok(tab.read().stopFailed); await tab.stop();
+  assert.equal(tab.read().page, 'desk'); assert.equal(tab.read().board, original);
+  tab.begin('refresh', { root: 'D:\\other' }); await tab.run(request(tab.read()));
+  const current = tab.read(); pending.resolve(job('stopped')); await late;
+  assert.equal(tab.read(), current); assert.equal(current.job.status, 'ready');
+});
+test('a failed stop on the folder route retries back to the form, not to the desk', async t => {
+  let fail = true;
+  const { tab } = await refreshPreview(t, { stop: () => { if (fail) throw Error('offline'); return job('stopped'); } });
+  await tab.editRefresh(tab.read().instance); assert.equal(tab.read().stopFailed, true);
+  fail = false; await tab.stop();
+  assert.equal(tab.read().page, 'refresh'); assert.equal(tab.read().job, null);
+  assert.equal(tab.read().form.root, 'D:\\test');
+});
+test('edit refresh scope preserves the directory; a stale guard cannot cancel a later ticket or pending write', async t => {
+  const confirm = Promise.withResolvers();
+  const { tab, calls } = await refreshPreview(t, { confirm: () => confirm.promise });
+  const old = tab.read().instance; await tab.editRefresh(old);
+  assert.equal(tab.read().page, 'refresh'); assert.equal(tab.read().form.root, 'D:\\test');
+  await tab.run(request(tab.read())); await tab.cancelRefresh(old);
+  tab.resolve('x', 'source'); const saving = tab.confirm(); await tab.cancelRefresh(tab.read().instance);
+  assert.ok(tab.read().pending); assert.equal(calls.filter(r => r.action === 'stop').length, 1);
+  confirm.resolve({ ...board, revision: 2 }); await saving; assert.equal(tab.read().board.revision, 2);
 });
 test('all refresh conflicts require choices before submission', async t => {
   const { session, calls } = setup(t, { refresh: () => ({ ...job('ready'), refresh: { conflicts: [{ conflictId: 'x' }, { conflictId: 'y' }] } }) });
@@ -245,6 +371,55 @@ test('upgrade flush is mandatory before requesting a Host draft; rejection or cl
   await tab.run(request(tab.read()), () => { throw Error('blocked'); }); assert.equal(tab.read().issue.message, 'blocked');
   const delayed = Promise.withResolvers(); const waiting = tab.run(request(tab.read()), () => delayed.promise);
   tab.close(); delayed.resolve(); await waiting; assert.deepEqual(calls, []);
+});
+const cancelledRenew = () => { throw Object.assign(Error('cancelled'), { code: 'CANCELLED' }); };
+test('renew cancelled between polls checks the final failure once, preserving replies and the log', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const error = 'Agent：本次制作已达到调查上限，未生成可用草案。 [WH-A-LIMIT]';
+  const events = [{ message: 'checked the table' }];
+  let snapshot = job('running', 2);
+  const { session, calls } = setup(t, { start: () => job('question'), revise: () => snapshot,
+    renew: cancelledRenew, poll: () => snapshot }, { pollMs: 24700 });
+  const tab = session.open('create'); await tab.run(start); await tab.revise('keep this');
+  t.mock.timers.tick(24700); await tick(); assert.equal(calls.at(-1).action, 'poll');
+  t.mock.timers.tick(200); snapshot = { ...job('failed', 2), error, events };
+  t.mock.timers.tick(100); await tick();
+  assert.deepEqual(tab.read().lastFailure, { error, events, replies: ['keep this'] });
+  assert.equal(tab.read().issue, null); assert.equal(tab.read().expired, false);
+  t.mock.timers.tick(60000); await tick();
+  assert.deepEqual(calls.map(r => r.action), ['start', 'revise', 'poll', 'renew', 'poll']);
+});
+test('renew reconciliation never revives a live job or accepts a different ticket or revision', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  for (const snapshot of [job('running', 2), job('ready', 2), job('failed', 1), job('failed', 3),
+    { ...job('failed', 2), jobId: 'other' }, null]) {
+    const { session, calls } = setup(t, { start: () => job('running', 2), renew: cancelledRenew,
+      poll: () => { if (!snapshot) throw Error('not found'); return snapshot; } });
+    const tab = session.open('create'); await tab.run(start);
+    t.mock.timers.tick(25000); await tick(); await tab.confirm();
+    t.mock.timers.tick(25000); await tick();
+    assert.equal(tab.read().expired, true); assert.equal(tab.read().lastFailure, null);
+    assert.equal(calls.filter(r => r.action === 'poll').length, 1);
+    assert.equal(calls.filter(r => r.action === 'renew').length, 1);
+    assert.ok(!calls.some(r => r.action === 'confirm')); tab.close();
+  }
+});
+test('late cancellation check cannot affect a closed tab or replacement task', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  for (const close of [true, false]) {
+    const check = Promise.withResolvers(); let signal;
+    const { session, calls } = setup(t, { start: () => job('running'), renew: cancelledRenew,
+      poll: (_, ctrl) => { signal = ctrl; return check.promise; } });
+    const tab = session.open('create'); await tab.run(start);
+    t.mock.timers.tick(25000); await tick();
+    assert.equal(signal?.aborted, false); await tab.poll();
+    t.mock.timers.tick(25000); await tick();
+    assert.deepEqual(calls.map(r => r.action), ['start', 'renew', 'poll']);
+    if (close) tab.close(); else { await tab.stop(); await tab.run(start); }
+    assert.equal(signal.aborted, true);
+    const before = tab.read(); check.resolve(job('failed')); await tick();
+    assert.equal(tab.read(), before); session.dispose();
+  }
 });
 test('background heartbeat covers running, question and ready; expiry keeps draft and disables writes', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
