@@ -1,0 +1,146 @@
+import { assertData } from '../../core/data.mjs';
+
+// Owner-only wire input. Never spread additional client fields into an internal port.
+const allowed = {
+  list: '', get: 'id revision?', history: 'id', receipt: 'requestId',
+  edit: 'id expectedRevision requestId actions', restore: 'id expectedRevision revision requestId confirm',
+  scenarios: 'id', saveScenario: 'id expectedRevision scenario',
+  deleteScenario: 'id expectedRevision scenarioId version',
+  export: 'id revision', import: 'text project?', upgrade: 'boardId project?', compose: 'name selections project?',
+  manual: 'definition data? project? id? expectedRevision?',
+  preflight: 'provider model withSource',
+  start: 'prompt provider model consent root? project? id? expectedRevision?',
+  refresh: 'id expectedRevision root consent', revise: 'jobId revision prompt',
+  inspectBinding: 'id expectedRevision root consent path',
+  bind: 'id expectedRevision root consent bindings',
+  amend: 'jobId revision definition',
+  poll: 'jobId', renew: 'jobId', stop: 'jobId', confirm: 'jobId revision requestId confirm resolutions?',
+};
+const messages = {
+  INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
+  CANCELLED: '任务已停止或连接已失效。', STALE: '草案、项目资料或工作台版本已变动，请核对后重新预览。',
+  NOT_FOUND: '找不到该任务或工作台。', CAPACITY: '超过制作或数据容量限制，请缩小范围。',
+  UNAVAILABLE: '当前环境无法提供这项服务。', UNCERTAIN: '保存结果未确认，请核对回执，不要重复提交。',
+  FAILED: '操作失败，请核对模型、资料和工作台设置。',
+};
+export function problem(code, message = messages[code]) {
+  return Object.assign(Error(message), { code, publicMessage: message });
+}
+export function check(value, code = 'INVALID', message) {
+  if (!value) throw problem(code, message);
+}
+export function failure(e) {
+  const code = Object.hasOwn(messages, e?.code) ? e.code : 'FAILED';
+  const detail = e?.publicMessage;
+  return problem(code, typeof detail === 'string' && detail ? detail.slice(0, 512) : messages[code]);
+}
+export function plain(value) {
+  return value !== null && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+}
+export function bytes(value) { return Buffer.byteLength(JSON.stringify(value)); }
+function exact(r, fields) {
+  check(plain(r));
+  const keys = fields.split(' ').filter(Boolean);
+  for (const key of Object.keys(r)) check(!key.endsWith('?') && (keys.includes(key) || keys.includes(`${key}?`)));
+  for (const key of keys) check(key.endsWith('?') || Object.hasOwn(r, key));
+}
+function line(value, max) {
+  check(typeof value === 'string' && value.length <= max && value.trim() && !/[\u0000-\u001f]/u.test(value));
+}
+function revision(n) { check(Number.isSafeInteger(n) && n > 0); }
+function scenarioId(value) {
+  check(typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value));
+}
+function scenario(input) {
+  exact(input, 'id name baselineRevision deltas version');
+  scenarioId(input.id);
+  line(input.name, 64);
+  revision(input.baselineRevision);
+  check(Number.isSafeInteger(input.version) && input.version >= 0);
+  check(Array.isArray(input.deltas) && input.deltas.length >= 1 && input.deltas.length <= 100);
+  for (const delta of input.deltas) {
+    exact(delta, 'table id field value');
+    line(delta.table, 48);
+    line(delta.id, 256);
+    line(delta.field, 48);
+    check(Number.isFinite(delta.value));
+  }
+}
+export function parse(input) {
+  try { assertData(input, 8 * 1024 * 1024); }
+  catch (e) { throw problem(e.code === 'CAPACITY' ? 'CAPACITY' : 'INVALID'); }
+  check(plain(input) && typeof input.action === 'string' && Object.hasOwn(allowed, input.action));
+  const r = structuredClone(input);
+  if (r.action === 'preflight') {
+    try {
+      exact(r, `action ${allowed.preflight}`);
+      line(r.provider, 192);
+      line(r.model, 256);
+      check(typeof r.withSource === 'boolean');
+      for (const name of [r.provider,r.model]) {
+        check(name.trim() === name && !/(?:^[~/]|\\|:\/|(?:^|\/)\.{1,2}(?:\/|$)|[\s"'`(=]\/)/u.test(name));
+      }
+      return r;
+    } catch { throw problem('INVALID', '[WH-H-INPUT] 请检查模型选择和检查参数。'); }
+  }
+  exact(r, `action ${allowed[r.action]}`);
+  for (const key of ['consent', 'confirm']) if (key in r) check(r[key] === true, 'DENIED');
+  for (const key of ['revision', 'expectedRevision']) if (key in r) revision(r[key]);
+  for (const key of ['id', 'jobId', 'boardId', 'model', 'name']) if (key in r) line(r[key], 256);
+  if ('provider' in r) line(r.provider, 192);
+  if (r.action === 'saveScenario') {
+    scenario(r.scenario);
+    check(r.scenario.baselineRevision === r.expectedRevision, 'STALE');
+  }
+  if (r.action === 'deleteScenario') {
+    scenarioId(r.scenarioId);
+    revision(r.version);
+  }
+  if ('project' in r && r.project !== '') line(r.project, 256);
+  if ('root' in r) line(r.root, 2048);
+  if ('path' in r) line(r.path, 4096);
+  if (r.action === 'bind') {
+    check(Array.isArray(r.bindings) && r.bindings.length > 0 && r.bindings.length <= 64);
+    for (const item of r.bindings) {
+      exact(item, 'table path version sheet? fields');
+      line(item.table, 48);
+      line(item.path, 4096);
+      line(item.version, 512);
+      if ('sheet' in item) line(item.sheet, 512);
+      check(plain(item.fields) && Object.keys(item.fields).length > 0 && Object.keys(item.fields).length <= 128);
+      for (const [key, field] of Object.entries(item.fields)) { line(key, 48); line(field, 1024); }
+    }
+  }
+  if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));
+  if (['start', 'manual'].includes(r.action)) check(('id' in r) === ('expectedRevision' in r));
+  if ('prompt' in r) check(typeof r.prompt === 'string' && r.prompt.trim() && !r.prompt.includes('\0') && r.prompt.length <= 4000);
+  if ('definition' in r) check(plain(r.definition));
+  if ('data' in r) check(plain(r.data));
+  if ('text' in r) check(typeof r.text === 'string' && r.text.length <= 1024 * 1024);
+  if ('actions' in r) check(Array.isArray(r.actions) && r.actions.length && r.actions.every(plain));
+  if ('resolutions' in r) check(plain(r.resolutions) && Object.values(r.resolutions).every(x => x === 'local' || x === 'source'));
+  if ('selections' in r) {
+    check(Array.isArray(r.selections) && r.selections.length && r.selections.length <= 64);
+    for (const part of r.selections) {
+      exact(part, 'id revision keys?');
+      revision(part.revision);
+      line(part.id, 256);
+      if ('keys' in part) check(Array.isArray(part.keys) && part.keys.every(key => typeof key === 'string'));
+    }
+  }
+  return r;
+}
+
+// Only a local source handle knows the project root. Suppress its common textual
+// forms as well; never interpret a path written in a description as authorization.
+export function description(text, root) {
+  if (root) {
+    const path = root.replace(/[\\/]+$/, '');
+    check(path, 'INVALID');
+    const match = path.split(/[\\/]+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+');
+    text = text.replace(new RegExp(match, 'giu'), '【已授权项目】');
+  }
+  check(!/[a-z]:[\\/]|\\\\|file:\/\/|(?:^|[\s"“'：:（(`=「【])\/{1,2}[^/\s]+\/|\/(?:Users|home|root|tmp|mnt|Volumes|private|var|opt|etc)\//iu.test(text), 'DENIED',
+    '请在资料来源中确认项目目录，描述中不要包含其他本机路径。');
+  return text.trim();
+}

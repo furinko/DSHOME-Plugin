@@ -31,7 +31,7 @@ const { TypertRegistry } = sdk('@deepseek-ai/dsh-typert-registry');
 const gateway = sdk('@deepseek-ai/dsh-api-gateway/client');
 const { fixture } = await import(pathToFileURL(join(trial, 'test/dshome/data/sdk.mjs')));
 const host = await import(pathToFileURL(join(bundle, 'index.js')));
-assert.equal(host.name, 'dshome-plugin'); assert.deepEqual(host.inject, ['sessions', 'typert']);
+assert.equal(host.name, 'dshome-plugin'); assert.deepEqual(host.inject, ['typert']);
 
 function load(path, target = {}) {
   const rows = [];
@@ -61,8 +61,10 @@ const client = registration.factory(id => { assert.equal(id, 'react'); return Re
 assert.equal(client.name, host.name);
 const list = { action: 'list' };
 
-async function context(t, f) {
+async function context(t, f, withChat = true) {
   const ctx = new Context(), model = stores(), calls = [];
+  const peer = new AbortController();
+  t.after(() => peer.abort());
   t.after(() => ctx.fiber.dispose());
   const core = new SlotCore();
   const frame = 'conversation.hero.frame';
@@ -73,6 +75,10 @@ async function context(t, f) {
     scope: name === frame || name === 'settings.section' ? 'root' : 'session' }]));
   names.push('sidebar.session.action');
   children['sidebar.session.action'] = { kind: 'hoc', scope: 'root' };
+  children['sidebar.footer.action'] = { kind: 'list', scope: 'root' };
+  children['sidebar.workspaces'] = { kind: 'single', scope: 'root' };
+  children.main = { kind: 'keyed', scope: 'root' };
+  children['sidebar.panellist'] = { kind: 'list', scope: 'root' };
   for (const key of branding) children[key] = { kind: 'single', scope: 'root' };
   core.register({ name: 'root', children }, () => null);
   const original = () => null;
@@ -99,13 +105,21 @@ async function context(t, f) {
       dictionaries.set(lang, dict); return () => dictionaries.delete(lang); },
     bind: () => key => dictionaries.get('zh')?.[key] ?? key,
   });
-  ctx.provide('sessions', model.sessions); ctx.provide('layout', model.layout);
-  ctx.provide('uiSession', model.uiSession);
-  ctx.provide('uiSession.sessionStatus', model.uiSession.sessionStatus);
+  ctx.provide('layout', { ...model.layout, selectPanel: activePanelId => model.layout.panelInfo.set({ activePanelId }) });
+  if (withChat) {
+    ctx.provide('sessions', model.sessions);
+    ctx.provide('uiSession', model.uiSession);
+    ctx.provide('uiSession.sessionStatus', model.uiSession.sessionStatus);
+  }
   ctx.provide('connection', { ...model.connection, interactions: 'none', rpc: {
     open() { throw Error('unexpected stream'); },
     async call(prefix, endpoint, payload, signal) {
       assert.equal(prefix, '/api');
+      if (endpoint === 'dshomePlatform/run') {
+        assert.deepEqual(Object.keys(payload.args), ['request']);
+        calls.push(payload.args.request.action);
+        return f.carrier.call(prefix, endpoint, payload, signal, { id: 'local', principal: { kind: 'owner' }, signal: peer.signal });
+      }
       if (endpoint === 'dshomeProjectFiles/run') {
         assert.equal(Object.getPrototypeOf(payload.args), null);
         assert.deepEqual({ ...payload.args }, { agentId: 'A', cmd: { action: 'project' } });
@@ -188,7 +202,7 @@ test('source switch: SDK React renders one native pressed button with decorative
 test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior layer and restores it on unload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, core, theme, adopt, original } = await context(t, f);
-  assert.ok(client.inject.includes('theme'));
+  assert.deepEqual(client.inject, ['slots', 'connection', 'locale', 'layout']);
   const key = '--dsw-alias-brand-primary';
   const previous = { light: 'gray', dark: 'silver' };
   const release = theme.overrideTokens('prior', { [key]: previous });
@@ -209,12 +223,22 @@ test('packed client: rc.4 ThemeRuntime composes 22 light/dark pairs over a prior
   assert.deepEqual(sameBadge.props, badge.props);
   const layer = active('sidebar.session.action');
   const children = React.createElement('button', { type: 'button', onClick: assert.fail }, 'new');
-  assert.equal(layer({ children, wide: false }), children);
-  const wrap = layer({ children, wide: true });
+  const row = (wide, desk) => layer({ children, wide }).props.children(desk, { ready: true, disabled: false });
+  assert.equal(row(false, false), children);
+  const wrap = row(true, false);
   assert.equal(wrap.type, 'div'); assert.equal(wrap.props.className, 'dh-mode-session');
   const peers = wrap.props.children;
   assert.equal(peers.length, 2); assert.equal(peers[0], children);
   assert.equal(typeof peers[1].type, 'function');
+  const make = row(true, true).props.children[0];
+  assert.equal(make.type, 'button'); assert.equal(make.props['aria-label'], '制作工作台');
+  assert.equal(row(false, true).props.children[1].props['aria-label'], '制作工作台');
+  const fallback = active('sidebar.footer.action');
+  for (const wide of [false, true]) for (const hasRow of [true, false]) {
+    const entry = fallback({ wide, useRemoteAccess: key => { assert.equal(key, 'session/create'); return hasRow; } });
+    assert.equal(!!entry, !(wide && hasRow));
+    if (entry) assert.equal(entry.props.children(false).props.compact, true);
+  }
   assert.equal(badge.props.title, `v${JSON.parse(readFileSync(join(bundle, 'package.json'), 'utf8')).version}`);
   assert.equal(Object.keys(tokens).length, 39);
   for (const mode of ['light', 'dark']) {
@@ -333,10 +357,120 @@ test('isolated package: optional writing view uses one SDK Gateway and Tool, fix
   assert.equal((await call(open)).code, 'DISABLED');
 });
 
+test('global panel without chat: packed Client API, SDK Storage, guards, unload and remount', async t => {
+  const f = await fixture(t, host.apply);
+  f.sessions.clear(); f.agents.clear();
+  const { ctx, core, calls, dictionaries } = await context(t, f, false);
+  const launch = () => ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
+  const plugin = launch(); await plugin;
+  const panel = 'dshome-whale-platform';
+  const main = () => core.entriesOfSlot('main').filter(e => e.options.key === panel);
+  const side = () => core.entriesOfSlot('sidebar.panellist').filter(e => e.options.id === panel);
+  assert.equal(main().length, 1); assert.equal(side().length, 0);
+  const nav = main()[0].component({}).props.navigation;
+  const count = key => core.entriesOfSlot(key).length;
+  assert.equal(count('sidebar.session.action'), 1);
+  assert.equal(count('sidebar.footer.action'), 1);
+  assert.equal(count('sidebar.workspaces'), 0);
+  assert.equal(nav.enter(), true); assert.equal(nav.getSnapshot().active, true);
+  assert.equal(count('sidebar.workspaces'), 1);
+  assert.equal(nav.leave(), true); assert.equal(nav.getSnapshot().active, false);
+  assert.equal(count('sidebar.workspaces'), 0);
+  ctx.layout.selectPanel('other'); assert.equal(nav.leave(), false);
+  assert.equal(ctx.layout.panelInfo.getSnapshot().activePanelId, 'other');
+  assert.equal(nav.enter(), true);
+  assert.equal(dictionaries.get('en').platformName, 'Whale workbench center');
+  assert.equal(ctx.get('remote.dshomeWhale'), undefined);
+  const getApi = () => main()[0].component({}).props.api;
+  const api = getApi(); assert.equal(api, getApi());
+  const initial = await api.load();
+  assert.equal(initial.revision, 0); assert.deepEqual(initial.boards, []);
+  const app = { name: 'Isolated', modules: [{ key: 'm', kind: 'notes', title: 'Memo' }] };
+  const saved = await api.dispatch({ type: 'create', app }, initial.revision);
+  assert.equal(saved.revision, 1); assert.equal(saved.boards[0].app.name, app.name);
+  assert.equal(f.ctx.storageDomain.get('dshome_platform'), undefined);
+  assert.deepEqual(calls, ['load', 'dispatch']);
+  assert.equal((await f.ctx.dshomePlatform.run({ action: 'load' })).code, 'denied');
+  await assert.rejects(api.dispatch({ type: 'home' }, 0), { code: 'conflict' });
+  await assert.rejects(api.dispatch({ type: 'home' }, 1), { code: 'conflict' });
+  assert.deepEqual(calls, ['load', 'dispatch', 'dispatch']);
+  assert.deepEqual(await api.load(), saved);
+  // A route can exist without an independent Agent driver. Never degrade to
+  // the old prompt-only generator or make model availability a manual gate.
+  assert.equal(f.ctx.get('agents'), undefined);
+  let fallback = false, catalogs = 0, modelLookups = 0;
+  f.ctx.provide('llm', {
+    listProviders() { catalogs++; return [{ id: 'offline' }]; },
+    listModels() { modelLookups++; return [{ provider: 'offline', id: 'test' }]; },
+    stream() { fallback = true; throw Error('Unexpected direct model call'); },
+  });
+  const probe = { action: 'preflight', provider: 'offline', model: 'test', withSource: false };
+  const incomplete = { action: 'preflight', provider: 'offline', model: 'test' };
+  for (const request of [incomplete, { ...probe, withSource: 1 }, ...['root', 'project', 'prompt', 'path'].map(key =>
+    ({ ...probe, [key]: 'MUST_NOT_REACH_AGENT' }))]) {
+    await assert.rejects(api.studio(request), { code: 'INVALID', message: /\[WH-H-INPUT\]/ });
+  }
+  assert.equal(catalogs, 0, 'reject extra fields before any route discovery');
+  for (const withSource of [false, true]) {
+    await assert.rejects(api.studio({ ...probe, withSource }), { code: 'UNAVAILABLE', message: /\[WH-A-SERVICE\]/ });
+  }
+  await assert.rejects(api.studio({ ...probe, provider: 'absent' }), { code: 'UNAVAILABLE', message: /\[WH-H-ROUTE\]/ });
+  // Even an unfamiliar model ID must not trigger a remote catalog request in preflight.
+  await assert.rejects(api.studio({ ...probe, model: 'absent' }), { code: 'UNAVAILABLE', message: /\[WH-A-SERVICE\]/ });
+  assert.equal(modelLookups, 0);
+  assert.equal(fallback, false); assert.equal(f.sessions.size + f.agents.size, 0);
+  assert.deepEqual(await api.studio({ action: 'list' }), { boards: [] });
+  const start = await api.studio({ action: 'start', prompt: 'test', provider: 'offline', model: 'test', consent: true });
+  const job = await api.studio({ action: 'poll', jobId: start.jobId });
+  assert.ok(modelLookups > 0, 'the actual start still validates the model');
+  assert.equal(job.status, 'failed'); assert.match(job.error, /Agent.*不可用/);
+  assert.equal(fallback, false);
+  const draft = await api.studio({ action: 'manual', project: 'Fixture', data: { items: [{ _id: 'r1', amount: 4 }] },
+    definition: { version: 3, name: 'Independent',
+    tables: [{ key: 'items', label: 'Items', fields: [{ key: 'amount', label: 'Amount', type: 'number' }] }],
+    views: [{ key: 'grid', title: 'Grid', kind: 'table', table: 'items' }] } });
+  assert.equal(draft.status, 'ready');
+  assert.deepEqual(await api.studio({ action: 'list' }), { boards: [] });
+  const board = await api.studio({ action: 'confirm', jobId: draft.jobId, revision: draft.revision, confirm: true, requestId: 'manual-test' });
+  assert.equal(board.name, 'Independent'); assert.equal(board.revision, 1);
+  const [entry] = (await api.studio({ action: 'list' })).boards;
+  assert.equal(entry.project, 'Fixture'); assert.equal(entry.revision, 1);
+  await assert.rejects(api.studio({ action: 'inspectBinding', id: board.id, expectedRevision: 1,
+    path: 'unopened.csv', root: 'NO_GRANT', consent: false }), { code: 'DENIED' });
+  await assert.rejects(api.studio({ action: 'amend', jobId: 'absent', revision: 1, definition: board.definition }), { code: 'NOT_FOUND' });
+  const scenario = { id: 'aae9d42e-166d-4ba1-9270-56ed50eff685', name: 'What if', version: 0, baselineRevision: 1,
+    deltas: [{ table: 'items', id: 'r1', field: 'amount', value: 6 }] };
+  const scenarios = await api.studio({ action: 'saveScenario', id: board.id, expectedRevision: 1, scenario });
+  assert.deepEqual(scenarios, { scenarios: [{ ...scenario, version: 1 }] });
+  assert.deepEqual(await api.load(), saved);
+  await plugin.dispose();
+  assert.equal(main().length + side().length, 0);
+  assert.equal(count('sidebar.session.action') + count('sidebar.footer.action') + count('sidebar.workspaces'), 0);
+  assert.equal(nav.enter(), false); assert.equal(ctx.layout.panelInfo.getSnapshot().activePanelId, null);
+  assert.equal(ctx.get('remote.dshomePlatform'), undefined);
+  await assert.rejects(api.load(), { code: 'offline' });
+  await f.fiber.dispose(); assert.equal(f.ctx.get('dshomePlatform'), undefined);
+  await f.mount(host.apply);
+  const again = launch(); await again;
+  assert.notEqual(getApi(), api); assert.deepEqual(await getApi().load(), saved);
+  assert.deepEqual(await getApi().studio({ action: 'get', id: board.id }), board);
+  assert.deepEqual(await getApi().studio({ action: 'scenarios', id: board.id }), scenarios);
+  assert.deepEqual(await getApi().studio({ action: 'deleteScenario', id: board.id, expectedRevision: 1,
+    scenarioId: scenario.id, version: 1 }), { scenarios: [] });
+  assert.deepEqual(await getApi().studio({ action: 'get', id: board.id }), board);
+  assert.equal(f.sessions.size + f.agents.size, 0);
+  await again.dispose();
+});
+
 test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, JSON, unload and reload', async t => {
   const f = await fixture(t, host.apply);
   const { ctx, model, core, names, dictionaries, calls } = await context(t, f);
-  assert.match(f.ctx.tools.get('dshome_whale').description, /场景 ID、修订号.+「工作台」→「场景」/);
+  const legacy = f.ctx.tools.get('dshome_whale');
+  assert.match(legacy.description, /场景 ID、修订号.+「会话工作台」→「场景」/);
+  for (const agent of f.agents.values()) {
+    assert.equal(f.ctx.tools.get('dshome_whale', agent), legacy);
+    assert.deepEqual(f.ctx.tools.getAll(agent).filter(tool => tool.name === 'dshome_whale'), [legacy]);
+  }
   const launch = () => ctx.plugin({ name: client.name, inject: client.inject, apply: client.apply });
   const plugin = launch(); await plugin;
   const counts = () => names.map(name => core.entriesOfSlot(name).length);
@@ -347,6 +481,23 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   assert.equal(dictionaries.get('en').whaleStudioEntry, 'Workbench');
   assert.equal(dictionaries.get('zh').whaleStudioName, '鲸鱼工作台');
   assert.equal(dictionaries.get('en').whaleStudioName, 'Whale Desk');
+  // A stage code can survive bundling even when its English message is absent.
+  // Verify what the packed client actually publishes to the SDK, not just a token.
+  const limit = 'studioWH-A-LIMIT';
+  assert.match(dictionaries.get('zh')[limit], /\p{Script=Han}/u);
+  assert.match(dictionaries.get('en')[limit], /[a-z]{3,}\s+[a-z]{2,}/i);
+  assert.doesNotMatch(dictionaries.get('en')[limit], /\p{Script=Han}/u);
+  for (const lang of ['zh', 'en']) {
+    const words = dictionaries.get(lang);
+    assert.match(words.studioBudget, /\b24\b.*\b64\b.*\b23\b/);
+    assert.match(words.studioLimitReason, /\b24\b.*\b64\b/);
+    assert.notEqual(words[limit], words['studioWH-A-STEP']);
+    for (const key of ['ReviseRisk', 'RecordScope', 'StaticNotes', 'RefreshNotes',
+      'CancelRefresh', 'CancelRefreshHint', 'EditRefresh', 'EditRefreshHint']) {
+      assert.match(words['studio' + key], lang === 'zh' ? /\p{Script=Han}/u : /[a-z]+\s+[a-z]+/i, `${lang}: ${key}`);
+    }
+    assert.notEqual(words.studioCancelRefresh, words.studioEditRefresh);
+  }
   assert.equal(dictionaries.get('zh').whaleMode, '模式'); assert.equal(dictionaries.get('en').whaleMode, 'Mode');
   assert.equal(dictionaries.get('zh').whaleModeLabel, '模式：聊天／工作台');
   assert.equal(dictionaries.get('en').whaleModeLabel, 'Mode: Chat / Desk');
@@ -405,7 +556,15 @@ test('isolated package: shared React, SlotCore, SDK Host/Client Gateway, Tools, 
   await f.fiber.dispose();
   assert.equal(f.ctx.get('dshomeProjectFiles'), undefined);
   assert.equal(f.ctx.tools.get('dshome_whale'), undefined); assert.equal(f.ctx.get('dshomeWhale'), undefined);
+  for (const agent of f.agents.values()) assert.equal(f.ctx.tools.get('dshome_whale', agent), undefined);
   await f.mount(host.apply);
+  const restored = f.ctx.tools.get('dshome_whale');
+  assert.ok(restored); assert.notEqual(restored, legacy);
+  for (const agent of f.agents.values()) {
+    assert.equal(f.ctx.tools.get('dshome_whale', agent), restored);
+    assert.deepEqual(f.ctx.tools.getAll(agent).filter(tool => tool.name === 'dshome_whale'), [restored]);
+  }
+  assert.equal((await f.model({ action: 'get', id })).scene.revision, 1);
   const again = launch(); await again;
   assert.equal(typeof ctx.get('remote').dshomeProjectFiles?.run, 'function');
   assert.equal(typeof f.ctx.get('dshomeProjectFiles')?.run, 'function');

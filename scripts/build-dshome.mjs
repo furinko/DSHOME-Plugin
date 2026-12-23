@@ -69,6 +69,32 @@ async function bundle(source, face, pluginVersion, adapter) {
     // Never grant a general path from the browser to host adapters, or from
     // either face to the old workbench, layout or generated distributions.
     if (local === 'src/dshome/adapters/wire.mjs') continue;
+    const studio = local.match(/^src\/dshome\/platform\/studio\/([a-z]+)\/([a-z0-9-]+)\.mjs$/);
+    if (studio) {
+      const [, area, file] = studio;
+      // Only the dependency-free public stage dictionary crosses the Agent boundary.
+      if (area === 'agent' && file === 'stages') {
+        if (result.metafile.inputs[input].imports.length) throw Error(`制作诊断词典不得引入依赖：${input}`);
+        continue;
+      }
+      const shared = ['engine', 'portable'].includes(area) || (area === 'canvas' && file === 'index') ||
+        (area === 'store' && file === 'resolve') || (area === 'scenarios' && file === 'model') || (area === 'binding' && file === 'tables');
+      const allowed = client ? ['client', 'views', 'editor', 'canvas', 'scenarios'] : ['host', 'agent', 'maker', 'sources', 'store'];
+      if (!shared && !allowed.includes(area) && !(area === 'binding' && file === face)) throw Error(`未授权的 ${face} 输入：${input}`);
+      const builtins = client || shared || area === 'binding' ? [] : area === 'sources' ?
+        ['node:crypto', 'node:fs', 'node:fs/promises', 'node:path', 'node:zlib'] : ['node:crypto'];
+      for (const edge of result.metafile.inputs[input].imports) {
+        if (edge.external && !builtins.includes(edge.path)) {
+          throw Error(`未授权的 Studio 外部依赖：${edge.path}`);
+        }
+      }
+      continue;
+    }
+    // The portable upgrader reuses the original pure module reader, not its views.
+    if (!client && local === 'src/dshome/platform/modules/model.mjs') continue;
+    if (/^src\/dshome\/platform\/(wire|(apps|core)\/[a-z0-9-]+)\.mjs$/.test(local)) continue;
+    if (client && /^src\/dshome\/platform\/(client|bridge|(center|modules|navigation)\/[a-z0-9-]+|ai\/(client|route))\.mjs$/.test(local)) continue;
+    if (!client && /^src\/dshome\/platform\/(host|ai\/(?!client\.)[a-z0-9-]+)\.mjs$/.test(local)) continue;
     if (client && /^src\/whale\/novel-(view|model|copy|css)\.mjs$/.test(local)) continue;
     if (!client && local === 'src/whale/novel-handoff.mjs') continue;
     if (client && (local === 'src/dshome/adapters/index.mjs' || /^src\/dshome\/(visual|workspace|theme|switch|side|progress)\/[a-z-]+\.mjs$/.test(local))) continue;
@@ -81,9 +107,21 @@ async function bundle(source, face, pluginVersion, adapter) {
     ? ['ui/index', 'ui/locale', 'data/wire', 'entry/companion', 'visual/index', 'workspace/index', 'workspace/locale', 'adapters/index', 'adapters/wire',
       'theme/index', 'theme/palette', 'theme/styles', 'theme/fish', 'switch/index', 'side/index', 'progress/index']
     : ['data/host', 'data/wire', 'scene/index', 'adapters/host', 'adapters/wire'];
+  required.push('platform/wire', 'platform/apps/index', 'platform/core/index', ...(client
+    ? ['platform/client', 'platform/bridge', 'platform/navigation/index', 'platform/center/index', 'platform/modules/index', 'platform/ai/client']
+    : ['platform/host', 'platform/ai/index']));
+  const studio = client ? ['client/index', 'views/index', 'editor/index', 'canvas/render', 'store/resolve',
+    'scenarios/index', 'scenarios/session', 'binding/client']
+    : ['host/index', 'agent/index', 'maker/index', 'sources/index', 'sources/xlsx', 'store/index', 'portable/index',
+      'store/scenarios', 'binding/host', 'host/preflight'];
+  studio.push('scenarios/model', 'binding/tables', 'agent/stages');
+  required.push(...['engine/index', 'canvas/index', ...studio].map(path => `platform/studio/${path}`));
   for (const path of required) if (!inputs.includes(`src/dshome/${path}.mjs`)) throw Error(`缺少 ${face} 输入：${path}`);
   const [output] = Object.values(result.metafile.outputs);
-  const external = client ? ['react'] : ['node:crypto', 'node:child_process', 'node:fs/promises', 'node:path', 'node:url'];
+  for (const path of studio) {
+    if (!output.inputs[`src/dshome/platform/studio/${path}.mjs`]?.bytesInOutput) throw Error(`未打入 ${face}：${path}`);
+  }
+  const external = client ? ['react'] : ['node:crypto', 'node:child_process', 'node:fs', 'node:fs/promises', 'node:path', 'node:url', 'node:zlib'];
   if (result.outputFiles.length !== 1 || !output.imports.length || output.imports.some(item => !external.includes(item.path))) {
     throw Error(`${face} 必须是无附加文件的单脚本，仅允许外部 ${external}`);
   }
@@ -104,7 +142,7 @@ export async function assemble(source = repo, adapter = process.env.DSHOME_STUDI
   const manifest = JSON.parse(await asset('manifest.json'));
   const keys = ['name', 'version', 'description', 'private', 'type', 'license', 'engines', 'exports', 'dsh'];
   if (Object.keys(manifest).some(key => !keys.includes(key)) || manifest.name !== name ||
-      manifest.type !== 'module' || manifest.engines?.dsh !== '0.3.0-rc.5' ||
+      manifest.type !== 'module' || manifest.engines?.dsh !== '0.3.0-rc.4' ||
       manifest.dsh?.bundle?.patch !== './cordis.patch.yml' || manifest.dsh.client?.platform !== 'web' ||
       manifest.exports?.['.'] !== './index.js' || manifest.exports['./client'] !== './client.js') {
     throw Error('单包清单不符合精确版本、入口或无钩子约定');

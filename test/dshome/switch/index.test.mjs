@@ -308,7 +308,7 @@ test('locale keys for the single button are paired, new and distinct from the le
   }
 })
 
-test('switch uses the current dock lease; a stale render cannot open another session or dismiss an approval', () => {
+test('legacy binding adapter: a stale render cannot open another session or dismiss an approval', () => {
   const generation = {}, frame = Symbol(), dock = Symbol(), token = Symbol(), stopped = []
   let available = true
   const link = createLink({ generation: () => generation, available: () => available, stop: id => stopped.push(id) })
@@ -562,7 +562,8 @@ test('production CSS carries the r4 grid, 104x38 single-button block, 48x30 thum
   inner(pip, 'content: ""; flex: none; width: 5px; height: 5px; margin-right: 4px; border-radius: 50%; background-color: currentColor;')
   // No thumb border, no extra rings/halos, no per-option hover/focus.
   assert.doesNotMatch(modeSwitchCss, /\.dh-mode-thumb[^{}]*\{[^}]*border\s*:/)
-  assert.equal((modeSwitchCss.match(/:focus-visible/g) || []).length, 2, 'one normal + one forced-colors focus-visible rule only')
+  assert.equal((modeSwitchCss.match(/\.dh-mode-button:focus-visible/g) || []).length, 2, 'one normal + one forced-colors focus-visible rule for the switch')
+  assert.match(modeSwitchCss, /\.dh-make-board:focus-visible/)
   assert.doesNotMatch(modeSwitchCss, /\.dh-mode-(label|thumb|badge|labels)(?:\[[^\]]*\])*(?:::[a-z-]+)?\s*:(?:hover|focus|active)/)
 })
 
@@ -637,18 +638,19 @@ test('brand row stays native; the HOC wrapper keeps native New Session + Control
   assert.doesNotMatch(brandCss, /button:has|span:has|:is\(button,span\):has|dh-home-anchor|anchor-name|position-anchor|position:absolute|dh-mode-seat|--dshome-mode-|--dshome-seg-/)
   assert.doesNotMatch(brandCss, /focus-visible|outline-offset|overflow:visible|margin-right:auto/)
   assert.match(brandCss, /\.dh-home-signature \{\s*--dh-word:[^}]*display:inline-flex; align-items:center; gap:3px; min-width:0; max-width:100%;/)
-  const uiSource = readFileSync(new URL('../../../src/dshome/ui/index.mjs', import.meta.url), 'utf8')
+  const uiSource = readFileSync(new URL('../../../src/dshome/platform/client.mjs', import.meta.url), 'utf8')
   const switchSource = readFileSync(new URL('../../../src/dshome/switch/index.mjs', import.meta.url), 'utf8')
-  assert.match(uiSource, /return wide \? h\('div', \{ className: 'dh-mode-session' \}, children, h\(Control\)\) : children/)
+  assert.match(uiSource, /return wide \? h\('div', \{ className: 'dh-mode-session' \}, action, h\(Control, \{ active, \.\.\.feedback \}\)\)/)
   assert.match(uiSource, /const ModeSwitch = createModeSwitch\(React, tr\)/)
   assert.equal(uiSource.match(/h\(ModeSwitch,/g).length, 1)
-  assert.match(uiSource, /onToggle: \(\) => binding \? link\.toggle\(binding\.entry\.token, binding\) : link.leave\(snapshot\)/)
-  assert.match(uiSource, /selected: active, ready: active \|\| !!binding, button/)
+  assert.match(uiSource, /active \? navigation.leave\(\) : navigation.enter\(\)/)
+  assert.match(uiSource, /selected: active, ready: true/)
+  assert.doesNotMatch(uiSource, /sidebar\.panellist|binding|ctx\.sessions/)
   assert.doesNotMatch(uiSource, /dh-mode-(button|seat|control|pill|option)|gridTemplateColumns/)
   for (const old of ['dh-mode-control', 'dh-mode-option', 'dh-mode-pill', 'role: \'group\'', 'aria-checked', 'onGroupKeyDown', 'arrowTargets', 'is-hover', 'is-focus', 'cursor:default', 'light-dark(rgba(26,34,51,.30)']) {
     assert.equal(switchSource.includes(old), false, old)
   }
-  assert.match(switchSource, /onClick\(e\) \{\s*e\.stopPropagation\(\)\s*if \(d\.disabled \|\| e\.defaultPrevented\) return\s*props\.onToggle\?\.\(d\.mode === 'desk' \? 'chat' : 'desk'\)/)
+  assert.match(switchSource, /onClick\(e\) \{\s*e\.stopPropagation\(\)\s*if \(d\.disabled \|\| e\.defaultPrevented\) return\s*props\.onToggle\?\.\(d\.mode === 'desk' \? 'chat' : 'desk', e\)/)
   assert.match(switchSource, /h\(React\.Fragment, null,\s*h\('span', \{/)
   assert.match(switchSource, /h\('style', null, modeSwitchCss\)/)
 })
@@ -676,7 +678,7 @@ test('M2: README, docs, bundle locale and package description describe the r4 sa
   assert.match(packagedReadme, /双击是两次独立按下，按住鼠标未抬起不切换/)
   assert.match(packagedReadme, /用 Tab 聚焦后按空格、回车每次按下切换一次；不再有方向键或 Home／End 选项漫游/)
   assert.match(packagedReadme, /没有状态提示时实时状态区仅对读屏可见、不占高；有提示时在工具栏下方另起整行并在宽度内换行/)
-  assert.match(packagedReadme, /控件回退为同一 104×38 按钮的内联形态/)
+  assert.match(packagedReadme, /侧栏底部的鲸鱼图标/)
   assert.match(packagedReadme, /原版 22 对浅深色与拨动按钮的 17 对模式配色（共 39 对）/)
   assert.doesNotMatch(packagedReadme, /100×30|100x30|两段拨动|蓝色选中片|下方的第二行|按钮右侧|版本号右边|滑块在右、灯暗|滑块在左、灯亮|CSS 锚点时开关在新会话同行|方向键、Home、End 移动焦点并选择/)
 
@@ -686,7 +688,7 @@ test('M2: README, docs, bundle locale and package description describe the r4 sa
   assert.match(repoReadme, /软品牌淡底、一条冷板岩边线，白纸片（深色为抬高的海军蓝片）随当前模式滑到一侧/)
   assert.match(repoReadme, /选中标签改用 DSHOME 字标墨蓝、字重 600，字前带一颗 5px 同色墨点/)
   assert.match(repoReadme, /没有状态提示时实时状态区仅对读屏可见、不占高，包装高约 41px；有提示时在工具栏下方另起整行/)
-  assert.match(repoReadme, /回退为同一 104×38 按钮的内联形态/)
+  assert.match(repoReadme, /侧栏底部的鲸鱼图标/)
   assert.doesNotMatch(repoReadme, /100×30|100x30|两段拨动|蓝色选中片|版本号右边|版本号右侧|右侧的开关|固定右上角|top-right position|inline mode switch|方向键、Home、End 移动焦点并选择对应项|第二行：|two-segment control|second row below the native/)
   // The package version stays owned by release bookkeeping: this copy sync
   // only checks that the packaged README title still follows the manifest.

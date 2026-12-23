@@ -47,12 +47,12 @@ test('no Host visibility mutations, shortcut interception or persistent preferen
 // Desktop's own Electron in ELECTRON_RUN_AS_NODE mode reads the installed ASAR.
 // Ordinary node --test must also work on hosts without a Desktop installation.
 if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
-  test('installed rc.5 keeps the documented slot roots, center track, inert drawer and direct drag-handle markers', async () => {
+  test('installed rc.4 keeps the documented slot roots, center track, inert drawer and direct drag-handle markers', async () => {
     const root = process.env.DSH_INSTALL_DIR
     const read = (...parts) => readFile(join(root, ...parts), 'utf8')
     const pkg = JSON.parse(await read('package.json'))
     assert.equal(pkg.name, '@deepseek-ai/dsh')
-    assert.equal(pkg.version, '0.3.0-rc.5')
+    assert.equal(pkg.version, '0.3.0-rc.4')
     const render = await read('..', 'dsh-client-ui-renderer', 'src/client/scoped-slots.tsx')
     assert.match(render, /data-slot="root" style=\{ANCHOR_STYLE\}/)
     assert.match(render, /data-slot=\{slotKey\} style=\{ANCHOR_STYLE\}/)
@@ -82,7 +82,7 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
     assert.match(css, /\.handle\s*\{[^}]*position:\s*absolute;/)
   })
 
-  test('rc.5 solver: the right track drops before its center minimum can push the expanded studio offscreen', async () => {
+  test('rc.4 solver: the right track drops before its center minimum can push the expanded studio offscreen', async () => {
     const { stripTypeScriptTypes } = await import('node:module')
     const src = await readFile(join(process.env.DSH_INSTALL_DIR, '..', 'dsh-client-ui-layout', 'src/client/columns.ts'), 'utf8')
     const { computeColumns, CENTER_MIN } = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(src)))

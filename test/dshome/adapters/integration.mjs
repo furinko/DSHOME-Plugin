@@ -14,7 +14,7 @@ import { createWorkspaceAdapter, mountWorkspace } from '../../../src/dshome/adap
 import { createSessions } from '../../../src/dshome/workspace/model.mjs';
 
 const sdk = createRequire(join(process.env.DSH_SDK_ROOT, 'package.json'));
-assert.equal(sdk('./package.json').version, '0.3.0-rc.5');
+assert.equal(sdk('./package.json').version, '0.3.0-rc.4');
 const { Context } = sdk('@deepseek-ai/cordis');
 const { TypertRegistry } = sdk('@deepseek-ai/dsh-typert-registry');
 const { TypertGatewayService } = sdk('@deepseek-ai/dsh-api-gateway');

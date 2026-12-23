@@ -1,0 +1,207 @@
+import { ENGINE_LIMITS as L, decimalAxis, ensure, finite, integer, key, line, list, own, shape, snapshot, unique, validScalar } from './guard.mjs';
+import { compatible, compile, notation, typeOf } from './expression.mjs';
+import { validateCanvas } from '../canvas/index.mjs';
+
+const viewKinds = ['table','form','detail','metrics','chart','board','list','text','controls','extension'];
+const fieldKinds = ['number','text','longtext','richtext','boolean','date','enum'];
+function flag(item, prop, path) {
+  if (own(item,prop)) ensure(typeof item[prop] === 'boolean',`${path}.${prop}`,'须为布尔值');
+}
+function indexed(items, path, max, min = 1) {
+  const map = new Map();
+  for (const [i,item] of list(items,path,max,min).entries()) {
+    const at = `${path}[${i}]`;
+    shape(item,null,at); key(item.key,`${at}.key`);
+    ensure(!map.has(item.key),at,`重复键 ${item.key}`,'DUPLICATE');
+    map.set(item.key,item);
+  }
+  return map;
+}
+function validateField(field,path) {
+  const f = field;
+  shape(f,['key','label','type','unit','precision','formula','options','min','max','step','required','readonly','transitions','default'],path);
+  line(f.label,path+'.label');
+  ensure(fieldKinds.includes(f.type),path+'.type','未知字段类型');
+  flag(f,'required',path); flag(f,'readonly',path);
+  if (own(f,'formula')) {
+    ensure(typeof f.formula === 'string' && f.formula.trim(),path+'.formula','必须是非空表达式');
+    ensure(!own(f,'default') && !own(f,'transitions'),path,'计算字段不支持初始值或状态迁移');
+  }
+  if (f.type === 'enum') {
+    list(f.options,path+'.options',256).forEach(x => line(x,path+'.options'));
+    unique(f.options,path+'.options');
+    if (own(f,'transitions')) {
+      ensure(!f.readonly && f.options.includes(f.default),path,'状态列需要有效 default，且不能只读');
+      const edges = list(f.transitions,path+'.transitions',512,0);
+      for (const edge of edges) {
+        list(edge,path+'.transitions',2,2);
+        ensure(edge[0] !== edge[1] && edge.every(x => f.options.includes(x)),path+'.transitions','状态边无效');
+      }
+      unique(edges.map(x => JSON.stringify(x)),path+'.transitions');
+    }
+  } else ensure(!own(f,'options') && !own(f,'transitions'),path,'仅枚举可定义选项与转换');
+  if (f.type === 'number') {
+    if (own(f,'precision')) integer(f.precision,path+'.precision',0,12);
+    for (const k of ['min','max','step']) if (own(f,k)) finite(f[k],`${path}.${k}`);
+    ensure(!(f.min > f.max) && !(f.step <= 0),path,'参数上下界或步长无效');
+  } else for (const k of ['unit','min','max','step','precision']) ensure(!own(f,k),path,`非数值字段不支持 ${k}`);
+  if (own(f,'default')) ensure(validScalar(f,f.default),path+'.default','默认值不符合字段约束');
+}
+function scanAxis(table,fields,path) {
+  const s = table.scan;
+  shape(s,['field','min','max','step'],path);
+  for (const k of ['min','max','step']) finite(s[k],`${path}.${k}`);
+  const x = fields.get(s.field);
+  ensure(!table.singleton && x?.type === 'number' && !x.formula && table.fields.every(f => f === x || f.formula),path,'扫描表须有一个原始数值轴，其余字段为公式');
+  ensure(s.step > 0 && s.min <= s.max && s.min + s.step > s.min && validScalar(x,s.min) && validScalar(x,s.max),path,'扫描范围/步长无效');
+  return decimalAxis(s,path);
+}
+
+export function build(input) {
+  const definition = snapshot(input,'definition');
+  shape(definition,['version','name','tables','views','actions','layout','extensions'],'definition');
+  ensure(definition.version === 3,'version','仅接受 version:3');
+  line(definition.name,'name');
+  const tables = indexed(definition.tables,'tables',L.tables);
+  const views = indexed(definition.views,'views',L.views);
+  const actions = indexed(definition.actions === undefined ? [] : definition.actions,'actions',L.actions,0);
+  const extensions = indexed(definition.extensions === undefined ? [] : definition.extensions,'extensions',16,0);
+  for (const ext of extensions.values()) {
+    shape(ext,['key','version'],'extensions');
+    ensure(ext.key === 'canvas' && ext.version === 1,'extensions','未安装所需的受信扩展或版本','EXTENSION');
+  }
+  const columns = new Map(), order = [], scans = new Map(), units = {};
+  for (const t of tables.values()) {
+    const p = `tables.${t.key}`;
+    shape(t,['key','label','fields','primary','singleton','readonly','scan'],p);
+    line(t.label,p+'.label'); flag(t,'singleton',p); flag(t,'readonly',p);
+    const fields = indexed(t.fields,p+'.fields',L.fields);
+    units[t.key] = {};
+    for (const f of fields.values()) {
+      const at = `${p}.fields.${f.key}`;
+      validateField(f,at);
+      columns.set(`${t.key}.${f.key}`,{field:f,table:t,kind:typeOf(f,at),path:at});
+    }
+    ensure(columns.size <= L.columns,p,`字段总数超过 ${L.columns}`,'LIMIT');
+    if (own(t,'primary')) {
+      const id = fields.get(t.primary);
+      ensure(id && !id.formula && id.type !== 'longtext' && id.type !== 'richtext',p+'.primary','主键必须是原始短字段');
+    }
+    if (own(t,'scan')) scans.set(t.key,scanAxis(t,fields,p+'.scan'));
+  }
+  const column = (table,field,path) => {
+    const item = columns.get(`${key(table,path)}.${key(field,path)}`);
+    ensure(item,path,`未知字段 ${table}.${field}`,'REFERENCE');
+    return item;
+  };
+  // Resolve dependencies before assigning an inferred type. This also catches
+  // cycles that cross lookup, grouped reductions, and singleton parameters.
+  const pending = new Set();
+  function resolve(t,f) {
+    const item = column(t,f,'formula');
+    if (item.done) return item;
+    ensure(!pending.has(item),item.path,'公式循环引用','CYCLE');
+    ensure(pending.size < L.dependencies,item.path,'依赖链过深','LIMIT');
+    if (item.field.formula) {
+      pending.add(item);
+      const expression = compile(item.field.formula,item.table,resolve,item.path+'.formula');
+      if (!item.field.unit && item.field.type === 'number') item.kind.unit = expression.kind.unit;
+      compatible(item.kind,expression.kind,item.path);
+      item.expression = expression;
+      pending.delete(item);
+    }
+    units[t][f] = item.field.unit || notation(item.kind.unit);
+    item.done = true;
+    order.push(item);
+    return item;
+  }
+  for (const {table,field} of columns.values()) resolve(table.key,field.key);
+  function predicate(value,table,path) {
+    if (value === undefined) return null;
+    const result = compile(value,table,resolve,path);
+    ensure(result.kind.type === 'boolean',path,'条件须为布尔表达式','TYPE');
+    return result;
+  }
+  const commands = new Map();
+  for (const a of actions.values()) {
+    const p = `actions.${a.key}`;
+    shape(a,['key','label','table','when','effects'],p); line(a.label,p+'.label');
+    const t = tables.get(a.table);
+    ensure(t && !t.readonly && !t.scan,p,'动作须关联可写表');
+    const effects = list(a.effects,p+'.effects',L.effects).map((effect,i) => {
+      const at = `${p}.effects[${i}]`;
+      shape(effect,['type','field','formula'],at);
+      const cell = column(t.key,effect.field,at);
+      const f = cell.field;
+      ensure(!f.formula && !f.readonly && effect.type === (f.transitions ? 'transition' : 'set'),at,'动作类型或写入目标无效');
+      const formula = compile(effect.formula,t,resolve,at+'.formula');
+      compatible(formula.kind,cell.kind,at);
+      return {field:f,formula};
+    });
+    unique(effects.map(x => x.field.key),p+'.effects');
+    commands.set(a.key,{table:t,when:predicate(a.when,t,p+'.when'),effects});
+  }
+  const visibility = new Map();
+  for (const view of views.values()) {
+    const p = `views.${view.key}`;
+    shape(view,['key','title','kind','table','fields','x','series','group','labelField','link','sort','actions','visibleWhen','extension','config'],p);
+    const t = tables.get(view.table);
+    ensure(t,p+'.table','未找到视图绑定的表','REFERENCE');
+    line(view.title,p+'.title'); ensure(viewKinds.includes(view.kind),p+'.kind','未知视图类型');
+    const get = f => column(t.key,f,p);
+    if (own(view,'fields')) {
+      list(view.fields,p+'.fields',L.fields).forEach(get); unique(view.fields,p+'.fields');
+    }
+    if (own(view,'labelField')) get(view.labelField);
+    if (own(view,'sort')) {
+      shape(view.sort,['field','desc'],p+'.sort'); get(view.sort.field); flag(view.sort,'desc',p+'.sort');
+    }
+    if (own(view,'link')) {
+      const link = view.link;
+      shape(link,['table','field','target'],p+'.link');
+      compatible(get(link.field).kind,column(link.table,link.target,p+'.link').kind,p+'.link');
+    }
+    if (own(view,'actions')) {
+      unique(list(view.actions,p+'.actions',L.actions,0),p+'.actions');
+      for (const name of view.actions) ensure(actions.get(name)?.table === t.key,p+'.actions','只能引用本表动作','REFERENCE');
+    }
+    if (view.kind === 'chart') {
+      get(view.x);
+      for (const s of list(view.series,p+'.series',32)) {
+        shape(s,['field','label','kind','color'],p+'.series');
+        ensure(get(s.field).field.type === 'number',p+'.series','系列必须是数值');
+        if (own(s,'label')) line(s.label,p+'.series.label');
+        if (own(s,'kind')) ensure(['line','area','bar','scatter'].includes(s.kind),p+'.series.kind','系列类型无效');
+        if (own(s,'color')) ensure(typeof s.color === 'string' && /^#[0-9a-f]{6}$/i.test(s.color),p+'.series.color','颜色须为 #RRGGBB');
+      }
+    } else ensure(!own(view,'x') && !own(view,'series'),p,'仅图表可指定 x 和 series');
+    if (view.kind === 'board') ensure(get(view.group).field.type === 'enum',p+'.group','看板需要枚举分组');
+    else ensure(!own(view,'group'),p,'仅看板使用 group');
+    if (view.kind === 'extension') {
+      ensure(extensions.has(view.extension),p+'.extension','缺少扩展声明','EXTENSION');
+      validateCanvas(view,t);
+    } else ensure(!own(view,'config') && !own(view,'extension'),p,'仅扩展视图允许配置 extension 和 config');
+    visibility.set(view.key,predicate(view.visibleWhen,t,p+'.visibleWhen'));
+  }
+  if (own(definition,'layout')) {
+    const {layout} = definition;
+    shape(layout,['columns','items'],'layout'); integer(layout.columns,'layout.columns',1,12);
+    const keys = list(layout.items,'layout.items',views.size,views.size).map(item => {
+      shape(item,['view','span'],'layout.items');
+      ensure(views.has(item.view),'layout.items','布局引用不存在的视图','REFERENCE');
+      integer(item.span,'layout.items.span',1,layout.columns);
+      return item.view;
+    });
+    unique(keys,'layout.items');
+  }
+  const primaryViews = new Map();
+  for (const v of views.values()) if (!primaryViews.has(v.table)) primaryViews.set(v.table,v);
+  for (const view of views.values()) {
+    const visited = new Set();
+    for (let v = view; v?.link; v = primaryViews.get(v.link.table)) {
+      ensure(!visited.has(v),`views.${view.key}.link`,'主从选择存在循环引用','CYCLE');
+      visited.add(v);
+    }
+  }
+  return {definition,tables,views,columns,order,scans,units,commands,visibility,primaryViews};
+}

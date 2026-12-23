@@ -85,7 +85,7 @@ function addPage(scene, data, { offset, limit, rowKeys }) {
 export function createWhaleTool(service) {
   return {
     name: toolName, host: 'independent',
-    description: '在当前会话的工作台创建或改造交互场景、公式表和联动看板。先 list/get 查定义与组件 id，局部改动优先 revise + patches。不要编造数据或成长规则；没有原始值就建空表。仅成功后告知场景 ID、修订号，以及「工作台」→「场景」下拉选择入口。',
+    description: '在当前会话的工作台创建或改造交互场景、公式表和联动看板。先 list/get 查定义与组件 id，局部改动优先 revise + patches。不要编造数据或成长规则；没有原始值就建空表。仅成功后告知场景 ID、修订号，以及聊天里的「会话工作台」→「场景」下拉选择入口。',
     parameters,
     output: { schema, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {

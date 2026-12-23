@@ -1,0 +1,312 @@
+import { randomUUID } from 'node:crypto';
+import { agentFailure, probeError } from './preflight.mjs';
+import { check, failure, problem, bytes, description } from './requests.mjs';
+import { amendDraft, clean, checkedDraft, draftOf, fromSource, localDraft, refreshDraft, verifyEvidence } from './drafts.mjs';
+
+const timeout = 300_000, expiry = 1_800_000;
+const leaseMs = 90_000;
+const background = new Set(['start','refresh','bind']);
+const inactive = job => ['failed','stopped','committed'].includes(job.status);
+function forget(job) {
+  clearTimeout(job.timer);
+  clearInterval(job.monitor);
+  job.peer?.removeEventListener('abort', job.disconnect);
+  job.controller.abort();
+  job.source?.revoke();
+  delete job.source;
+  delete job.board;
+  delete job.draft;
+  delete job.proposal;
+  delete job.receipts;
+  delete job.refresh;
+  delete job.input;
+  delete job.question;
+  delete job.transcript;
+}
+function end(job, status, message) {
+  job.status = status;
+  if (message) job.error = message;
+  forget(job);
+}
+function snapshot(job) {
+  const {jobId, status, revision, events} = job;
+  const result = { jobId, status, revision, events };
+  for (const key of ['error','question','refresh','boardId']) if (job[key] !== undefined) result[key] = job[key];
+  if (status === 'ready') result.draft = clean(job.draft);
+  return result;
+}
+function active(job) {
+  try {
+    const now = Date.now();
+    return now < job.expiresAt && now < job.leaseUntil && now < job.turnUntil &&
+      !job.controller.signal.aborted && !job.peer?.aborted && job.owner() === true;
+  }
+  catch { return false; }
+}
+function assertLive(job) {
+  if (active(job)) return;
+  if (!inactive(job)) end(job, 'stopped');
+  throw problem('CANCELLED', '任务已停止或本次授权已过期，请重新确认。');
+}
+function log(job, message) {
+  if (message && typeof message === 'string') {
+    job.events.push({message:message.slice(0, 512)});
+    if (job.events.length > 100) job.events.shift();
+  }
+}
+function prepare(job, ports, draft, amended = false) {
+  assertLive(job);
+  // Keep task receipts in memory separately: neither the browser nor storage
+  // receives a token. A follow-up turn uses the original maker draft.
+  job.receipts = verifyEvidence(draft, job.source, job.board);
+  if (!amended && ['start','bind'].includes(job.input.action)) {
+    check(!job.source || job.receipts.length, 'DENIED', '已授权的项目任务缺少实际来源，请重新调查。');
+  }
+  if (job.input.action === 'bind') {
+    for (const item of job.input.bindings) {
+      const binding = draft.bindings?.[item.table];
+      check(binding?.receipt && binding.version === item.version && binding.path === item.path,
+        'STALE', '来源或映射已改变，请重新查看表头。');
+    }
+  }
+  job.proposal = draft;
+  job.draft = checkedDraft(ports, draft, job.input.action === 'refresh' ? null : job.board);
+  if (!job.board) {
+    // A new board has both an immutable baseline and a mutable data snapshot.
+    check(bytes(clean(job.draft)) + bytes(job.draft.data) + 1024 <= 32 * 1024 * 1024, 'CAPACITY');
+  }
+  job.status = 'ready';
+  check(bytes(snapshot(job)) <= 63 * 1024 * 1024, 'CAPACITY');
+  log(job, '草案已通过结构及计算检查，请预览并核对来源。');
+}
+
+async function make(job, ports, load) {
+  const r = job.input, signal = job.controller.signal;
+  const onProgress = event => {
+    if (active(job) && job.status === 'running') log(job, typeof event === 'string' ? event : event?.message);
+  };
+  if (r.id) {
+    const board = await load(r.id, r.expectedRevision);
+    assertLive(job);
+    job.board = board;
+  }
+  assertLive(job);
+  if (r.action === 'start') {
+    try { await ports.authorizeModel({provider:r.provider, model:r.model}, signal); }
+    catch { throw probeError('ROUTE'); }
+    assertLive(job);
+  }
+  if (r.root && !job.source) {
+    onProgress('正在核验本次只读目录授权。');
+    const source = await fromSource(() => ports.openSources({ root:r.root, signal, authorized:() => active(job) }));
+    if (!active(job)) source.revoke();
+    assertLive(job);
+    job.source = source;
+  }
+  if (r.action === 'bind') {
+    const draft = await fromSource(() => ports.bindDraft(job.board,job.source,r.bindings));
+    prepare(job, ports, draft);
+    return;
+  }
+  if (r.action === 'refresh') {
+    const { draft, receipts } = await fromSource(() => refreshDraft(job.board, job.source, onProgress));
+    assertLive(job);
+    const refresh = await ports.store.run({action:'previewRefresh', id:r.id, expectedRevision:r.expectedRevision,
+      draft:clean(draft)}, () => active(job));
+    assertLive(job);
+    job.refresh = refresh;
+    prepare(job, ports, draft);
+    job.receipts = [...new Set([...job.receipts, ...receipts])];
+    return;
+  }
+  const previous = job.proposal ?? (job.board ? draftOf(job.board) : undefined);
+  const output = await ports.make({prompt:job.transcript, provider:r.provider, model:r.model, signal,
+    onProgress, source:job.source, draft:previous && structuredClone(previous)});
+  assertLive(job);
+  if (output.kind === 'question') {
+    check(typeof output.question === 'string' && output.question.trim() && output.question.length <= 1000);
+    job.status = 'question';
+    job.question = output.question;
+    return;
+  }
+  check(output.kind === 'draft');
+  prepare(job, ports, output.draft);
+}
+
+export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry } = {}) {
+  const jobs = new Map(), pending = new Set();
+  function allocate(r, peer, owner) {
+    for (const job of jobs.values()) {
+      if (jobs.size < 24) break;
+      if (inactive(job)) job.disconnect();
+    }
+    check(jobs.size < 24 && [...jobs.values()].filter(job => !inactive(job)).length < 6,
+      'CAPACITY', '待处理草案较多，请先关闭或确认已有草案。');
+    const now = Date.now();
+    const job = { jobId:randomUUID(), status:'running', revision:1, input:r, events:[],
+      expiresAt:now + taskExpiry, turnUntil:Infinity,
+      leaseUntil:background.has(r.action) ? now + leaseMs : Infinity,
+      peer, owner, controller:new AbortController() };
+    job.disconnect = () => {
+      if (!inactive(job)) end(job, 'stopped');
+      jobs.delete(job.jobId);
+      clearTimeout(job.expiry);
+    };
+    peer?.addEventListener('abort', job.disconnect, {once:true});
+    // The owner may change without a disconnect. Invalidate that generation
+    // even when the maker is waiting on a model and no client is polling.
+    job.monitor = setInterval(() => { if (!active(job)) job.disconnect(); }, 1000);
+    job.monitor.unref?.();
+    job.expiry = setTimeout(job.disconnect, taskExpiry);
+    job.expiry.unref?.();
+    jobs.set(job.jobId, job);
+    return job;
+  }
+  function lookup(r, peer) {
+    const job = jobs.get(r.jobId);
+    check(job && peer === job.peer, 'NOT_FOUND');
+    if ('revision' in r) check(job.revision === r.revision, 'STALE');
+    if (!inactive(job)) {
+      assertLive(job);
+      if (job.leaseUntil !== Infinity && ['poll','renew','revise','amend','confirm'].includes(r.action)) {
+        job.leaseUntil = Date.now() + leaseMs;
+      }
+    }
+    return job;
+  }
+  function start(job, prompt) {
+    const r = job.input;
+    if (r.action === 'start') {
+      const text = description(prompt, r.root);
+      const next = job.transcript ? [job.transcript, ...(job.question ? [`助手提问：${job.question}`] : []), `用户补充：${text}`].join('\n') : text;
+      check(next.length <= 16000, 'CAPACITY', '本次制作对话较长，请精简说明。');
+      job.transcript = next;
+    }
+    delete job.question;
+    job.status = 'running';
+    log(job, r.action === 'start' ? '准备独立制作任务。' : '准备核对项目来源。');
+    job.turnUntil = Date.now() + taskTimeout;
+    const timer = setTimeout(() => end(job, 'failed', '制作超时，任务已取消。'), taskTimeout);
+    timer.unref?.();
+    job.timer = timer;
+    const load = (id, version) => ports.load(id, version, () => active(job));
+    const task = make(job, ports, load).catch(e => {
+      if (!inactive(job)) end(job, 'failed', (agentFailure(e) ?? failure(e)).publicMessage);
+    }).finally(() => {
+      clearTimeout(timer);
+      if (job.timer === timer) job.turnUntil = Infinity;
+      pending.delete(task);
+    });
+    pending.add(task);
+  }
+  async function begin(r, access) {
+    const {peer, owner, signal, authorized} = access;
+    const job = allocate(r, peer, owner);
+    try {
+      if (background.has(r.action)) start(job, r.prompt);
+      else {
+        const load = (id, rev) => ports.load(id, rev, () => authorized() && active(job));
+        if (r.id) job.board = await load(r.id, r.expectedRevision);
+        if (r.action === 'inspectBinding') {
+          // One RPC, one consent, one reader. A header read never issues a
+          // transferable source handle and never starts a background maker.
+          job.turnUntil = Date.now() + leaseMs;
+          const live = () => authorized() && active(job);
+          const linked = AbortSignal.any([signal,job.controller.signal]);
+          const source = await fromSource(() => ports.openSources({root:r.root,signal:linked,authorized:live}));
+          try {
+            check(live(), 'CANCELLED');
+            const info = await fromSource(() => ports.inspectBinding(job.board,source,r.path));
+            check(live(), 'CANCELLED');
+            return {path:info.path, version:info.version, sheets:info.sheets.map(({name,columns,count,firstRow,formulaCount}) =>
+              ({name,columns,count,firstRow,formulaCount}))};
+          } finally { source.revoke(); job.disconnect(); }
+        }
+        const draft = await localDraft(ports, r, job.board, job, load, signal);
+        check(authorized(), 'CANCELLED');
+        prepare(job, ports, draft);
+      }
+      return snapshot(job);
+    } catch (e) { job.disconnect(); throw e; }
+  }
+  async function commit(job, r, { signal, authorized }) {
+    const signature = JSON.stringify([r.requestId, r.resolutions ?? null]);
+    if (job.status === 'committed') {
+      check(signature === job.signature, 'STALE');
+      return ports.store.run({action:'receipt', requestId:r.requestId}, authorized);
+    }
+    check(job.status === 'ready' && !job.committing, 'STALE');
+    job.committing = true;
+    const input = job.input;
+    const canWrite = () => authorized() && active(job);
+    try {
+      check(!('resolutions' in r) || input.action === 'refresh');
+      if (input.action === 'upgrade') {
+        const state = await ports.loadLegacy(signal);
+        check(state.revision === job.legacyVersion, 'STALE');
+      }
+      if (input.action === 'compose') for (const selected of input.selections) {
+        await ports.load(selected.id, selected.revision, canWrite);
+      }
+      check(canWrite(), 'CANCELLED');
+      if (job.source) check(await fromSource(() => job.source.verify(job.receipts)) === true, 'STALE');
+      check(canWrite(), 'CANCELLED');
+      const { mappings, base, ...draft } = clean(job.draft);
+      const payload = { draft, requestId:r.requestId };
+      const target = input.id ? { id:input.id, expectedRevision:input.expectedRevision } : {};
+      const command = input.action === 'refresh' ? { action:'refresh', ...payload, ...target, resolutions:r.resolutions ?? {} }
+        : input.id ? { action:'revise', ...payload, ...target } : { action:'create', ...payload, project:input.project ?? '' };
+      const board = await ports.store.run(command, canWrite);
+      check(canWrite(), 'UNCERTAIN');
+      job.signature = signature;
+      job.boardId = board.id;
+      end(job, 'committed');
+      return board;
+    } catch (e) {
+      if (e.code === 'UNCERTAIN' && !inactive(job)) end(job, 'failed', problem('UNCERTAIN').publicMessage);
+      throw e;
+    } finally { job.committing = false; }
+  }
+  return {
+    revoke(peer) {
+      for (const job of jobs.values()) if (job.peer === peer) job.disconnect();
+    },
+    recheck(peer) {
+      for (const job of jobs.values()) {
+        if (job.peer !== peer) continue;
+        try { if (job.owner() === true) continue; } catch { /* fail closed */ }
+        job.disconnect();
+      }
+    },
+    async run(r, access) {
+      if (!r.jobId) return begin(r, access);
+      const job = lookup(r, access.peer);
+      if (r.action === 'renew') {
+        check(!inactive(job) && Number.isFinite(job.leaseUntil), 'CANCELLED');
+        return { alive:true };
+      }
+      if (r.action === 'confirm') return commit(job, r, access);
+      if (r.action === 'stop' && !inactive(job)) end(job, 'stopped');
+      if (r.action === 'amend') {
+        check(job.status === 'ready' && !job.committing && job.input.action !== 'refresh', 'STALE');
+        const draft = amendDraft(job.proposal, r.definition, job.draft.base);
+        const next = {...job, events:[...job.events], revision:job.revision+1};
+        prepare(next, ports, draft, true);
+        // Evidence removed from the visible draft cannot be silently restored;
+        // retain the original proof set privately for the final source recheck.
+        next.receipts = [...new Set([...job.receipts,...next.receipts])];
+        Object.assign(job, next);
+      }
+      if (r.action === 'revise') {
+        check(['ready','question'].includes(job.status) && job.input.action === 'start' && !job.committing, 'STALE');
+        start(job, r.prompt);
+        job.revision++;
+      }
+      return snapshot(job);
+    },
+    async dispose() {
+      for (const job of jobs.values()) job.disconnect();
+      await Promise.allSettled([...pending]);
+    },
+  };
+}

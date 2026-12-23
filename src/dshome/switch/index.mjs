@@ -65,6 +65,7 @@ export function createModeSwitch(React, tr) {
     return h(React.Fragment, null,
       h('span', {
         className: 'dh-mode-seat', 'data-inline': inline ? 'true' : undefined,
+        'data-compact': props.compact || undefined,
       },
         h('style', null, modeSwitchCss),
         h('button', {
@@ -78,7 +79,7 @@ export function createModeSwitch(React, tr) {
           onClick(e) {
             e.stopPropagation()
             if (d.disabled || e.defaultPrevented) return
-            props.onToggle?.(d.mode === 'desk' ? 'chat' : 'desk')
+            props.onToggle?.(d.mode === 'desk' ? 'chat' : 'desk', e)
           },
           // Enter/Space remain native activation: one click per press. Only
           // repeats and IME composition have their keydown default suppressed;
@@ -90,14 +91,30 @@ export function createModeSwitch(React, tr) {
             if (e.repeat || e.nativeEvent?.isComposing) e.preventDefault()
           },
         },
-          h('span', { className: 'dh-mode-thumb', 'aria-hidden': true }),
-          h('span', { className: 'dh-mode-labels' },
+          props.icon || h('span', { className: 'dh-mode-thumb', 'aria-hidden': true }),
+          !props.compact && h('span', { className: 'dh-mode-labels' },
             h('span', { className: 'dh-mode-label', 'data-mode': 'chat' }, d.chatLabel),
             h('span', { className: 'dh-mode-label', 'data-mode': 'desk' }, d.deskLabel)),
           d.badge ? h('span', { key: 'badge', className: 'dh-mode-badge', 'aria-hidden': true }, d.badge) : null)),
       statusRegion(h, d, inline))
   }
 }
+
+export const makeCss = `
+.dh-make-board {
+  display:flex; align-items:center; justify-content:center; gap:5px; width:100%; min-width:0; height:38px;
+  padding:0 5px; border:0; border-radius:10px; font:inherit; font-weight:500; cursor:pointer;
+  background:var(--dshome-mode-field); color:var(--dsw-alias-label-primary); -webkit-app-region:no-drag;
+}
+.dh-make-board > span:first-child {font-size:18px; line-height:1}
+.dh-make-board > span + span {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px}
+.dh-make-board:enabled:hover {background:var(--dshome-mode-hover-field)}
+.dh-make-board:focus-visible {outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px}
+.dh-make-board:disabled {opacity:.55; cursor:not-allowed}
+/* rc.4 reserves a title-bar position only for its own New Session. No
+   invisible tab stop in a zero-width column; the center keeps its actions. */
+html[data-windows-titlebar] .dh-make-board[data-compact] {display:none}
+`
 
 // Production r4 component rules, migrated from the PRODUCTION COMPONENT RULES
 // segment of specs/dshome-toggle-r4-20261221/preview/r4.css. Colours come only
@@ -108,6 +125,7 @@ export function createModeSwitch(React, tr) {
 // thumb 48x30 with concentric radius 6 (outer radius 10, border 1, padding 3).
 // The native button's own ::before extends the same hit target to 110x44.
 export const modeSwitchCss = `
+${makeCss}
 /* HOC wrapper: supported sidebar.session.action composition. The native
    New Session child occupies column 1 untouched; the toggle is column 2.
    Status is row 2 across both columns only while it has content. */
@@ -145,6 +163,12 @@ export const modeSwitchCss = `
 /* Invisible 3 CSS px extension beyond the border box on every side:
    hit area 110 x 44 px. It belongs to the same native button. */
 .dh-mode-button::before { content: ""; position: absolute; inset: -4px; border-radius: 13px; }
+.dh-mode-seat[data-compact][data-inline], .dh-mode-seat[data-compact] .dh-mode-button {
+  width:32px; height:32px;
+}
+.dh-mode-seat[data-compact] .dh-mode-button {display:grid; place-items:center; color:var(--dsw-alias-label-primary)}
+.dh-mode-seat[data-compact] .dh-mode-button::before {inset:0}
+.dh-mode-seat[data-compact] .dh-mode-button[data-mode="desk"] {color:var(--dsw-alias-brand-primary)}
 .dh-mode-thumb {
   position: absolute; left: 3px; top: 3px; width: calc(50% - 3px); height: calc(100% - 6px);
   box-sizing: border-box; border-radius: 6px; corner-shape: round;

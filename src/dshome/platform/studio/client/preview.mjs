@@ -1,0 +1,142 @@
+import { createStudioViews } from '../views/index.mjs';
+import { createEditor } from '../editor/index.mjs';
+import { createScenarios } from '../scenarios/index.mjs';
+import { canBind } from '../binding/client.mjs';
+import { scenarioBusy } from './session.mjs';
+import { missingInputs } from '../portable/inputs.mjs';
+import { resolveRefresh } from '../store/resolve.mjs';
+import { caption, definitionChanges, measure } from './forms.mjs';
+
+export const hasAuthoringNotes = draft => [draft.warnings, draft.assumptions, draft.checks].some(list => list?.length);
+
+export function preview(React, ui) {
+  const { h, row, stack, box, heading, btn, note, field, area, summary, progress, Paged } = ui;
+  const Views = createStudioViews(React);
+  const Editor = createEditor(React);
+  const Scenarios = createScenarios(React);
+  function item(value) {
+    return typeof value === 'object' && value != null ? h('pre', { className: 'wsc-code' }, JSON.stringify(value, null, 2)) : note(String(value));
+  }
+  function Facts({ draft, old, t }) {
+    const stats = React.useMemo(() => measure(draft), [draft]);
+    const diff = React.useMemo(() => definitionChanges(old, draft.definition), [old, draft.definition]);
+    const bindings = Object.entries(draft.bindings || {});
+    const group = (key, list, open = false) => list?.length ? summary(`${t(key)} · ${list.length}`,
+      h(Paged, { items: list, t, render: item }), open) : null;
+    return stack(box('stats', `${t('Table')}  ${stats.tables}`, `${t('View')}  ${stats.views}`,
+      `${t('Rows')}  ${stats.records}`, `${t('Size')}  ${Math.ceil(stats.bytes / 1024)} KiB`),
+    diff.length > 0 && summary(`${t('ChangeSet')} · ${diff.length}`, h(Paged, { items: diff, t,
+      render: change => summary(`${t(change.kind)} · ${change.label} (${change.key})`,
+        stack(change.before && item(change.before), change.after && item(change.after))) }), diff.some(d => d.kind === 'remove')),
+    hasAuthoringNotes(draft) && box('flag', t('StaticNotes')),
+    group('Warnings', draft.warnings, true), group('Assumptions', draft.assumptions, true),
+    summary(t('Provenance'), stack(!bindings.length && !draft.evidence?.length && note(t('NoEvidence')),
+      ...bindings.map(([table, source]) => summary(`${table} · ${source.path} · ${source.sheet}`, item(source))),
+      group('Mappings', draft.mappings, true), group('Evidence', draft.evidence), group('Checks', draft.checks, true))));
+  }
+  function Differences({ x }) {
+    const { s, tab, t } = x, { conflicts, changes } = s.job.refresh;
+    const unresolved = conflicts.filter(c => !s.resolutions[c.conflictId]).length;
+    const values = change => {
+      const { table, id, field, kind, conflictId } = change;
+      const choice = s.resolutions[conflictId];
+      const value = (label, v) => stack(h('b', null, t(label)), v == null ? note(t('Missing')) : item(v));
+      return box('card', h('strong', null, [t(kind), table, id, field].filter(Boolean).join(' · ')),
+        box('grid', value('Base', change.base), value('Current', change.local), value('New', change.source)),
+        conflictId && row(...['local', 'source'].map(side => btn(t(side === 'local' ? 'Local' : 'Incoming'),
+          () => tab.resolve(conflictId, side), !!s.trial || !s.valid, '', { 'aria-pressed': side === choice }))));
+    };
+    return stack(!!conflicts.length && stack(h('b', null, `${t('Conflicts')} · ${unresolved}/${conflicts.length}`), note(t('ConflictHint')),
+      h(Paged, { t, items: conflicts, render: values })),
+    summary(`${t('Changes')} · ${changes.length}`, h(Paged, { t, items: changes, render: values })));
+  }
+  function Canvas({ x, draft, data, baseline, readOnly = false, desk = false }) {
+    const { locale, tab, s, validity } = x;
+    const instance = s.instance;
+    return h(Views, { key: instance, draftOwner: tab, instance, definition: draft.definition, data, locale, sources: draft, baseline,
+      readOnly, hideAuthoringNotes: true, busy: !!s.busy || !!s.pending || s.stale || scenarioBusy(s),
+      ...(!readOnly && { onValidityChange: validity, onAction: (action, next) => tab.action(instance, action, next) }),
+      ...(desk && { ui: s.ui, onUiChange: ui => { if (tab.read().instance === instance) tab.set({ ui }); } }) });
+  }
+  function Followup({ x }) {
+    const { t, s, tab } = x, { job, form } = s;
+    const question = job.status === 'question';
+    return stack(question ? stack(heading(t('Question')), box('text', job.question)) : note(t('ReviseLabel')),
+      !question && box('flag', t('ReviseRisk')),
+      field(t('Reply'), area(form.reply, reply => tab.amend({ reply }), { rows: 3, maxLength: 4000 })),
+      note(t('FollowupScope')), note(t('Budget')), row(btn(t(question ? 'Answer' : 'Revise'), () => tab.revise(form.reply), !form.reply.trim() || !!s.trial || !s.valid || s.stale, 'primary')));
+  }
+  function Job({ x }) {
+    const { s, t, tab } = x, { job, page, board, form } = s;
+    const { events = [], draft, refresh, status } = job;
+    const base = React.useMemo(() => refresh ? resolveRefresh(refresh, s.resolutions) : draft?.data,
+      [refresh, s.resolutions, draft]);
+    const log = ui.log(t, events, status === 'running');
+    if (s.stopFailed && !s.busy) return box('form', heading(t('StopFailed')), btn(t('RetryStop'), tab.stop, false, 'danger'));
+    const activity = t(page === 'bind' ? 'Binding' : page === 'refresh' ? 'Reading' : 'Running');
+    if (status === 'running') return box('form', box('hero', heading(activity),
+      page === 'create' && note(t('Budget')),
+      !s.stalled && progress(activity), h('div', { role: 'status' }, events.at(-1)?.message),
+      row(btn(t(s.expired ? 'BackForm' : 'Stop'), tab.stop, false, 'danger'), s.stalled && !s.expired && btn(t('RetryPoll'), tab.poll))), log);
+    if (status === 'question') return box('form', box('hero', h(Followup, { x }), btn(t('Stop'), tab.stop)), log);
+    if (status === 'failed' && s.lastFailure) return box('form', heading(t('Failed')),
+      row(btn(t('BackForm'), tab.stop)), ui.failedRun(t, s.lastFailure));
+    if (status !== 'ready' || !draft) return box('form', heading(t(status === 'stopped' ? 'Stopped' : 'Failed')),
+      h('div', { role: 'alert' }, job.error), log, btn(t('BackForm'), tab.stop));
+    if (s.amendment) return stack(row(heading(t('EditDraft')), box('grow'),
+      btn(t('CancelEdit'), tab.cancelDraftEdit), btn(t('Check'), tab.previewAmendment, !s.valid || s.stale, 'primary')),
+    h(Editor, { definition: s.amendment, data: draft.data, onChange: amendment => tab.set({ amendment }),
+      onValidityChange: x.validity, locale: x.locale, disabled: !!s.busy || s.stale }));
+    const unresolved = refresh?.conflicts.some(c => !s.resolutions[c.conflictId]);
+    const portable = ['compose', 'import'].includes(page);
+    const missing = portable ? missingInputs(draft.definition) : [];
+    const readonly = portable && draft.definition.tables.some(table => !table.scan && (table.readonly || table.fields.some(f => f.readonly && !f.formula)));
+    return stack(box('card', row(heading(draft.definition.name), note(t('Preview')), box('grow'),
+      refresh ? btn(t('CancelRefresh'), () => x.ask('CancelRefresh', () => tab.cancelRefresh(s.instance), 'CancelRefreshHint'))
+        : btn(t('DropDraft'), () => x.ask('DropDraft', tab.stop)),
+      refresh && btn(t('EditRefresh'), () => x.ask('EditRefresh', () => tab.editRefresh(s.instance), 'EditRefreshHint'), false, 'plain'),
+      !refresh && btn(t('EditDraft'), tab.editDraft, !s.valid || !!s.trial || !!form.reply.trim() || s.stale),
+      btn(t(refresh ? 'ApplyRefresh' : board ? 'Apply' : 'Confirm'), tab.confirm,
+        unresolved || !s.valid || !!s.trial || !!form.reply.trim() || s.stale, 'primary')),
+    refresh && note(t('RefreshNotes')),
+    note(t('Trial')), (!s.valid || s.trial) && row(btn(t('ResetTrial'), tab.untrial), note(t('InvalidApply'))),
+    s.stale && box('flag', t('ExpiredDraft')), portable && note(t('BindHint')),
+    missing.length > 0 && box('flag', t('NoInput') + missing.map(table => table.label).join(' · ')),
+    readonly && box('flag', t('ReadOnly')),
+    h(Facts, { draft, old: board?.definition, t }), refresh && h(Differences, { x }),
+    page === 'create' && summary(t('Revise'), h(Followup, { x }), !!form.reply), log),
+    h(Canvas, { x, draft, data: s.trial ?? base, baseline: refresh?.base ?? job.base ?? draft.base ?? draft.data }));
+  }
+  function Desk({ x }) {
+    const { t, tab, s, session } = x, { board } = s;
+    if (!board) return s.busy ? null : btn(t('Reread'), tab.load);
+    const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s);
+    const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
+      parts: [{ id: board.id, revision: board.revision, views: board.definition.views, keys: board.definition.views.map(v => v.key) }] });
+    return stack(row(heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
+      dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset)),
+      btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'primary')),
+    dirty && note(t('UnsavedHint')), !s.valid && note(t('Invalid')),
+    row(btn(t('Modify'), () => tab.begin('create'), locked),
+      btn(t('Edit'), () => tab.begin('manual', { definition: board.definition }), locked),
+      canBind(board) && btn(t('Bind'), () => tab.begin('bind'), locked),
+      !!Object.keys(board.bindings || {}).length && btn(t('Refresh'), () => tab.begin('refresh'), locked),
+      btn(t('Share'), tab.share, locked), btn(t('SaveAs'), copy, locked), btn(t('History'), tab.history, locked),
+      btn(t('Reread'), () => dirty ? x.ask('Reread', tab.load) : tab.load(), scenarioBusy(s), 'plain')),
+    scenarioBusy(s) && note(t('ScenarioBusy')),
+    h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
+      run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending,
+      onChange: next => tab.scenario(s.instance, next), onApply: actions => tab.applyScenario(s.instance, actions) }),
+    h(Facts, { draft: board, t }), h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true }));
+  }
+  function History({ x }) {
+    const { t, s, tab } = x, { snapshot, history } = s.form;
+    return stack(heading(t('History')), note(t('HistoryHint')),
+      row(...(history || []).map(b => btn(caption(b), () => tab.inspect(b.revision), false, '', { 'aria-pressed': b.revision === snapshot?.revision }))),
+      snapshot && stack(row(h('strong', null, `${t('Snapshot')} · v${snapshot.revision}`), box('grow'),
+        btn(t('Restore'), () => tab.restore(snapshot.revision), s.stale || snapshot.revision === s.board.revision, 'primary')),
+      h(Facts, { draft: snapshot, old: s.board.definition, t }),
+      h(Canvas, { x, draft: snapshot, data: snapshot.data, baseline: snapshot.base, readOnly: true })));
+  }
+  return { Job, Desk, History };
+}

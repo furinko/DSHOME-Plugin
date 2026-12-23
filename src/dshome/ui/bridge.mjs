@@ -74,7 +74,7 @@ export function offerDraft(read, binding, text) {
   } catch { return false }
 }
 
-export function createLink({ generation, available, stop, owns = () => true, status, scope, session }) {
+export function createLink({ generation, available, stop, owns = () => true, status, scope, session, panel }) {
   const records = new Map(), listeners = new Set()
   // The page choice outlives every individual mount. The lease never does.
   let wanted = false, lease = 0, failed = null
@@ -136,7 +136,7 @@ export function createLink({ generation, available, stop, owns = () => true, sta
   }
   let snapshot = { binding: null, active: false, lost, renderFailed, inserted: false }
   const read = () => {
-    if (disposed || !available()) return null
+    if (disposed || !available() || (panel && panel.getSnapshot().activePanelId !== null)) return null
     const rows = [...records.values()]
     const binding = matchMain(status ? rows.map(row => row.kind === 'bridge' ? { ...row, status: status(row.id) } : row) : rows, generation())
     if (!binding || !owns(binding.id)) return null
@@ -153,7 +153,7 @@ export function createLink({ generation, available, stop, owns = () => true, sta
     // The first sent message exchanges the hero button for the header in
     // a single commit. Block all operations in the gap, then check again
     // before paint. Never defer another dock or a lost carrier.
-    if (handoff && !binding && selected && owns(selected.id) && generation() === selected.generation && available()) {
+    if (wanted && handoff && !binding && selected && owns(selected.id) && generation() === selected.generation && available()) {
       const bridge = records.get(selected.bridge.token)
       const peers = [...records.values()].filter(item => item.kind === 'bridge' && item.id === selected.id)
       if (peers.length === 1 && bridge === peers[0] && bridge.mainId === selected.id &&
@@ -196,6 +196,12 @@ export function createLink({ generation, available, stop, owns = () => true, sta
     renderFailed = reason === 'render'
     notify()
   }
+  // Panel switches can unmount all three carriers before a new one exists.
+  // Retire the intent even in that gap. stop() keeps per-session drafts; a
+  // return to Conversation never silently reopens the old split view.
+  const offPanel = panel?.subscribe(() => {
+    if (wanted && panel.getSnapshot().activePanelId !== null) close()
+  })
   return {
     snapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
@@ -227,7 +233,9 @@ export function createLink({ generation, available, stop, owns = () => true, sta
       return sameBinding(binding, selected) && (!expected || accepts(binding, expected)) ? binding : null
     },
     dispose() {
+      if (disposed) return
       disposed = true
+      offPanel?.()
       records.clear()
       close()
       listeners.clear()

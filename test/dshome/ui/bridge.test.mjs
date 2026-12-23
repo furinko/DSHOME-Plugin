@@ -5,6 +5,7 @@ import { slots } from '../../../src/dshome/ui/index.mjs'
 import { css } from '../../../src/dshome/ui/styles.mjs'
 import { translator, uiEn, uiZh } from '../../../src/dshome/ui/locale.mjs'
 import { createSessions } from '../../../src/dshome/workspace/model.mjs'
+import { source } from '../entry/support.mjs'
 
 function facts() {
   const frame = { kind: 'frame', token: Symbol(), main: true, valid: id => id === 'A', hero: false }
@@ -15,11 +16,11 @@ function facts() {
   return [frame, bridge, entry]
 }
 
-test('slot plan is additive and uses the four session seams plus one independent sidebar action', () => {
+test('legacy desk uses only the four session seams, never the global mode switch', () => {
   assert.deepEqual(slots.map(s => s[0]), ['conversation.hero.frame', 'conversation.input.dock',
-    'conversation.session.header.utilities', 'conversation.hero.options', 'sidebar.session.action'])
+    'conversation.session.header.utilities', 'conversation.hero.options'])
   assert.deepEqual(slots[0], ['conversation.hero.frame', 'whale-frame', -100])
-  assert.equal(new Set(slots.map(s => s[1])).size, 5)
+  assert.equal(new Set(slots.map(s => s[1])).size, 4)
   assert.match(css, /\[data-conversation-variant="main"\]:has\(\.dswh-frame\[data-dswh-active\]\)/)
   assert.match(css, / > \[data-width-handle\] \{display:none\}/)
   assert.doesNotMatch(css, /\.dswh-work (button|input|select|nav|textarea)/)
@@ -172,6 +173,29 @@ test('one session binding, without a mode switch; approval preserves draft, swit
   assert.equal(link.snapshot().renderFailed, false)
   link.dispose(); projects.dispose()
   assert.equal(projects.hasUnsaved(), false)
+})
+
+test('global navigation retires the session desk even during a lost-carrier gap; draft stays with A', () => {
+  for (const gap of [false, true]) {
+    const [frame, bridge, entry] = facts(), generation = {}, panel = source({ activePanelId: null })
+    const projects = createSessions(() => assert.fail('note must stay local'), () => ({ getItem: () => null }))
+    const link = createLink({ generation: () => generation, available: () => true, panel,
+      stop: id => projects.session(id).stop() })
+    for (const row of [frame, bridge, entry]) link.put(row.token, row)
+    link.toggle(entry.token)
+    const lease = link.current(), store = projects.session(lease.id)
+    store.start(); store.newNote(); store.edit(store.snapshot().selected, 'A only')
+    if (gap) link.remove(bridge.token)
+    panel.set({ activePanelId: 'dshome-whale-platform' })
+    link.put(bridge.token, bridge); link.toggle(entry.token, lease)
+    assert.equal(link.current(), null); assert.equal(link.snapshot().active, false)
+    panel.set({ activePanelId: null }); link.notify()
+    assert.equal(link.snapshot().active, false)
+    assert.equal(projects.hasUnsaved('A'), true); assert.equal(projects.hasUnsaved('B'), false)
+    link.toggle(entry.token, link.snapshot().binding)
+    assert.equal(link.current().id, 'A'); assert.equal(store.snapshot().tabs[0].text, 'A only')
+    link.dispose(); projects.dispose(); assert.equal(panel.size(), 0)
+  }
 })
 
 test('committing the first message exchanges hero for header without dropping the same bridge', async () => {
