@@ -1,4 +1,4 @@
-# DSHOME · 工作台（0.5.0-preview.33-whale.5）
+# DSHOME · 工作台（0.5.0-preview.33-whale.6）
 
 这是给 **DSH 0.3.0-rc.5** 的一个原生包 `dshome-plugin`，不是另一套聊天客户端，也不需要安装独立鲸鱼包。仅限这个宿主版本；不能用版本豁免冒充兼容。本文说明设计范围和验证路径，不代表已安装或已完成实机验收。
 
@@ -137,6 +137,7 @@ node test/studio-acceptance/upgrade.mjs <TEMP下已核哈希的32-whale.1绝对�
 $env:ELECTRON_RUN_AS_NODE = '1'
 & $env:DSH_NODE_EXECUTABLE test/studio-store/sdk.test.mjs
 & $env:DSH_NODE_EXECUTABLE test/studio-agent/sdk-proof.mjs
+& $env:DSH_NODE_EXECUTABLE test/studio-agent/sdk-messages.mjs
 & $env:DSH_NODE_EXECUTABLE test/studio-hostproof/run.mjs
 & $env:DSH_NODE_EXECUTABLE test/studio-hostproof/readiness.mjs
 & $env:DSH_NODE_EXECUTABLE test/studio-hostproof/published-scope.mjs

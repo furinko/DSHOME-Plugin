@@ -247,10 +247,19 @@ function monitor(scope, agent, catalog, run, input, route, maxSteps) {
       check(proposal.messages);
       const decision = await next();
       if (decision.kind === 'reject') return decision;
-      check(decision.messages);
+      isolated(Array.isArray(decision.messages), 'MESSAGES');
+      if (step === 0) check(decision.messages);
+      // After the first model step, host plugins may append their own runtime
+      // reminders to the proposed step inside next() (mobile process narration,
+      // clock notes, todo reminders…). This session is deliberately
+      // context-free and its history is already fixed by the first request, so
+      // drop every host addition: it never becomes a session user/message event
+      // and never reaches the model. A re-injected Studio input is still a
+      // violation, and the first step above remains exact.
+      else check(decision.messages.filter(message => owns(message)));
       catalog.verify('STEP-TOOLS');
       admitted = proposal.step;
-      return decision;
+      return step === 0 || decision.messages.length === 0 ? decision : { ...decision, messages: [] };
     } catch (error) { run.stop(error); return { kind: 'reject' }; }
   }, { prepend: true });
   return () => {
