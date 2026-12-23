@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
 
 const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
-assert.equal(sdk('./package.json').version, '0.3.0-rc.4');
+assert.equal(sdk('./package.json').version, '0.3.0-rc.5');
 const { Context } = sdk('@deepseek-ai/cordis');
 const { Loader } = sdk('@deepseek-ai/cordis-plugin-loader');
 const { TypertRegistry } = sdk('@deepseek-ai/dsh-typert-registry');

@@ -5,7 +5,7 @@ const unavailable = () => new AiError('NO_MODEL', '没有可用模型。请在 D
 const failed = () => new AiError('MODEL', '模型请求失败。请检查 DSH 模型配置和连接后重试。');
 const incomplete = () => new AiError('INCOMPLETE', '模型输出不完整或已截断，未使用任何部分结果。');
 
-// DSH 0.3.0-rc.4 llm service. Only advertised text routes; no settings, keys,
+// DSH 0.3.0-rc.5 llm service. Only advertised text routes; no settings, keys,
 // session lookup, endpoint discovery or provider-specific fallback.
 export function service(ctx) {
   const llm = ctx.get('llm');

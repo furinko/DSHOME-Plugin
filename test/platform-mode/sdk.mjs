@@ -94,7 +94,7 @@ async function preflight() {
     assert.equal(info.getSnapshot().activePanelId, 'other');
     layout.selectPanel(null); assert.equal(info.getSnapshot().activePanelId, null);
   } finally { await client.fiber.dispose(); }
-  console.log('PASS rc.4 SDK preflight: SlotRegistry collision, inject/release, LayoutController selection + invalid key');
+  console.log('PASS rc.5 SDK preflight: SlotRegistry collision, inject/release, LayoutController selection + invalid key');
 }
 
 // Call the package's pure element factories only. Do not mount Mode, Center, or

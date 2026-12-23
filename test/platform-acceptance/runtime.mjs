@@ -8,7 +8,7 @@ import { compileFunction } from 'node:vm';
 import { selection, source } from '../dshome/entry/support.mjs';
 
 const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
-assert.equal(sdk('./package.json').version, '0.3.0-rc.4');
+assert.equal(sdk('./package.json').version, '0.3.0-rc.5');
 const { Context } = sdk('@deepseek-ai/cordis');
 const { TypertRegistry } = sdk('@deepseek-ai/dsh-typert-registry');
 const { RemoteAccessService } = sdk('@deepseek-ai/dsh-api-remote-access');

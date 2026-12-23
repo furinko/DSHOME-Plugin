@@ -1,4 +1,4 @@
-// Installed rc.4 SDK; no provider, profile, computer-use runtime, or real project.
+// Installed rc.5 SDK; no provider, profile, computer-use runtime, or real project.
 import assert from 'node:assert/strict';
 import { runAgent, preflightAgent } from '../../src/dshome/platform/studio/agent/index.mjs';
 import { withKernel, route, defineTool, createUserMessage, createScope, transient } from './kernel.mjs';

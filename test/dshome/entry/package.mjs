@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { assemble, checksums, publish } from '../../../scripts/build-dshome.mjs';
 
 const sdk = process.env.DSH_SDK_ROOT || process.env.DSH_INSTALL_DIR;
-if (!sdk) throw Error('Set DSH_SDK_ROOT to the installed DSH 0.3.0-rc.4 SDK.');
+if (!sdk) throw Error('Set DSH_SDK_ROOT to the installed DSH 0.3.0-rc.5 SDK.');
 const executable = /[\\/]app\.asar[\\/]/.test(sdk) ? process.env.DSH_NODE_EXECUTABLE : process.execPath;
 if (!executable) throw Error('ASAR SDK needs DSH_NODE_EXECUTABLE');
 const temp = await realpath(tmpdir());
@@ -29,7 +29,7 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
-assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.4');
+assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
 assert.equal(pkg.version, '0.5.0-preview.33-whale.5');
 assert.match(files['client.js'], /dshome-whale-platform/);
 assert.doesNotMatch(files['client.js'], /sidebar\.panellist/);

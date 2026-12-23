@@ -1,4 +1,4 @@
-// Real rc.4 AgentLoop + production Host, Maker, Store. Only the replies are
+// Real rc.5 AgentLoop + production Host, Maker, Store. Only the replies are
 // scripted. No credentials, network, or files from the user's projects.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';

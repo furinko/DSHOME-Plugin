@@ -1,5 +1,5 @@
 // Node 24: node test/platform-mode/run.mjs <audited TEMP package> [audited preview.31 directory]
-// Replace the first argument with --sdk to preflight rc.4 (and optionally seed from 31) only.
+// Replace the first argument with --sdk to preflight rc.5 (and optionally seed from 31) only.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,7 +23,7 @@ if (bundle !== '--sdk') {
     if (name === 'package.json') {
       const manifest = JSON.parse(bytes);
       assert.equal(manifest.name, 'dshome-plugin');
-      assert.equal(manifest.engines.dsh, '0.3.0-rc.4');
+      assert.equal(manifest.engines.dsh, '0.3.0-rc.5');
       console.log('candidate', manifest.version);
     }
     console.log(name, createHash('sha256').update(bytes).digest('hex'));

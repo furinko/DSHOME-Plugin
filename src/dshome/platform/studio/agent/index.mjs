@@ -107,7 +107,7 @@ function installTools(registry, agent, tools, run) {
           const result = await execute(args, signal, run.budget);
           signal.throwIfAborted();
           const text = JSON.stringify(result);
-          // rc.4 spill-policy writes inline results over 12500 estimated tokens
+          // rc.5 spill-policy writes inline results over 12500 estimated tokens
           // to disk. Its estimate for one text block is ceil(length / 4) + 4.
           if (text.length > 48000 || Buffer.byteLength(text) > 131072) {
             call.text = '{"ok":false,"error":"结果过大，请缩小范围或分页"}';

@@ -18,7 +18,7 @@ async function check(dir, base) {
   for (const file of ['package.json', 'index.js', 'client.js']) assert.equal(await realpath(join(root, file)), join(root, file));
   const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   assert.equal(manifest.name, 'dshome-plugin');
-  assert.equal(manifest.engines.dsh, '0.3.0-rc.4');
+  assert.equal(manifest.engines.dsh, '0.3.0-rc.5');
   if (base) assert.equal(manifest.version, '0.5.0-preview.30-novel.1');
   const digest = async name => createHash('sha256').update(await readFile(join(root, name))).digest('hex');
   const host = await digest('index.js'), client = await digest('client.js');

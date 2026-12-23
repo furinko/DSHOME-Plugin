@@ -12,7 +12,7 @@ const spec = {
   name: 'dshome_platform', version: 1, layout: 'single', tables: { catalogs: { valueSchema: stateSchema } },
 };
 
-// DSH rc.4 exposes a single {kind:'owner'} per profile, not an account id.
+// DSH rc.5 exposes a single {kind:'owner'} per profile, not an account id.
 // Peer ids are transient and there is no caller-supplied partition selector.
 const userId = 'owner';
 

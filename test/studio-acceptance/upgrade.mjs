@@ -20,15 +20,18 @@ async function check(dir, baseline){
   for(const file of ['package.json','index.js','client.js']) assert.equal(await realpath(join(actual,file)),join(actual,file));
   const meta=JSON.parse(await readFile(join(actual,'package.json'),'utf8'));
   assert.equal(meta.name,'dshome-plugin');
-  assert.equal(meta.engines.dsh,'0.3.0-rc.4');
   const hash=async name=>createHash('sha256').update(await readFile(join(actual,name))).digest('hex');
   const host=await hash('index.js'), client=await hash('client.js');
   console.log(meta.version,host,client);
   if(baseline){
+    assert.equal(meta.engines.dsh,'0.3.0-rc.4');
     assert.equal(meta.version,'0.5.0-preview.32-whale.1');
     assert.equal(host,'e28bcdf1278e5a07c175c7af8a176a80bda7dd9d6f7787a7550d353a406544b1');
     assert.equal(client,'6ac98a8ed7d4baa7d470bc7261c806b289e218bd579f2d16ddb9c9763cbd1356');
-  } else assert.notEqual(meta.version,'0.5.0-preview.32-whale.1');
+  } else {
+    assert.equal(meta.engines.dsh,'0.3.0-rc.5');
+    assert.notEqual(meta.version,'0.5.0-preview.32-whale.1');
+  }
   return actual;
 }
 const old=await check(base,true), candidate=smoke ? null : await check(next,false);

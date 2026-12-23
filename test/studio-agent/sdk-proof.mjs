@@ -10,7 +10,7 @@ import { createUserMessage, defineTool, withKernel, route } from '../studio-host
 
 const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
 for (const pkg of ['dsh-agent-loop', 'dsh-session', 'dsh-session-data']) {
-  assert.equal(sdk(`@deepseek-ai/${pkg}/package.json`).version, '0.3.0-rc.4');
+  assert.equal(sdk(`@deepseek-ai/${pkg}/package.json`).version, '0.3.0-rc.5');
 }
 const { SESSION_FORMAT_VERSION, buildSessionHeader, checkSessionLog } = sdk('@deepseek-ai/dsh-session');
 const { ArraySessionData } = sdk('@deepseek-ai/dsh-session-data');
@@ -70,7 +70,7 @@ await withKernel((request, n) => n === 1
   assert.match(requests[1].messages.find(m => m.role === 'tool').content[0].text, /分页/);
   assert.equal(progress.find(e => e.type === 'result').ok, false);
   await assertRetired(ctx, events, logs);
-  console.log('PASS: rc.4 SessionData parity, real AgentLoop pagination, no live session or JSONL');
+  console.log('PASS: rc.5 SessionData parity, real AgentLoop pagination, no live session or JSONL');
 });
 
 // Real Cordis agent/created listeners, never a replacement factory or Agent.
@@ -106,7 +106,7 @@ for (const stage of ['ok','local','INBOX','SCHEMAS','CONTEXT']) {
     }
   });
 }
-console.log('PASS: rc.4 no-turn preflight + local tool/inbox/assembly controls; no model, live IDs or execution');
+console.log('PASS: rc.5 no-turn preflight + local tool/inbox/assembly controls; no model, live IDs or execution');
 
 // A plugin can register an agent-local tool after setup. Verify DSH's actual
 // direct-call admission, not just this plugin's comparison of the model schema.
@@ -141,7 +141,7 @@ await withKernel((_, n)=> n===1 ? rpc('lookup') : {type:'text',text:'done'},asyn
     assert.doesNotMatch(JSON.stringify(request.messages),/private_extension|private marker/);
   }
 });
-console.log('PASS: rc.4 local extension absent in ToolStep; direct + stepped calls UNKNOWN_TOOL; approved execution intact');
+console.log('PASS: rc.5 local extension absent in ToolStep; direct + stepped calls UNKNOWN_TOOL; approved execution intact');
 
 await withKernel(()=>assert.fail('no model request expected'),async({ctx,requests})=>{
   const clock = sdk('@deepseek-ai/dsh-time-context');
@@ -155,7 +155,7 @@ await withKernel(()=>assert.fail('no model request expected'),async({ctx,request
   await assert.rejects(runAgent(ctx,{...spec,prompt:'synthetic'}),{code:'AGENT_SCOPE',stage:'WH-A-MESSAGES'});
   assert.equal(requests.length,0);
 });
-console.log('PASS: rc.4 unexpected time-context refused at turn admission, even after a successful preflight');
+console.log('PASS: rc.5 unexpected time-context refused at turn admission, even after a successful preflight');
 
 // 20 triples + 1 pair + 2 singles = 64 calls across 23 model steps. The final
 // (24th) request may return text but may not spend a tool execution. Include
@@ -191,7 +191,7 @@ for (const finish of [true,false]) {
     await assertRetired(ctx, events, logs);
   });
 }
-console.log('PASS: rc.4 immutable model-step budget, 64 calls in 23 steps, final text or WH-A-LIMIT without executing');
+console.log('PASS: rc.5 immutable model-step budget, 64 calls in 23 steps, final text or WH-A-LIMIT without executing');
 
 // Exhaust the call budget *before* the step budget. The 65th call is a
 // separate request, not just an oversized batch rejected in its entirety.
@@ -208,7 +208,7 @@ await withKernel((_, step)=>Array.from({length:step<=16 ? 4 : 1},(_,i)=>({
   assert.equal(events.filter(({event})=>event.type==='tool/result' && !event.data.message.isError).length,64);
   await assertRetired(ctx, events, logs);
 });
-console.log('PASS: rc.4 call 65 blocked at step 17, 64 completed receipts, no resumable session');
+console.log('PASS: rc.5 call 65 blocked at step 17, 64 completed receipts, no resumable session');
 
 await withKernel(()=>[rpc('lookup'),{...rpc('lookup'),id:'queued'}],async({ctx,requests,events,logs})=>{
   const stop=new AbortController(), progress=[];
@@ -229,4 +229,4 @@ await withKernel(()=>[rpc('lookup'),{...rpc('lookup'),id:'queued'}],async({ctx,r
   assert.ok(!progress.includes('completed'));
   await assertRetired(ctx, events, logs);
 });
-console.log('PASS: rc.4 stop suppresses queued tool and late success, no resumable session');
+console.log('PASS: rc.5 stop suppresses queued tool and late success, no resumable session');

@@ -1,4 +1,4 @@
-// Deliberate subset of rc.4 dsh-base + dsh-web-app Host rows. No profile
+// Deliberate subset of rc.5 dsh-base + dsh-web-app Host rows. No profile
 // loading, account adapter, shell tool, model provider, GUI or telemetry.
 // The caller already installed storage, RPC, the gateway and the kernel.
 import assert from 'node:assert/strict';
