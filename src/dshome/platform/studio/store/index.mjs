@@ -16,13 +16,19 @@ const absent = '未找到相应的工作台或历史版本。';
 const archivedMessage = '工作台已归档，只读。请先恢复（取消归档）后再修改。';
 const archivedRestore = '不能通过历史版本恢复已归档的工作台；请先取消归档。';
 const requestKey = id => typeof id === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(id);
+// Boards returned by a call that actually published a new revision. Idempotent
+// replays and historical receipts return a decoded older Board that is never
+// added, so callers can tell a real commit from a replayed response without
+// keeping an unbounded/bounded guess log of request ids or revisions.
+const published = new WeakSet();
+export const wasPublished = value => published.has(value);
 function signature(request) {
   // A re-encoded request may have a different property order after transport.
   return digest(JSON.stringify(request, (_, value) => record(value)
     ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value));
 }
 
-function dispatch(request, entries, load, publish, session) {
+async function dispatch(request, entries, load, publish, session) {
   const { action, id, requestId, expectedRevision } = request;
   if (action === 'list') {
     const latest = new Map();
@@ -100,7 +106,9 @@ function dispatch(request, entries, load, publish, session) {
   board.updatedAt = Date.now();
   board.revision++;
   ensureBoard(board);
-  return publish(board, requestId, hash);
+  const stored = await publish(board, requestId, hash);
+  published.add(stored);
+  return stored;
 }
 
 // Serialize fresh opens even across overlapped service generations. The official

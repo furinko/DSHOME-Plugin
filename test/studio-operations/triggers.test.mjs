@@ -670,3 +670,58 @@ test('neutral key renaming changes only identifiers across triggers, operations,
   assert.deepEqual(run.diff.map(item => item.field), Object.keys(renamed.output));
   assert.equal((await host.host.run({ action: 'get', id: board.id })).revision, 2);
 });
+
+test('replaying an old hit commit after more than 256 later commits never creates a trigger run or mutates the arm', async t => {
+  const probe = feedbackProbe();
+  const definition = withTriggers(probe, [triggersFor(probe)[0]]).definition;
+  const { host, calls } = hostFor(t, { answer: probe.output, options: {
+    operations: { maxConcurrent: 1, maxPerBoard: 1, maxPendingPerBoard: 1, maxPendingPerHost: 1, maxRunsPerHour: 1000 },
+  } });
+  const board = await createBoard(host, definition, probe.data, 'eviction-board');
+  // Occupy the only pending slot so matching commits are still real publishes
+  // but their trigger enqueue is skipped with CAPACITY (no provider calls).
+  const manual = await host.run(operationStart(probe, board));
+  assert.equal((await waitRun(host, manual.runId)).status, 'proposed');
+  await host.run(triggerArm(board, 'after_subject', { maxCalls: 5, maxTokens: 100000 }));
+  const edit = (expectedRevision, requestId, value) => host.run({
+    action: 'edit', id: board.id, expectedRevision, requestId,
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value }],
+  });
+  let revision = 1;
+  // 257 matching commits, each preceded by a non-matching write so every hit is
+  // a genuinely new published revision (Board revision ends at 515).
+  for (let i = 1; i <= 257; i++) {
+    await edit(revision, `evict-reset-${i}`, '其他主题');
+    revision++;
+    const hit = await edit(revision, `evict-hit-${i}`, '需要分诊');
+    assert.equal(hit.revision, revision + 1);
+    revision++;
+  }
+  await delay(30);
+  assert.equal(calls.length, 1, 'only the manual run reached the provider');
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.filter(item => item.source === 'trigger').length, 0);
+  const armBefore = (await armedStatus(host, board.id)).armed[0];
+  assert.equal(armBefore.lastSkip.code, 'CAPACITY');
+  // Free the pending slot, then replay the first hit requestId (expectedRevision
+  // 2). The store returns historical revision 3 without publishing anything.
+  await host.run({ action: 'operationDiscard', runId: manual.runId });
+  const replay = await host.run({ action: 'edit', id: board.id, expectedRevision: 2, requestId: 'evict-hit-1',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: '需要分诊' }] });
+  assert.equal(replay.revision, 3, 'the replay returned the historical board without publishing');
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, 515);
+  await delay(30);
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.filter(item => item.source === 'trigger').length, 0,
+    'no ghost trigger run after the old commit history grew past 256');
+  assert.equal(calls.length, 1, 'no provider call for the replay');
+  assert.deepEqual((await armedStatus(host, board.id)).armed[0], armBefore,
+    'the replay did not mutate arm lastRun/lastTriggeredAt/lastSkip');
+  // A genuinely new matching commit still fires exactly one proposal.
+  const fresh = await edit(revision, 'evict-new-hit', '需要分诊');
+  assert.equal(fresh.revision, revision + 1);
+  const run = await waitTriggerRun(host, board.id);
+  assert.equal(run.status, 'proposed', JSON.stringify(run));
+  assert.equal(run.baseRevision, revision + 1);
+  assert.equal(calls.length, 2);
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.filter(item => item.source === 'trigger').length, 1);
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, revision + 1, 'the trigger proposal never writes the Board');
+});

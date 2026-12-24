@@ -1,6 +1,6 @@
 # studio/store/index.mjs — Host 内部持久化端口
 
-`createStore(ctx.storageDomain)` → `{run(request,authorized=()=>true),close(),signal}`。`run` Promise 成功返回下述原值（list/history/receipt 由 host 另包对象），失败 throw Error `{code,publicMessage,message}`，code 统一遵循 host/CONTRACT.md 大写：INVALID、DENIED、UNAVAILABLE、STALE、NOT_FOUND、CAPACITY、UNCERTAIN。authorized 为同步布尔回调，每次授权身份由 Host 决定，所有 RPC 须在 Host 严格筛字段、鉴权及验证来源后再调用。close 同步停收，返回排空 promise。
+`createStore(ctx.storageDomain)` → `{run(request,authorized=()=>true),close(),signal}`。`run` Promise 成功返回下述原值（list/history/receipt 由 host 另包对象），失败 throw Error `{code,publicMessage,message}`，code 统一遵循 host/CONTRACT.md 大写：INVALID、DENIED、UNAVAILABLE、STALE、NOT_FOUND、CAPACITY、UNCERTAIN。authorized 为同步布尔回调，每次授权身份由 Host 决定，所有 RPC 须在 Host 严格筛字段、鉴权及验证来源后再调用。close 同步停收，返回排空 promise。`store/index.mjs` 另导出 `wasPublished(board)`：仅本次调用真正 `publish` 新修订返回的 Board 才为 true（内部 `WeakSet` 记录）；幂等重放、`receipt`/`get`/历史修订返回的解码旧 Board 为 false，供 Host 区分真实新提交与重放响应；不是 RPC、不改变返回的 Board 对象、不持久化。
 
 - `{action:'list'}` → Summary[]（含已归档台；由 UI 按 `archived` 过滤正常列表）；`{action:'get',id,revision?}` → Board；`{action:'history',id}` → Summary[]（最新在前）；`{action:'receipt',requestId}` → 回执：正常写命中 live 条目返回 Board（host 包成 `{board}`）；完全未知返回 null（host 包成 `{board:null}`）；命中 purge 墓碑返回 `{board:null,purged:{id,revision,updatedAt},cleanup:'pending'|'done'}`。回执只读，永不写库或触发 GC，且不泄漏已删 Board 的 name/project/定义/数据/绑定。
 - `{action:'create',requestId,draft,project?}` → Board。project 分区名默认 `''`，不可从 project 获得目录权限。

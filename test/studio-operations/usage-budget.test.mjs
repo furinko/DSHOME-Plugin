@@ -42,6 +42,18 @@ test('provider usage is captured verbatim; missing or malformed usage is explici
   assert.equal(usageTokens({ available: true, reasoningTokens: 5 }), 5);
   assert.equal(usageTokens({ available: true, cacheReadTokens: 2, cacheWriteTokens: 3 }), 5);
   assert.equal(usageTokens({ available: true, totalTokens: 0, inputTokens: 4 }), 4);
+  assert.equal(usageTokens({ available: true, inputTokens: 10, outputTokens: 20, reasoningTokens: 8 }), 30,
+    'reasoningTokens is a subset of outputTokens and must not be double-counted');
+  assert.equal(usageTokens({ available: true, inputTokens: 10, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 2, reasoningTokens: 8 }), 37,
+    'prompt cache components add on top of the output side, reasoning stays inside output');
+  assert.equal(usageTokens({ available: true, totalTokens: 0, inputTokens: 4, reasoningTokens: 3 }), 7,
+    'without outputTokens, reasoningTokens is the known output lower bound');
+  assert.equal(usageTokens({ available: true, reasoningTokens: 8, outputTokens: 5 }), 8,
+    'inconsistent provider data still settles at the larger known output side');
+  assert.equal(usageTokens({ available: true, totalTokens: 0, inputTokens: 10, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 2, reasoningTokens: 8 }), 37,
+    'a zero total keeps the corrected component lower bound');
+  assert.equal(usageTokens({ available: true, inputTokens: 10, outputTokens: 20, reasoningTokens: 8, totalTokens: 30 }), 30,
+    'a positive provider total stays authoritative');
   assert.equal(usageTokens({ available: true, totalTokens: 19, inputTokens: 12, outputTokens: 4, cacheReadTokens: 2, cacheWriteTokens: 1, reasoningTokens: 1 }), 19,
     'a positive provider total stays authoritative');
   assert.equal(usageTokens({ available: false }), null);
@@ -63,6 +75,30 @@ function rawErrorAfterUsageLlm({ usage, code = 'RAW', mode = 'throw' } = {}) {
       yield { type: 'usage', usage };
       if (mode === 'abort') throw Object.assign(Error('SECRET-RAW-ABORT'), { name: 'AbortError' });
       throw Object.assign(Error('SECRET-RAW-NETWORK-FAILURE'), { code });
+    },
+  };
+  return { llm, calls: () => calls };
+}
+
+// Provider reports usage, then the stream ends with finish=stop but the
+// assembled response is missing a block-end, has no blocks, or trims to empty.
+function postLoopUsageLlm({ usage, mode = 'no-block-end' } = {}) {
+  let calls = 0;
+  const llm = {
+    listProviders() { return [{ id: 'fake' }]; },
+    async listModels(provider) { return [{ id: 'model-a', name: 'Model A', provider }]; },
+    async *stream() {
+      calls++;
+      yield { type: 'usage', usage };
+      if (mode === 'empty-body') {
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text: '   ' };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: '   ' } };
+      } else if (mode === 'no-block-end') {
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text: 'SECRET-PARTIAL-OUTPUT' };
+      }
+      yield { type: 'finish', reason: { kind: 'stop' } };
     },
   };
   return { llm, calls: () => calls };
@@ -113,6 +149,79 @@ test('Host settles actual tokens and call count when a provider reports usage th
   await assert.rejects(host.run(operationStart(probe, board)), error => error.code === 'OVER_BUDGET');
   assert.equal(raw.calls(), 1, 'the over-budget retry never reached the provider');
   assert.equal((await host.run({ action: 'get', id: board.id })).revision, 1);
+});
+
+test('LLM keeps provider-reported usage when post-loop completeness, empty-body or abort checks fail', async () => {
+  const signal = new AbortController().signal;
+  const usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+  for (const mode of ['no-block-end', 'empty-body', 'no-blocks']) {
+    const raw = postLoopUsageLlm({ usage, mode });
+    await assert.rejects(completeTextDetailed(raw.llm, { provider: 'fake', model: 'model-a' },
+      { system: 's', prompt: 'p', signal, limit: 100 }), error => {
+      assert.equal(error.code, 'AI_INCOMPLETE', mode);
+      assert.deepEqual(error.usage, { available: true, inputTokens: 10, outputTokens: 5, totalTokens: 15 }, mode);
+      assert.equal(JSON.stringify(error).includes('SECRET'), false, mode);
+      return true;
+    });
+    assert.equal(raw.calls(), 1, mode);
+  }
+  // The caller aborts right as the provider finishes. The post-loop abort must
+  // still carry the usage already reported by the provider.
+  const controller = new AbortController();
+  const abortLlm = {
+    async *stream() {
+      yield { type: 'usage', usage: { inputTokens: 4, outputTokens: 1, totalTokens: 5 } };
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+      controller.abort();
+    },
+  };
+  await assert.rejects(completeTextDetailed(abortLlm, { provider: 'fake', model: 'model-a' },
+    { system: 's', prompt: 'p', signal: controller.signal, limit: 100 }), error => {
+    assert.equal(error.code, 'AI_MODEL');
+    assert.deepEqual(error.usage, { available: true, inputTokens: 4, outputTokens: 1, totalTokens: 5 });
+    return true;
+  });
+});
+
+test('Host charges the actual call and tokens when post-loop incomplete output follows provider usage', async t => {
+  for (const mode of ['no-block-end', 'empty-body', 'no-blocks']) {
+    const probe = feedbackProbe();
+    const raw = postLoopUsageLlm({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, mode });
+    const { host } = hostFor(t, { llm: raw.llm, options: { budget: { maxCallsPerHour: 1, maxTokensPerHour: 100, maxTokensPerCall: 100 } } });
+    const board = await createBoard(host, probe.definition, probe.data, `post-loop-${mode}`);
+    const started = await host.run(operationStart(probe, board));
+    const failed = await waitRun(host, started.runId);
+    assert.equal(failed.status, 'failed', mode);
+    assert.equal(failed.error.code, 'OUTPUT_INVALID', mode);
+    assert.deepEqual(failed.usage, { available: true, inputTokens: 10, outputTokens: 5, totalTokens: 15 }, mode);
+    assert.ok(failed.events.some(item => item.status === 'usage' && item.usage.totalTokens === 15), mode);
+    assert.deepEqual(failed.diff, [], mode);
+    const list = await host.run({ action: 'operationList', id: board.id });
+    assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, tokens: 15 }, mode);
+    assert.deepEqual(list.budget.reserved, { tokens: 0 }, mode);
+    // The failed call consumed both its call allowance and its tokens.
+    await assert.rejects(host.run(operationStart(probe, board)), error => error.code === 'OVER_BUDGET', mode);
+    assert.equal(raw.calls(), 1, `${mode}: the over-budget retry never reached the provider`);
+    assert.equal((await host.run({ action: 'get', id: board.id })).revision, 1, mode);
+  }
+});
+
+test('Host token budget settles reasoning as an output subset without double-counting', async t => {
+  const probe = feedbackProbe();
+  const { host, calls } = hostFor(t, { answer: probe.output, usage: { inputTokens: 10, outputTokens: 20, reasoningTokens: 8 },
+    options: { budget: { maxCallsPerHour: 10, maxTokensPerHour: 100, maxTokensPerCall: 100 } } });
+  const board = await createBoard(host, probe.definition, probe.data, 'reasoning-subset');
+  const started = await host.run(operationStart(probe, board));
+  const proposed = await waitRun(host, started.runId);
+  assert.equal(proposed.status, 'proposed', JSON.stringify(proposed));
+  assert.deepEqual(proposed.usage, { available: true, inputTokens: 10, outputTokens: 20, reasoningTokens: 8 });
+  const list = await host.run({ action: 'operationList', id: board.id });
+  assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, tokens: 30 });
+  assert.equal(list.budget.reserved.tokens, 0);
+  assert.equal(list.budget.remaining.tokens, 70);
+  assert.equal(calls.length, 1);
 });
 
 test('available partial usage is never settled as zero tokens by the host budget', async t => {

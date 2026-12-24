@@ -4,6 +4,7 @@ import { fieldHardChars } from '../engine/schema.mjs';
 import { validScalar } from '../engine/guard.mjs';
 import { normalizeUsage } from '../../ai/usage.mjs';
 import { createModelBudget, newArmCounters } from '../engine/budget.mjs';
+import { wasPublished } from '../store/index.mjs';
 import { check, problem } from './requests.mjs';
 
 const ACTIONS = Object.freeze([
@@ -140,9 +141,6 @@ export function createOperations(ports, options = {}, sharedBudget) {
   const budget = sharedBudget ?? createModelBudget(undefined, now);
   const runs = new Map(), queue = [], hour = [];
   const arms = new Map();
-  // Host-wide (across arms and peers) record of which trigger already claimed a
-  // published Board revision. Bounded FIFO; only a real new commit is recorded.
-  const committed = new Set();
   let running = 0, disposed = false;
   const ownerOk = owner => { try { return owner() === true; } catch { return false; } };
   function alive(run) {
@@ -803,6 +801,17 @@ export function createOperations(ports, options = {}, sharedBudget) {
   }
   function notifyCommit(board, actions, source) {
     if (disposed || !board || typeof board.id !== 'string') return;
+    // Only a store call that actually published a new revision may fire
+    // triggers. Idempotent replays (including replays of commits from before
+    // arming, or long after the original write) return an older decoded Board
+    // that was never published by this call. Relying on the store's own commit
+    // signal instead of a bounded Host-side history makes that exact for any
+    // number of intervening writes.
+    if (!wasPublished(board)) return;
+    // One published revision is notified once, but several peers may have
+    // armed the same trigger. Claim it once per (board, revision, trigger) for
+    // this notification only; a later real publish has a new revision.
+    const claimed = new Set();
     for (const arm of [...arms.values()]) {
       if (arm.boardId !== board.id) continue;
       if (!aliveArm(arm)) { disarmArm(arm, false); continue; }
@@ -822,7 +831,7 @@ export function createOperations(ports, options = {}, sharedBudget) {
       // At most one trigger run per (board, published revision, trigger),
       // even when several peers armed the same trigger.
       const commitKey = `${board.id}:${board.revision}:${arm.triggerKey}`;
-      if (committed.has(commitKey)) continue;
+      if (claimed.has(commitKey)) continue;
       const touched = touchedFields(board, actions, arm.table);
       if (!touched.size) continue;
       const rows = board.data?.[arm.table] ?? [];
@@ -836,8 +845,7 @@ export function createOperations(ports, options = {}, sharedBudget) {
         break;
       }
       if (!rowId) continue;
-      committed.add(commitKey);
-      while (committed.size > 256) committed.delete(committed.values().next().value);
+      claimed.add(commitKey);
       try {
         const { definition, operation, table, rawRow } = operationOf(board, arm.operation, rowId);
         const evaluated = ports.evaluate(definition, board.data);

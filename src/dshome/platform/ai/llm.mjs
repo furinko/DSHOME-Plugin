@@ -91,20 +91,25 @@ async function completion(llm, { provider, model }, system, prompt, signal, limi
         default: throw incomplete();
       }
     }
+    // Completeness and non-empty checks are post-loop, but still inside this
+    // try: the provider may already have reported usage before the response
+    // turned out truncated/empty or the caller aborted. Those failures are
+    // billed like any other started call, so they must carry usage too.
+    signal.throwIfAborted();
+    if (!finished || [...blocks.values()].some(block => !block.ended)) throw incomplete();
+    const body = [...blocks.values()].map(block => block.text).join('').trim();
+    if (!body) throw incomplete();
+    return { text: body, usage: normalizeUsage(rawUsage) };
   } catch (error) {
     // Provider failures may contain request headers, endpoint URLs or prompt text.
     // Keep usage already reported by the provider on every failure path, even
-    // when the provider throws a raw (non-AiError) error or aborts mid-stream:
+    // when the provider throws a raw (non-AiError) error or aborts mid-stream,
+    // or when the assembled response is incomplete/empty after reporting usage:
     // the call was billed and started, so callers must settle it, not refund.
     const wrapped = error instanceof AiError ? error : failed();
     if (usageSeen) wrapped.usage = normalizeUsage(rawUsage);
     throw wrapped;
   }
-  signal.throwIfAborted();
-  if (!finished || [...blocks.values()].some(block => !block.ended)) throw incomplete();
-  const body = [...blocks.values()].map(block => block.text).join('').trim();
-  if (!body) throw incomplete();
-  return { text: body, usage: normalizeUsage(rawUsage) };
 }
 
 // Same stream assembly as the legacy text helpers, without tools, history or
