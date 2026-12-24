@@ -63,7 +63,7 @@ $env:DSH_SDK_ROOT=$env:DSH_INSTALL_DIR; & 'C:\Users\kuro\.dsh\dsh-runtimes\dsh-p
 最近运行结果（Worktree `C:\Users\kuro\AppData\Local\Temp\dshome-plugin-s4`，2026-12-24）：
 
 - Studio 全量：`test/studio-*/*.test.mjs` 32 个文件，**382 项：381 通过、0 失败、1 跳过**（既有 SDK/Electron 条件跳过）。日志 `%TEMP%\s4-studio-tests.log`。
-- Studio operations：**79 项：79 通过、0 失败、0 跳过**（旧 54 + 新增 25）。日志 `%TEMP%\s4-studio-tests.log`。
+- Studio operations：**80 项：80 通过、0 失败、0 跳过**（旧 54 + 本轮新增/扩充 26）。日志 `%TEMP%\s4-operations-tests.log`、`%TEMP%\s4-studio-tests.log`。
 - Platform：**131 项：131 通过、0 失败、0 跳过**。日志 `%TEMP%\s4-platform-tests.log`。
 - Package：**7 项全部通过，`identical:true`**，SDK 隔离包校验通过；日志 `%TEMP%\s4-package.log`。
 - 独立候选（不安装/不切换/未推送）：`C:\Users\kuro\DSHOME\Whale-Platform-Candidate-35-whale8-s4`（`node scripts/build-dshome.mjs <该目录>`，仅仓外新目录）；版本沿用基线 `0.5.0-preview.33-whale.8`。`index.js` SHA-256 `bce89f6033414f920e25a2a033af9935c693b957ecc8f6692a74d41e86ae60d8`，`client.js` SHA-256 `e02e60f564959c3adc2510d21fe5d7beaa8b399578cc848d342858e516a2aec9`；与 `package.mjs` 隔离试用包相同。未安装、未切换桌面、未重启、未推送。
