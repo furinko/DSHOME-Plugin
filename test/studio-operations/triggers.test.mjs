@@ -745,6 +745,11 @@ test('explicit single/all disarm cancels only unconfirmed triggered runs with DI
   const beforeDisarm = await host.run({ action: 'operationList', id: board.id });
   const pendingBefore = await host.run({ action: 'triggerStatus', id: board.id });
   assert.equal(pendingBefore.pending[board.id], 2);
+  // triggerStatus carries the same atomic runs snapshot as operationList so
+  // the client can update runs, budget, armed counters and pending together.
+  assert.equal(Array.isArray(pendingBefore.runs), true);
+  assert.equal(pendingBefore.runs.length, 2);
+  assert.equal(pendingBefore.runs.find(run => run.runId === triggerRun.runId).status, 'proposed');
   assert.equal(beforeDisarm.runs.find(run => run.runId === triggerRun.runId).error, undefined);
 
   // Single-trigger disarm: its unconfirmed run is cancelled with the explicit
@@ -752,6 +757,12 @@ test('explicit single/all disarm cancels only unconfirmed triggered runs with DI
   const disarmed = await host.run({ action: 'triggerDisarm', triggerId: armed.trigger.triggerId });
   assert.deepEqual(disarmed.armed, []);
   assert.equal(disarmed.pending[board.id], 1, 'only the manual proposal remains pending');
+  assert.equal(disarmed.runs.length, 2);
+  const disarmedTriggerRun = disarmed.runs.find(run => run.runId === triggerRun.runId);
+  assert.equal(disarmedTriggerRun.status, 'cancelled');
+  assert.equal(disarmedTriggerRun.error.code, 'DISARMED');
+  assert.deepEqual(disarmedTriggerRun.diff, []);
+  assert.equal(disarmed.runs.find(run => run.runId === manual.runId).status, 'proposed');
   const afterDisarm = await host.run({ action: 'operationList', id: board.id });
   const cancelled = afterDisarm.runs.find(run => run.runId === triggerRun.runId);
   assert.equal(cancelled.status, 'cancelled');

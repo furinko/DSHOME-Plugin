@@ -30,7 +30,7 @@
 - **Portable/Store**：导出/导入保留 triggers/operations/extensions，不携带数据、provider/model、凭据、武装状态、运行台账/记录；definition 中的 `armed`/`runs` 等非白名单键、未知触发类型/字段、凭据/模型字段被 schema 拒绝；未知扩展/版本仍 `EXTENSION`；`composeDefinitions` 明确拒绝含 operations/triggers 的定义不静默丢；`addInputViews` 保留声明；旧台升级不产生 operations/triggers；导入不自动武装。
 - **Host RPC**（均 owner-only 经 controller，请求白名单见 `host/requests.mjs`）：
   - `triggerArm {id,expectedRevision,trigger,provider,model,consent:true,budget:{maxCalls,maxTokens}}` → `{trigger:ArmedSnapshot,budget}`。核验台修订/未归档/触发器声明/route 目录与 `authorizeModel`/显式 consent/预算为正且不超过 Host 上限；同 peer/台/trigger 重复武装拒绝；不同 peer 可各自武装同一 trigger，但同一已发布提交对同一 trigger 在 Host 级只入队一次（归属先声明且存活的 arm）。武装记录当前 Board 修订为 `armedRevision` 基线；武装不调用模型、不改 Board。
-  - `triggerStatus {id?}` → `{armed:ArmedSnapshot[],budget,pending:{[boardId]:proposedCount}}`，仅当前 peer 存活武装；`triggerDisarm {triggerId}` 或 `{id,all:true}` → 同形状态；撤防取消该 trigger/该台当前 peer 的活跃 trigger run，普通手动 run 不受影响。
+  - `triggerStatus {id?}` → `{armed:ArmedSnapshot[],budget,pending:{[boardId]:proposedCount},runs:[Run...]}`，仅当前 peer 存活武装；`runs` 与 `armed/budget/pending` 取自同一同步快照（当前 peer 最近 20 条、按创建时间倒序，范围同 `operationList` 的 board 过滤），供客户端原子刷新运行列表/预算/武装计数/待审数，避免两次独立读取拼出混合状态；旧 Host 无 `runs` 时客户端回退到 `operationList` 并在待审数与可见提案不一致时做一次有界 follow-up。`triggerDisarm {triggerId}` 或 `{id,all:true}` → 同形状态（含 `runs`）；撤防取消该 trigger/该台当前 peer 的活跃 trigger run，普通手动 run 不受影响；写回不明（`uncertain/confirming`）的 run 受 K2 保护不由撤防取消，保持 `proposed/uncertain` 等待原 requestId receipt。
   - `ArmedSnapshot` 含 `triggerId,boardId,trigger,operation,table,provider,model,armedAt,condition,nextAt?,lastTriggeredAt?,lastSkip?,lastRun?,budget{maxCalls,maxTokens,callsUsed,callsReserved,tokensUsed,tokensReserved,remainingCalls,remainingTokens}`。
 - **状态与生命周期**：武装仅内存、绑定发起 peer/AbortSignal 与 owner 回调；peer abort/revoke、owner 降权、归档/彻底删除、Host dispose/unload/重启即自动撤防，不自动恢复；`triggerTick()` 为内部受控时钟钩子（monitor 自动调用，测试可用 fake clock），不是客户端 RPC。
 - **Edit 触发**：仅在成功 `edit` 或 `operationConfirm` 提交后同步检查（幂等重放/不成功/不回执确认不触发）；只有**本次 store 调用真正发布新修订**返回的 Board 才触发：`store/index.mjs` 用内部 `WeakSet` 记录 `publish` 返回的新 Board 并导出 `wasPublished(board)`；幂等重放、`receipt`/`get`、历史修订返回的解码旧 Board 永不在集合内，Host `notifyCommit` 以此短路，不再依赖有界 Host 侧历史（原 256 上限已移除）。同时保留 `board.revision > arm.armedRevision` 基线校验（武装前提交的重放同样不触发）。必须实际触及 `trigger.on.field`（edit/transition 的字段、run 动作 effects 字段或 add 的值字段）且提交后的目标行字段等于 `to`；同一已发布修订/同一提交对同一 trigger 在 Host 级（跨 arm/跨 peer）至多一次：一次 `notifyCommit` 调用内以局部 `claimed` 集合按 `(boardId, revision, triggerKey)` 声明，重复 requestId 重放不重复触发，且不保留跨提交的历史集合（因此任意多次写入后重放多早的旧提交都不会产生幽灵 trigger run 或改写 arm `lastRun/lastTriggeredAt/lastSkip`）。命中后只按当前 board 通过同一 `checkAdmission` + 同步预算预扣 + `commitRuns` 入队普通 trigger run；容量/预算不足只记录 arm 的 `lastSkip.code` 并跳过，不报错中断手动写入、不自动重试。定义变更使 arm 条件失效时自动撤防。
@@ -80,50 +80,53 @@ $env:DSH_SDK_ROOT=$env:DSH_INSTALL_DIR; & 'C:\Users\kuro\.dsh\dsh-runtimes\dsh-p
 
 ## t-83 返工：真机冒烟 D1/D2 修复与 Studio UX 收口（2026-12-24）
 
-状态：独立工作树/分支 `feat/studio-operations-s4-ux`（基于 `feat/studio-operations-s4@fb7e951`，不改写旧提交 `16c3ee3/01862f5/f62e577/fb7e951`）。本轮未安装/切换桌面、未重启、未推送、未调用真实模型；桌面保持已安装的 s4-r3。对 s4-r3 真机冒烟报告 `d_dca114be_969b6c8b` 中 D1/D2 的真机复验，需先另行授权安装候选并重启/重载宿主。
+状态：独立工作树/分支 `feat/studio-operations-s4-ux`（基于 `feat/studio-operations-s4@fb7e951`，不改写旧提交 `16c3ee3/01862f5/f62e577/fb7e951`，也不改写上一版提交 `1271350`）。本轮未安装/切换桌面、未重启、未推送、未调用真实模型；桌面保持已安装的 s4-r3。对 s4-r3 真机冒烟报告 `d_dca114be_969b6c8b` 中 D1/D2 的真机复验，需先另行授权安装候选并重启/重载宿主。独立复核（attempt 1）REJECT 的 3 项边界缺陷（B1 旧手动响应覆盖较新自动对账、B2 断连时在途 busy 永久锁死、B3 UNCERTAIN 提案过期后 1Hz 循环）已在同一分支追加提交修复，并补 10 项确定性回归与 Host 契约同步。
 
 ### D1 顶部预算/武装/待审自动刷新
 
-- 单一只读聚合读取 `fetchOperationStatus`（`operationList`；声明了 triggers 时再 `triggerStatus`）。手动「刷新运行」按钮与自动刷新共用同一实现；自动刷新不设 `busy` 状态，不清空/不打断用户操作。
+- 单一只读聚合读取 `fetchOperationStatus`（`operationList`；声明了 triggers 时再 `triggerStatus`）。新 Host 的 `triggerStatus` 原子返回 `armed/budget/pending/runs`，客户端优先采用这份同一同步快照的 `runs/budget`，丢弃较早 `operationList` 的 runs，避免两次读取拼出“待审 1 但运行列表为空”的混合状态；对不含 `runs` 的旧 Host/测试夹具回退 `operationList` runs，并在 `pending[board.id]` 与可见 proposed 数不一致时只做一次有界 follow-up（同一不一致键不重复重排，consistent 后复位）。
+- 手动「刷新运行」与自动刷新共用同一 `startStatus` 单在途请求：手动设置 `busy='list'`，自动不设 `busy`、不清空/不打断用户操作。任何更新信号都会 abort 并取代在途旧读取；旧请求的响应（无论手动还是自动）因 abort/`statusFlight` 身份校验被丢弃，永远不能覆盖已应用的新快照；被取代的手动读取同时释放本地 `busy`。`scheduleReconcile` 仍用微任务合批。
 - 自动刷新仅在真实状态变化时合并调度：
   - 动作结果：`operationStart/operationConfirm/operationDiscard/operationStop/triggerArm/triggerDisarm` 成功或失败（STALE/UNCERTAIN 等）后各调度一次；开始运行后 Host 预留/并发、确认/丢弃/停止后的待审数与预算同步更新。
   - Board 修订变化：`tab.replaceBoard`/写入/确认导致修订变化时读取一次；edit 触发器产生的新 run、`lastSkip`（OVER_BUDGET/CAPACITY）无需手点刷新即出现。
   - 既有 700ms poll：只有运行快照的 `status/error.code/uncertain/resultRevision/usage/events.length` 签名变化才调度一次聚合读取；仅 `elapsedMs/updatedAt` 变化不触发；无 `queued/running` 运行即清除 poll 定时器。
-  - 已武装 interval：由 `ArmedSnapshot.nextAt` 在最早到期时刻 +350ms 仅安排一次读取（Host monitor 为 250ms）；若返回的 `nextAt` 未推进或提案仍未到期，下次读取至少间隔 1s；撤防后 `nextAt` 清空即清除定时器。不是周期性轮询。
-  - 待审提案 TTL：由 `Run.expiresAt` 在最早到期时刻 +350ms 仅安排一次读取；Host 过期后 run 显示「已过期 [TIMEOUT]」且待审数下降；确认/丢弃/过期后清除定时器。
-- 微任务合批 + 单在途 + 至多一次 pending follow-up；卸载/断连（`DISCONNECTED`）abort 在途读取并清定时器与签名，迟到响应不更新界面；断连立即清已武装/待审徽标/触发 consent（保留既有行为）。所有自动刷新只读，不发起 Host 写或模型调用。
-- 确定性测试（`test/studio-operations/refresh.test.mjs`，9 项，mock timers + fake clock）：不变 poll 零额外请求；running→proposed/failed、开始/确认/丢弃/停止自动更新且不写回；edit 触发新 run 与 OVER_BUDGET 跳过随修订自动显示；interval nextAt 每 tick 一次读取、CAPACITY 跳过、撤防停定时器；TTL 过期；卸载/断连清理在途与定时器；无 render/effect 循环。
+  - 已武装 interval：由 `ArmedSnapshot.nextAt` 在最早到期时刻 +350ms 仅安排一次读取（Host monitor 为 250ms）；若返回的 `nextAt` 未推进或提案仍未到期，最多做 3 次到期尝试（间隔 1s），之后等待真实状态变化，不再永久 1Hz 循环；撤防后 `nextAt` 清空即清除定时器。不是周期性轮询。
+  - 待审提案 TTL：由 `Run.expiresAt` 在最早到期时刻 +350ms 安排读取，但 `uncertain === true` 的提案不进入 TTL 定时器（Host K2 保护其不被过期，只有原 requestId receipt/丢弃/卸载终止）；普通过期键 `runId:expiresAt` 最多尝试一次（同一键不重排），Host 过期后 run 显示「已过期 [TIMEOUT]」且待审数下降；确认/丢弃/过期后清除定时器。
+- 定时器硬化：`nextAt/expiresAt` 超过 32-bit `setTimeout` 上限的延迟 clamp 到 `2147483647ms`；到期前被 clamp 唤醒只重排、不读状态，因此远未来时间或时钟偏移不会变成 1ms 紧循环。
+- 断连/卸载清理：`DISCONNECTED` 立即清本地 `busy`（在途手动刷新或 start/confirm/runAction/arm/disarm 不再锁死面板）、自增链路 epoch 使断连前的在途动作迟到响应在重连后也不应用、abort 在途读取并清定时器与签名；同时清已武装/待审徽标/触发 consent（保留既有行为）。重连后刷新与操作可用并自动对账一次。所有自动刷新只读，不发起 Host 写或模型调用；自动对账成功只清「状态读取失败」自身残留的 issue，不清动作错误（如 OVER_BUDGET/STALE）。
+- 模型目录 effect 因 operations 集合变化而重载成功时也清空旧 `selectedIndex`、操作 consent 与触发器 consent（与手动重载/失败路径一致）。
+- 确定性测试（`test/studio-operations/refresh.test.mjs`，19 项，mock timers + fake clock）：原有 9 项继续覆盖不变 poll 零额外请求、自动更新与停 poll、touch 触发/跳过、interval/CAPACITY/撤防、TTL、卸载/断连清理、无循环；新增 10 项覆盖 B1 手动旧响应不覆盖新自动对账、`triggerStatus.runs` 原子快照优先、混合快照一次有界 follow-up、B2 断连在途手动刷新/动作清 busy 且重连恢复/迟到响应不应用、B3 UNCERTAIN 过期零定时读取、普通 TTL 只尝试一次、远未来定时器 clamp 不紧循环、sticky nextAt 最多 3 次尝试、目录重载清陈旧选择/consent。
 
 ### D2 撤防取消提示与本地化原因
 
 - 触发器区新增常驻提示与两个撤防按钮的 `title`/`aria-description`：撤防（含一键撤防全部）会立即取消尚未确认的触发运行提案且不会写回；手动提案不受影响，也不会自动提交或重试（`OpsTriggerDisarmHint` / `OpsTriggerDisarmCaveat`，中英文成套）。
-- Host 显式 `triggerDisarm`（单个/全部）只取消绑定同一 `triggerId` 的活跃触发 run：固定为 `status:'cancelled'`、`error:{code:'DISARMED',message:'触发器已撤防，尚未确认的触发提案已取消，未写回。'}`、`diff:[]`；`requests.mjs` 增加该安全消息。手动 run 无 `triggerId`，仍保持 `proposed` 与原有 diff，可继续人工确认/丢弃。撤防不写 Board、不调用模型、不自动重试；显式撤防后的触发 run 展示 `OpDISARMED`「已随触发器撤防取消，未写回。」/「Cancelled because its trigger was disarmed. Nothing was written back.」，不再显示笼统的 CANCELLED 连接/授权文案。撤销（revoke）/停止（stop）等其他路径仍为 CANCELLED。
-- 测试：`triggers.test.mjs` 新增 1 项宿主单撤/全撤（DISARMED、pending、手动提案保留、预算不变、不写回、不重试）；`refresh.test.mjs` 覆盖提示/按钮 title、一键撤防全部、两处取消、手动提案仍可操作、无写回/模型调用/自动重试。
+- Host 显式 `triggerDisarm`（单个/全部）只取消绑定同一 `triggerId` 的活跃触发 run：固定为 `status:'cancelled'`、`error:{code:'DISARMED',message:'触发器已撤防，尚未确认的触发提案已取消，未写回。'}`、`diff:[]`；`requests.mjs` 增加该安全消息。手动 run 无 `triggerId`，仍保持 `proposed` 与原有 diff，可继续人工确认/丢弃。写回不明（`uncertain/confirming`）的 run 受 K2 保护不由撤防取消，保持 `proposed/uncertain` 等待原 requestId receipt（撤防取消语义的例外）。撤防不写 Board、不调用模型、不自动重试；显式撤防后的触发 run 展示 `OpDISARMED`「已随触发器撤防取消，未写回。」/「Cancelled because its trigger was disarmed. Nothing was written back.」，不再显示笼统的 CANCELLED 连接/授权文案。撤销（revoke）/停止（stop）等其他路径仍为 CANCELLED。
+- 测试：`triggers.test.mjs` 新增 1 项宿主单撤/全撤（DISARMED、pending、手动提案保留、预算不变、不写回、不重试）；本轮返工在该用例补充 `triggerStatus/triggerDisarm` 返回的原子 `runs` 快照断言；`refresh.test.mjs` 覆盖提示/按钮 title、一键撤防全部、两处取消、手动提案仍可操作、无写回/模型调用/自动重试。
 
 ### Studio UX 收口
 
 - Archive/Purge 生命周期入口纳入 tab `opConfirm` 在途锁：Library 卡片与 Desk 头部的归档/恢复/彻底删除按钮在 `opConfirm` 期间禁用；`session.checkLifecycle`/`lifecycleAction` 对 `opConfirm` 显式返回 `LOCKED` 并拒绝入口（不再落到 `UNSAVED`），确认落定后解锁；`askLifecycle` 由 `checkLifecycle` 统一拒绝。
 - `tab.verify()` 旧 receipt 重读路径改为 `showBoard(result.board, 'Saved', true)`，保留 `s.ui` 筛选/选中（`replaceBoard` 既有保留不变）。
-- 模型目录重新加载失败与初次加载失败/无效目录都清空 `selectedIndex`、操作 consent 与触发器 consent，并要求重新选择/授权；错误提示只显示本地化固定码，不显示原始异常文本。
+- 模型目录重新加载失败、初次加载失败/无效目录，以及目录因 operations 集合变化而成功重载，都清空 `selectedIndex`、操作 consent 与触发器 consent，并要求重新选择/授权；错误提示只显示本地化固定码，不显示原始异常文本。
 - 导入定义：`ImportHint`、文件/文本标签、`Large` 与 `importPackage` 的超限/JSON 语法/外壳不符错误统一说明分享包三键外壳 `{"format":"whale-app","version":3,"definition":{…}}`，明确不接受裸定义，且导入不自动武装触发器；`portable/CONTRACT.md` 与 `host/CONTRACT.md` 同步。
-- 测试：`lifecycle.test.mjs` 新增 2 项（opConfirm 锁 UI+入口拒绝；`tab.verify` 保留 s.ui）；`refresh.test.mjs` 覆盖模型重载失败清 consent 与导入提示/报错（中英文 locale、渲染页面与 `importPackage` 三类错误）；`ui.test.mjs` locale 键清单与状态化 mock handler 同步。
+- 测试：`lifecycle.test.mjs` 新增 2 项（opConfirm 锁 UI+入口拒绝；`tab.verify` 保留 s.ui）；`refresh.test.mjs` 覆盖模型重载失败清 consent、目录成功重载清陈旧选择/consent、导入提示/报错（中英文 locale、渲染页面与 `importPackage` 三类错误）；`ui.test.mjs` locale 键清单与状态化 mock handler 同步。
 
 ### 涉及文件（相对 fb7e951）
 
 - 修改 src：`src/dshome/platform/studio/client/{operations,session,index,preview,locale}.mjs`、`src/dshome/platform/studio/host/{operations,requests}.mjs`、`src/dshome/platform/studio/portable/index.mjs`、`src/dshome/platform/studio/host/CONTRACT.md`、`src/dshome/platform/studio/portable/CONTRACT.md`、`docs/STUDIO-OPERATIONS.md`。
 - 测试：新增 `test/studio-operations/refresh.test.mjs`；修改 `test/studio-operations/{triggers,ui}.test.mjs`、`test/studio-client/lifecycle.test.mjs`。
 
-### 验证结果（2026-12-24，Worktree `%TEMP%\dshome-plugin-s4-ux`）
+### 验证结果（2026-12-24 第二轮返工，Worktree `%TEMP%\dshome-plugin-s4-ux`）
 
-- Studio operations：**103 项：103 通过、0 失败、0 跳过**（基线 93 + refresh 9 + host triggers 1）。日志 `%TEMP%\dshome-plugin-s4-ux\ops-final2.log`。
-- Studio 全量：**407 项：406 通过、0 失败、1 跳过**（既有 SDK/Electron 条件跳过）。日志 `%TEMP%\dshome-plugin-s4-ux\studio-all-final2.log`。
-- Platform：**131 项：131 通过、0 失败、0 跳过**。日志 `%TEMP%\dshome-plugin-s4-ux\platform-final2.log`。
-- Package：**7 项全部通过、`identical:true`**。日志 `%TEMP%\dshome-plugin-s4-ux\package-final2.log`。
-- 负控：暂存 src 修改、保留新测试对基线 fb7e951 运行 refresh（9 项）+ 新增 triggers/lifecycle 用例，共 12 项新增用例失败；随后恢复全部 src 修改（工作树无 stash 遗留）。
-- 独立候选（构建但不安装/不切换/未推送）：`C:\Users\kuro\DSHOME\Whale-Platform-Candidate-35-whale8-s4-r4`，版本沿用 `0.5.0-preview.33-whale.8`；`index.js` SHA-256 `32c8d103b4024b75b02ff88bec091eb6cefcd21cb2256a2fa148cfd935120064`，`client.js` SHA-256 `1206f3d19beddf7216f7d287ad8107e2f630c643b9ab4a91f684688847dc7981`（与 `package.mjs` 隔离试用包一致）。已安装 s4-r3（index `82ecc86d…`/client `71f099d2…`）未改动。
+- Studio operations：**113 项：113 通过、0 失败、0 跳过**（上一版 103 + 10 项新增回归；refresh 文件 19 项）。日志 `%TEMP%\t83-rework-r4-ops.log`。
+- Studio 全量：**417 项：416 通过、0 失败、1 跳过**（35 个文件；既有 SDK/Electron 条件跳过）。日志 `%TEMP%\t83-rework-r4-studio-all.log`。
+- Platform：**131 项：131 通过、0 失败、0 跳过**。日志 `%TEMP%\t83-rework-r4-platform.log`。
+- Package：**7 项全部通过、`identical:true`**。日志 `%TEMP%\t83-rework-r4-package.log`。
+- 负控：把 `client/operations.mjs` 临时换回基线 1271350 的版本、保留新测试运行 `refresh.test.mjs`：**19 项中 9 通过、10 失败**（新增 10 项全部失败，旧 9 项通过）；随后按字节恢复修改版并校验 SHA-256 一致（`restored=True`）。首轮返工对 fb7e951 的负控记录仍为 12 项新增失败。
+- 独立候选（构建但不安装/不切换/未推送）：`C:\Users\kuro\DSHOME\Whale-Platform-Candidate-35-whale8-s4-r5`，版本沿用 `0.5.0-preview.33-whale.8`；`index.js` SHA-256 `33cd45a6510af62583ede457d8fda7db3e51cd39e848972c8b7ac75e7d17940a`，`client.js` SHA-256 `a9013dae3d81ce57477f8f85ba813769aee8c4d694089476978b5a3b90a0c9c4`（与 `package.mjs` 隔离试用包一致）。已安装 s4-r3（index `82ecc86d…`/client `71f099d2…`）未改动；历史 s4-r4 也未改动。
 
 ### 未验证 / 明确未做
 
-- 未在真机/真实桌面验证 D1 自动刷新与 D2 新文案/`DISARMED` 展示；未安装 s4-r4、未重启、未推送、未调用真实模型。真机复验需另行授权安装候选并重启/重载宿主。
+- 未在真机/真实桌面验证 D1 自动刷新与 D2 新文案/`DISARMED` 展示；未安装 s4-r5、未重启、未推送、未调用真实模型。真机复验需另行授权安装候选并重启/重载宿主。
 - 真机真实断连/重载后撤防仍为未验证（本轮确定性覆盖 `DISCONNECTED` 后停止刷新/清除 armed 与卸载清理，不把 fake 当真实断连）。
 - 未做自动提交/自动审批、持久运行台账、后台常驻；这些仍不支持且未实现。

@@ -43,6 +43,13 @@ function mergeRun(runs, run) {
   if (!run || typeof run.runId !== 'string') return runs;
   return [run, ...runs.filter(item => item.runId !== run.runId)].slice(0, 20);
 }
+// setTimeout treats delays above the 32-bit signed maximum as 1ms. Clamp long
+// waits (far-future nextAt/expiresAt or clock skew) so a timer can never turn
+// into a tight retry loop; the effect re-arms for the remaining time.
+const TIMER_MAX = 2147483647;
+function clampDelay(delay) {
+  return Math.max(0, Math.min(Number.isFinite(delay) ? delay : TIMER_MAX, TIMER_MAX));
+}
 // Poll snapshots change shape on every read (elapsedMs/updatedAt). Only these
 // fields describe a real state transition worth reconciling Host status for.
 function runSignature(run) {
@@ -55,12 +62,23 @@ function runSignature(run) {
 // armed counters and pending proposals.
 async function fetchOperationStatus(api, id, withTriggers, signal) {
   const result = await api.studio({ action: 'operationList', id }, signal);
+  if (signal?.aborted) throw Object.assign(Error('ABORTED'), { code: 'ABORTED' });
   let status = null, statusError = null;
   if (withTriggers) {
     try { status = await api.studio({ action: 'triggerStatus', id }, signal); }
     catch (error) { statusError = error; }
   }
-  return { runs: Array.isArray(result?.runs) ? result.runs : null, budget: result?.budget ?? null, status, statusError };
+  const listed = Array.isArray(result?.runs) ? result.runs : null;
+  const listedBudget = result?.budget ?? null;
+  // A Host that returns runs inside triggerStatus did so in the same
+  // synchronous snapshot as armed/pending/budget. Prefer that list over the
+  // earlier operationList read so the UI never mixes two different moments.
+  const atomic = !!(status && Array.isArray(status.runs));
+  return {
+    runs: atomic ? status.runs : listed,
+    budget: atomic ? (status.budget ?? listedBudget) : listedBudget,
+    status, statusError, atomic,
+  };
 }
 
 export function createOperations(React, ui) {
@@ -86,11 +104,15 @@ export function createOperations(React, ui) {
     const confirmRequests = React.useRef(null);
     if (confirmRequests.current === null) confirmRequests.current = new Map();
     const mounted = React.useRef(true);
+    const linkEpoch = React.useRef(0);
     const runSignatures = React.useRef(null);
     if (runSignatures.current === null) runSignatures.current = new Map();
     const statusFlight = React.useRef(null);
-    const statusAgain = React.useRef(false);
     const reconcileQueued = React.useRef(false);
+    const statusIssue = React.useRef(null);
+    const statusMismatch = React.useRef('');
+    const expiryTried = React.useRef(new Set());
+    const nextAtTried = React.useRef(new Map());
     // The Host revokes every arm with the peer connection. Once the studio
     // session reports a disconnect, never keep showing a stale armed badge.
     const linkLost = snap?.issue?.code === 'DISCONNECTED';
@@ -100,18 +122,22 @@ export function createOperations(React, ui) {
       mounted.current = true;
       return () => {
         mounted.current = false;
-        statusFlight.current?.abort();
+        statusFlight.current?.ctrl.abort();
         statusFlight.current = null;
-        statusAgain.current = false;
       };
     }, []);
     React.useEffect(() => {
       if (!linkLost) return;
+      // Every response started before the disconnect belongs to an old link
+      // epoch and must never be applied after a later reconnect.
+      linkEpoch.current += 1;
+      // Local in-flight busy state dies with the connection; otherwise the
+      // panel would stay disabled forever after reconnecting.
+      setBusy('');
       setArmed([]); setPending({}); setTriggerKnown(false); setArmConsentFor(null);
       // Stop every automatic read/poll path; late responses must not update UI.
-      statusFlight.current?.abort();
+      statusFlight.current?.ctrl.abort();
       statusFlight.current = null;
-      statusAgain.current = false;
       runSignatures.current.clear();
     }, [linkLost]);
     const shownArmed = linkLost ? [] : armed;
@@ -154,44 +180,78 @@ export function createOperations(React, ui) {
       if (run && typeof run.runId === 'string') runSignatures.current.set(run.runId, runSignature(run));
     };
     const applyFetched = fetched => {
+      if (statusIssue.current) {
+        const staleIssue = statusIssue.current;
+        statusIssue.current = null;
+        setIssue(current => current === staleIssue ? null : current);
+      }
       if (Array.isArray(fetched.runs)) {
         setRuns(fetched.runs);
         recordSignatures(fetched.runs);
       }
       if (fetched.budget) setBudget(fetched.budget);
       if (!hasTriggersRef.current) return;
-      if (fetched.status) applyTriggerStatus(fetched.status);
+      if (fetched.status) {
+        applyTriggerStatus(fetched.status);
+        if (!fetched.atomic && Array.isArray(fetched.runs) && fetched.status.pending && typeof fetched.status.pending === 'object') {
+          // Fallback for Hosts whose triggerStatus lacks runs: operationList
+          // and triggerStatus were two separate reads. If the pending count
+          // disagrees with the visible proposals, take one bounded follow-up
+          // read; repeating the same mismatch forever is never allowed.
+          const id = boardIdRef.current;
+          const pendingCount = Number.isSafeInteger(fetched.status.pending[id]) ? fetched.status.pending[id] : 0;
+          const listed = fetched.runs.filter(run => run.boardId === id && run.status === 'proposed');
+          if (pendingCount !== listed.length) {
+            const mismatchKey = `${pendingCount}:${listed.map(run => run.runId).sort().join(',')}`;
+            if (statusMismatch.current !== mismatchKey) {
+              statusMismatch.current = mismatchKey;
+              scheduleReconcile();
+            }
+          } else statusMismatch.current = '';
+        } else statusMismatch.current = '';
+      }
       else if (fetched.statusError) {
         setArmed([]); setPending({}); setTriggerKnown(true);
-        setIssue(issueOf(t, fetched.statusError));
+        const nextIssue = issueOf(t, fetched.statusError);
+        statusIssue.current = nextIssue;
+        setIssue(nextIssue);
       }
     };
-    // Read-only reconciliation of the Host budget, armed trigger counters and
-    // pending proposal count. Only called for a real state change (action
-    // result, board revision, changed poll snapshot or due interval trigger);
-    // coalesced so overlapping signals never fan out or loop.
-    const reconcile = () => {
+    // Read-only reconciliation of runs, Host budget, armed trigger counters
+    // and pending proposal count. Manual refresh and automatic signals share
+    // this single flight: a newer read supersedes (aborts) an older one so a
+    // late manual response can never overwrite fresher automatic results.
+    const startStatus = ({ manual = false } = {}) => {
       if (!mounted.current || linkLostRef.current) return;
-      if (statusFlight.current) { statusAgain.current = true; return; }
+      const previous = statusFlight.current;
+      if (previous) {
+        previous.ctrl.abort();
+        statusFlight.current = null;
+        if (previous.manual) setBusy(current => current === 'list' ? '' : current);
+      }
       const ctrl = new AbortController();
-      statusFlight.current = ctrl;
+      const flight = { ctrl, manual };
+      statusFlight.current = flight;
       const id = boardIdRef.current;
+      if (manual) { setBusy('list'); setIssue(null); }
       Promise.resolve().then(async () => {
         const fetched = await fetchOperationStatus(api, id, hasTriggersRef.current, ctrl.signal);
-        if (!mounted.current || ctrl.signal.aborted || linkLostRef.current) return;
+        if (!mounted.current || ctrl.signal.aborted || linkLostRef.current || statusFlight.current !== flight) return;
         applyFetched(fetched);
+        if (flight.manual) setBusy(current => current === 'list' ? '' : current);
       }).catch(error => {
-        if (!mounted.current || ctrl.signal.aborted || linkLostRef.current) return;
-        setIssue(issueOf(t, error));
+        if (!mounted.current || ctrl.signal.aborted || linkLostRef.current || statusFlight.current !== flight) return;
+        const nextIssue = issueOf(t, error);
+        statusIssue.current = nextIssue;
+        setIssue(nextIssue);
+        if (flight.manual) setBusy(current => current === 'list' ? '' : current);
       }).finally(() => {
-        if (statusFlight.current !== ctrl) return;
+        if (statusFlight.current !== flight) return;
         statusFlight.current = null;
-        if (statusAgain.current && mounted.current && !ctrl.signal.aborted && !linkLostRef.current) {
-          statusAgain.current = false;
-          reconcile();
-        }
+        if (flight.manual) setBusy(current => current === 'list' ? '' : current);
       });
     };
+    const reconcile = () => startStatus();
     const scheduleReconcile = () => {
       if (reconcileQueued.current) return;
       reconcileQueued.current = true;
@@ -202,25 +262,17 @@ export function createOperations(React, ui) {
     };
     const refreshRuns = () => {
       if (busyRef.current) return;
-      setBusy('list'); setIssue(null);
-      Promise.resolve().then(async () => {
-        const fetched = await fetchOperationStatus(api, boardIdRef.current, hasTriggersRef.current, undefined);
-        if (!mounted.current || linkLostRef.current) return;
-        applyFetched(fetched);
-        setBusy('');
-      }).catch(error => {
-        if (!mounted.current || linkLostRef.current) return;
-        setIssue(issueOf(t, error)); setBusy('');
-      });
+      startStatus({ manual: true });
     };
     const loadModels = () => {
       if (busy) return;
+      const epoch = linkEpoch.current;
       setBusy('models'); setIssue(null); setModelsIssue(null);
       let call;
       try { call = api.ai ? api.ai({ action: 'models' }) : Promise.reject(Object.assign(Error('NO_MODEL'), { code: 'NO_MODEL' })); }
       catch (error) { call = Promise.reject(error); }
       Promise.resolve(call).then(({ models: list } = {}) => {
-        if (!mounted.current) return;
+        if (!mounted.current || epoch !== linkEpoch.current) return;
         if (!Array.isArray(list)) throw Object.assign(Error('INVALID'), { code: 'INVALID' });
         setModels(list);
         // A refreshed catalog can reorder or replace routes; never carry a
@@ -228,12 +280,13 @@ export function createOperations(React, ui) {
         setSelectedIndex(null);
         setConsentFor(null);
         setArmConsentFor(null);
-        setBusy('');
+        setBusy(current => current === 'models' ? '' : current);
       }).catch(error => {
-        if (!mounted.current) return;
+        if (!mounted.current || epoch !== linkEpoch.current) return;
         // A failed reload is an unknown catalog: never keep a prior model
         // choice or either consent bound to a route we can no longer verify.
-        setModels([]); setModelsIssue(issueOf(t, error)); setBusy('');
+        setModels([]); setModelsIssue(issueOf(t, error));
+        setBusy(current => current === 'models' ? '' : current);
         setSelectedIndex(null); setConsentFor(null); setArmConsentFor(null);
       });
     };
@@ -276,40 +329,64 @@ export function createOperations(React, ui) {
       .filter(item => item.boardId === board.id && Number.isFinite(item.nextAt))
       .map(item => `${item.triggerId ?? item.trigger}:${item.nextAt}`).sort().join(',');
     React.useEffect(() => {
+      const live = new Set(nextAtKey ? nextAtKey.split(',') : []);
+      for (const key of [...nextAtTried.current.keys()]) if (!live.has(key)) nextAtTried.current.delete(key);
+    }, [nextAtKey]);
+    React.useEffect(() => {
       if (linkLost || !nextAtKey) return undefined;
-      const times = nextAtKey.split(',').map(item => Number(item.slice(item.lastIndexOf(':') + 1))).filter(Number.isFinite);
-      if (!times.length) return undefined;
+      const tries = nextAtTried.current;
+      const entries = nextAtKey.split(',').map(key => ({
+        key, at: Number(key.slice(key.lastIndexOf(':') + 1)), tries: tries.get(key) ?? 0,
+      })).filter(entry => Number.isFinite(entry.at) && entry.tries < 3);
+      if (!entries.length) return undefined;
       const now = Date.now();
-      const earliest = Math.min(...times);
+      const next = entries.reduce((a, b) => b.at < a.at ? b : a);
       // The Host monitor ticks every 250ms. Check just after the earliest due
-      // time; if nextAt has not advanced yet, wait at least one second so a
-      // delayed Host tick can never turn this into a tight request loop.
-      const delay = earliest > now ? earliest - now + 350 : 1000;
+      // time; if nextAt has not advanced yet, make at most three due attempts
+      // one second apart, then wait for a real state change instead of looping.
+      const delay = clampDelay(next.at > now ? next.at - now + 350 : 1000);
       const timer = setTimeout(() => {
         if (!mounted.current || linkLostRef.current) return;
+        const firedAt = Date.now();
+        const due = firedAt >= next.at;
+        if (due) for (const entry of entries) if (entry.at <= firedAt) tries.set(entry.key, (tries.get(entry.key) ?? 0) + 1);
         setScheduleTick(value => value + 1);
-        scheduleReconcile();
+        if (due) scheduleReconcile();
       }, delay);
       return () => clearTimeout(timer);
     }, [nextAtKey, linkLost, board.id, scheduleTick]);
     // Pending proposals can expire on the Host's TTL monitor without any
-    // polled active run. Schedule one read-only refresh just after the earliest
-    // `expiresAt`; the refreshed run list either drops that pending count (the
-    // run is now expired) or re-arms the timer. No periodic polling is added.
+    // polled active run. Schedule at most one read-only refresh per
+    // runId:expiresAt just after the due time; UNCERTAIN proposals are excluded
+    // because the Host never expires them and only their receipt settles them.
+    // No periodic polling or persistent 1Hz retry loop is added.
     const expiryKey = linkLost ? '' : runs
-      .filter(run => run.status === 'proposed' && Number.isFinite(run.expiresAt))
+      .filter(run => run.status === 'proposed' && run.uncertain !== true && Number.isFinite(run.expiresAt))
       .map(run => `${run.runId}:${run.expiresAt}`).sort().join(',');
     React.useEffect(() => {
+      const live = new Set(expiryKey ? expiryKey.split(',') : []);
+      for (const key of [...expiryTried.current]) if (!live.has(key)) expiryTried.current.delete(key);
+    }, [expiryKey]);
+    React.useEffect(() => {
       if (linkLost || !expiryKey) return undefined;
-      const times = expiryKey.split(',').map(item => Number(item.slice(item.lastIndexOf(':') + 1))).filter(Number.isFinite);
-      if (!times.length) return undefined;
+      const tried = expiryTried.current;
+      const entries = expiryKey.split(',').map(key => ({
+        key, at: Number(key.slice(key.lastIndexOf(':') + 1)),
+      })).filter(entry => Number.isFinite(entry.at) && !tried.has(entry.key));
+      if (!entries.length) return undefined;
       const now = Date.now();
-      const earliest = Math.min(...times);
-      const delay = earliest > now ? earliest - now + 350 : 1000;
+      const next = entries.reduce((a, b) => b.at < a.at ? b : a);
+      const delay = clampDelay(next.at > now ? next.at - now + 350 : 1000);
       const timer = setTimeout(() => {
         if (!mounted.current || linkLostRef.current) return;
+        const firedAt = Date.now();
+        const due = firedAt >= next.at;
+        // Each runId:expiresAt is checked at most once. UNCERTAIN proposals are
+        // excluded above because the Host never expires them; normal proposals
+        // get one deadline read and are not retried in a permanent 1Hz loop.
+        if (due) for (const entry of entries) if (entry.at <= firedAt) tried.add(entry.key);
         setScheduleTick(value => value + 1);
-        scheduleReconcile();
+        if (due) scheduleReconcile();
       }, delay);
       return () => clearTimeout(timer);
     }, [expiryKey, linkLost, scheduleTick]);
@@ -324,7 +401,13 @@ export function createOperations(React, ui) {
       }
       Promise.resolve().then(() => api.ai({ action: 'models' }, ctrl.signal)).then(result => {
         if (!live || ctrl.signal.aborted) return;
-        if (Array.isArray(result?.models)) setModels(result.models);
+        if (Array.isArray(result?.models)) {
+          setModels(result.models);
+          // A changed operations set reloads the catalog; a previous route
+          // index/consent may no longer refer to the same provider/model.
+          setSelectedIndex(null); setConsentFor(null); setArmConsentFor(null);
+          setModelsIssue(null);
+        }
         else {
           setModels([]); setSelectedIndex(null); setConsentFor(null); setArmConsentFor(null);
           setModelsIssue(issueOf(t, { code: 'INVALID' }));
@@ -342,13 +425,14 @@ export function createOperations(React, ui) {
     const canStart = !!operation && !!rawRow && !!chosen && consent && !busy && !locked && !board.archived;
     const startRun = () => {
       if (!canStart) return;
+      const epoch = linkEpoch.current;
       setBusy('start'); setIssue(null);
       Promise.resolve().then(() => api.studio({
         action: 'operationStart', id: board.id, expectedRevision: board.revision,
         operation: operation.key, rowId: request.rowId,
         provider: chosen.provider, model: chosen.model, consent: true,
       })).then(run => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setRuns(current => mergeRun(current, run));
         recordSignature(run);
         setBusy(''); setSelectedIndex(null); setConsentFor(null);
@@ -356,13 +440,14 @@ export function createOperations(React, ui) {
         // and run list with the Host instead of waiting for a manual refresh.
         scheduleReconcile();
       }).catch(error => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setIssue(issueOf(t, error)); setBusy('');
         scheduleReconcile();
       });
     };
     const confirmRun = run => {
       if (busy || locked) return;
+      const epoch = linkEpoch.current;
       const token = `confirm:${run.runId}`;
       // Synchronous tab-level lock: Canvas/forms/scenarios/save/close refuse
       // edits until this write settles, and the lock lives on the tab rather
@@ -378,7 +463,7 @@ export function createOperations(React, ui) {
       Promise.resolve().then(() => api.studio({
         action: 'operationConfirm', runId: run.runId, expectedRevision: board.revision, requestId: requestIdValue,
       })).then(next => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         if (!next || next.id !== board.id) throw Object.assign(Error('UNCERTAIN'), { code: 'UNCERTAIN' });
         requests.delete(run.runId);
         const current = tab.read();
@@ -401,7 +486,7 @@ export function createOperations(React, ui) {
         // Host budget and any edit trigger fired by the published revision.
         scheduleReconcile();
       }).catch(error => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         if (error?.code !== 'UNCERTAIN') requests.delete(run.runId);
         setIssue(issueOf(t, error)); setBusy('');
         // A rejected confirmation (STALE/expired/UNCERTAIN) means Host state
@@ -411,9 +496,10 @@ export function createOperations(React, ui) {
     };
     const runAction = (run, action) => {
       if (busy) return;
+      const epoch = linkEpoch.current;
       setBusy(`${action}:${run.runId}`); setIssue(null);
       Promise.resolve().then(() => api.studio({ action, runId: run.runId })).then(updated => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setRuns(current => mergeRun(current, updated));
         recordSignature(updated);
         setBusy('');
@@ -421,7 +507,7 @@ export function createOperations(React, ui) {
         // pending proposal; refresh the Host counters and run list together.
         scheduleReconcile();
       }).catch(error => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setIssue(issueOf(t, error)); setBusy('');
         scheduleReconcile();
       });
@@ -429,6 +515,7 @@ export function createOperations(React, ui) {
     const triggerBudget = key => armBudgets[key] ?? { maxCalls: '10', maxTokens: '50000' };
     const armTrigger = trigger => {
       if (busy || locked || !chosen || armConsentFor !== trigger.key || board.archived) return;
+      const epoch = linkEpoch.current;
       const raw = triggerBudget(trigger.key);
       const maxCalls = Number(raw.maxCalls), maxTokens = Number(raw.maxTokens);
       if (!Number.isSafeInteger(maxCalls) || maxCalls < 1 || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return;
@@ -438,7 +525,7 @@ export function createOperations(React, ui) {
         trigger: trigger.key, provider: chosen.provider, model: chosen.model,
         consent: true, budget: { maxCalls, maxTokens },
       })).then(result => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         if (result?.trigger) {
           setArmed(current => [
             ...current.filter(item => !(item.boardId === board.id && item.trigger === trigger.key)),
@@ -451,19 +538,20 @@ export function createOperations(React, ui) {
         setBusy('');
         scheduleReconcile();
       }).catch(error => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setIssue(issueOf(t, error)); setBusy('');
         scheduleReconcile();
       });
     };
     const disarmTriggers = (triggerId, all = false) => {
       if (busy) return;
+      const epoch = linkEpoch.current;
       setBusy('triggerDisarm'); setIssue(null);
       const request = all
         ? { action: 'triggerDisarm', id: board.id, all: true }
         : { action: 'triggerDisarm', triggerId };
       Promise.resolve().then(() => api.studio(request)).then(result => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         applyTriggerStatus(result);
         setArmConsentFor(null);
         setBusy('');
@@ -471,7 +559,7 @@ export function createOperations(React, ui) {
         // reload the run list so their localized cancelled reason is visible.
         scheduleReconcile();
       }).catch(error => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setIssue(issueOf(t, error)); setBusy('');
         scheduleReconcile();
       });

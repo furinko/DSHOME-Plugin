@@ -692,12 +692,21 @@ export function createOperations(ports, options = {}, sharedBudget) {
       .filter(arm => arm.peer === access.peer && (!boardId || arm.boardId === boardId))
       .map(armSnapshot);
     const pending = {};
+    const rows = [];
     for (const run of runs.values()) {
-      if (run.peer !== access.peer || run.status !== 'proposed') continue;
+      if (run.peer !== access.peer) continue;
       if (boardId && run.boardId !== boardId) continue;
-      pending[run.boardId] = (pending[run.boardId] ?? 0) + 1;
+      rows.push(run);
+      if (run.status === 'proposed') pending[run.boardId] = (pending[run.boardId] ?? 0) + 1;
     }
-    return { armed, budget: budget.snapshot(), pending };
+    rows.sort((a, b) => b.createdAt - a.createdAt);
+    // runs share the exact snapshot as armed/pending/budget so a client can
+    // render the budget bar, trigger counters and pending proposal count from
+    // one atomic read instead of stitching two RPC responses together.
+    return {
+      armed, budget: budget.snapshot(), pending,
+      runs: rows.slice(0, opt.listLimit).map(snapshot),
+    };
   }
   async function armTrigger(r, access) {
     check(!disposed, 'CANCELLED');

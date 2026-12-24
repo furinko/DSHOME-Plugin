@@ -965,3 +965,458 @@ test('UX: import definition hint, errors and localized copy all explain the whal
     disposeStudio(api);
   }
 });
+
+test('D1: a late manual refresh response never overwrites a newer automatic reconcile (B1)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(8_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const host = createFakeHost({
+    board, runs: [], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0),
+    armed: [armedEdit()], pending: {}, pollTime: true,
+  });
+  const oldGate = Promise.withResolvers();
+  let listCount = 0;
+  const handler = async (request, signal) => {
+    if (request.action === 'operationList') {
+      listCount += 1;
+      if (listCount === 2) {
+        const old = { runs: clone(host.state.runs), budget: clone(host.state.budget) };
+        await oldGate.promise;
+        return old;
+      }
+      return { runs: clone(host.state.runs), budget: clone(host.state.budget) };
+    }
+    return host.handler(request, signal);
+  };
+  const { runtime, calls, session } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  assert.equal(listCount, 1);
+  assert.match(runtime.text(), /调用 0\/5 · 剩余 5/);
+  const tab = session.read().tabs[0];
+
+  // Manual refresh #2 read the old Host state; its response is delayed.
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(6);
+  runtime.refresh();
+  assert.equal(listCount, 2, 'manual operationList request is in flight');
+  assert.match(runtime.text(), /正在处理作业/);
+
+  // A published revision triggers an automatic reconcile while manual is stale.
+  host.state.runs = [makeRun(probe, { runId: 'run-trig', status: 'proposed', source: 'trigger', trigger: 'after_subject',
+    triggerId: 'trig-edit', usage: { available: true, inputTokens: 8, outputTokens: 4, totalTokens: 12 }, baseRevision: 2 })];
+  host.state.budget = budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 12 }, { tokens: 0 }, 0);
+  host.state.armed = [armedEdit({ lastRun: { runId: 'run-trig', status: 'proposed' },
+    budget: { maxCalls: 5, maxTokens: 5000, callsUsed: 1, callsReserved: 0, tokensUsed: 12, tokensReserved: 0, remainingCalls: 4, remainingTokens: 4988 } })];
+  host.state.pending = { 'board-1': 1 };
+  assert.equal(tab.replaceBoard({ ...clone(board), revision: 2, updatedAt: 20 }), true);
+  await flush(runtime);
+  assert.equal(listCount, 3, 'newer automatic reconcile reads fresh state');
+  let text = runtime.text();
+  assert.match(text, /触发运行 · after_subject/);
+  assert.match(text, /待审提案 · 1/);
+  assert.match(text, /调用 1\/5/);
+  assert.match(text, /token 12\/1000/);
+  assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
+  assert.ok(runtime.button('确认写回'));
+  assert.equal(runtime.button('刷新运行').props.disabled, false, 'superseded manual refresh releases busy');
+
+  // Releasing the older manual response must not clobber the newer snapshot.
+  oldGate.resolve();
+  await flush(runtime);
+  text = runtime.text();
+  assert.match(text, /触发运行 · after_subject/);
+  assert.match(text, /待审提案 · 1/);
+  assert.match(text, /调用 1\/5/);
+  assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
+  assert.ok(runtime.button('确认写回'), 'new proposal stays confirmable');
+  assert.equal(runtime.button('丢弃提案').props.disabled, false);
+  assert.equal(listCount, 3, 'late manual response issues no new read');
+  assert.equal(count(calls, 'triggerStatus'), 2, 'late superseded manual fetch does not call triggerStatus');
+  const afterSettle = listOf(calls).length;
+  t.mock.timers.tick(1000); await flush(runtime);
+  assert.equal(listOf(calls).length, afterSettle, 'no residual timer or loop');
+  const allowed = new Set(['get', 'list', 'operationList', 'triggerStatus', 'operationPoll']);
+  assert.equal(listOf(calls).every(action => allowed.has(action)), true, listOf(calls).join(','));
+  assert.equal(calls.filter(call => call.action === 'ai').length, 1);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: atomic triggerStatus.runs snapshot wins over a stale operationList runs list (B1)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(8_500_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const oldBudget = budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0);
+  const currentBudget = budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 12 }, { tokens: 0 }, 0);
+  const currentRun = makeRun(probe, { runId: 'run-atomic', status: 'proposed', source: 'trigger', trigger: 'after_subject',
+    triggerId: 'trig-edit', usage: { available: true, inputTokens: 8, outputTokens: 4, totalTokens: 12 }, baseRevision: 1 });
+  const currentArmed = armedEdit({ lastRun: { runId: 'run-atomic', status: 'proposed' },
+    budget: { maxCalls: 5, maxTokens: 5000, callsUsed: 1, callsReserved: 0, tokensUsed: 12, tokensReserved: 0, remainingCalls: 4, remainingTokens: 4988 } });
+  const host = createFakeHost({ board, runs: [], budget: oldBudget, armed: [], pending: {}, pollTime: true });
+  let listCalls = 0;
+  const handler = async (request, signal) => {
+    if (request.action === 'operationList') {
+      listCalls += 1;
+      return { runs: [], budget: clone(oldBudget) };
+    }
+    if (request.action === 'triggerStatus') {
+      return { armed: [clone(currentArmed)], budget: clone(currentBudget), pending: { 'board-1': 1 }, runs: [clone(currentRun)] };
+    }
+    return host.handler(request, signal);
+  };
+  const { runtime, calls } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  const text = runtime.text();
+  assert.match(text, /触发运行 · after_subject/);
+  assert.match(text, /待审提案 · 1/);
+  assert.match(text, /调用 1\/5/);
+  assert.match(text, /token 12\/1000/);
+  assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
+  assert.ok(runtime.button('确认写回'));
+  assert.equal(listCalls, 1, 'atomic status read needs no consistency follow-up');
+  assert.equal(count(calls, 'triggerStatus'), 1);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: disconnect during an in-flight manual refresh clears busy and recovers after reconnect (B2)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(9_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const host = createFakeHost({
+    board, runs: [], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0),
+    armed: [armedEdit()], pending: {}, pollTime: true,
+  });
+  const gate = Promise.withResolvers();
+  let listCalls = 0;
+  const handler = async (request, signal) => {
+    if (request.action === 'operationList') {
+      listCalls += 1;
+      if (listCalls === 2) {
+        const snapshot = { runs: [], budget: clone(host.state.budget) };
+        await gate.promise;
+        return snapshot;
+      }
+      return { runs: clone(host.state.runs), budget: clone(host.state.budget) };
+    }
+    return host.handler(request, signal);
+  };
+  const { runtime, calls, session, connection } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  assert.equal(typeof connection.notify, 'function');
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(6); runtime.refresh();
+  assert.match(runtime.text(), /正在处理作业/);
+  assert.equal(runtime.button('刷新运行').props.disabled, true);
+
+  // The session reports DISCONNECTED while the manual read is still pending.
+  connection.notify();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('正在处理作业'), false, 'busy cleared on disconnect');
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  gate.resolve();
+  await flush(runtime);
+  assert.equal(listCalls, 2, 'late response after disconnect causes no new read');
+
+  // Reconnect through the session reload path; the panel must stay usable.
+  await session.reload();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('正在处理作业'), false, 'busy stays cleared after reconnect');
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  const afterReconnect = listCalls;
+  assert.equal(afterReconnect, 3, 'reconnect triggers one automatic reconcile');
+  host.state.runs = [makeRun(probe, { runId: 'run-fresh', status: 'proposed', source: 'trigger', trigger: 'after_subject',
+    triggerId: 'trig-edit', usage: { available: true, inputTokens: 2, outputTokens: 1, totalTokens: 3 }, baseRevision: 1 })];
+  host.state.budget = budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 3 }, { tokens: 0 }, 0);
+  host.state.pending = { 'board-1': 1 };
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await flush(runtime);
+  assert.equal(listCalls, afterReconnect + 1);
+  assert.match(runtime.text(), /待审提案 · 1/);
+  assert.match(runtime.text(), /调用 1\/5/);
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: disconnect during an in-flight action clears busy and its late response is not applied after reconnect (B2)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(9_500_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const startGate = Promise.withResolvers();
+  const host = createFakeHost({
+    board, runs: [], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0),
+    armed: [], pending: {}, pollTime: true,
+    extra: async (request, state) => {
+      if (request.action === 'operationStart') {
+        await startGate.promise;
+        const run = makeRun(probe, { runId: 'run-late', status: 'running', diff: [], usage: null, createdAt: 10 });
+        state.runs = [run];
+        return clone(run);
+      }
+      return undefined;
+    },
+  });
+  const { runtime, calls, session, connection } = await mountOperations(t, { board, handler: host.handler });
+  await flush(runtime);
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh(); await tick(4); runtime.refresh();
+  runtime.choose(runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型'), '0');
+  runtime.refresh();
+  const opConsent = () => runtime.all(node => node.type === 'input' && node.props.type === 'checkbox' && !('data-trigger-consent' in node.props))[0];
+  runtime.change(opConsent(), true); runtime.refresh();
+  assert.equal(runtime.click(runtime.button('开始运行')), true);
+  await tick(6); runtime.refresh();
+  assert.match(runtime.text(), /正在处理作业/);
+  assert.equal(runtime.button('刷新运行').props.disabled, true);
+
+  connection.notify();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('正在处理作业'), false, 'busy cleared on disconnect');
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+
+  // Reconnect before the old start resolves: the automatic reconcile sees an
+  // empty Host run list, then the stale start response arrives.
+  await session.reload();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('运行中'), false);
+  startGate.resolve();
+  await flush(runtime);
+  assert.equal(count(calls, 'operationStart'), 1);
+  assert.equal(runtime.text().includes('运行中'), false, 'late start response was ignored');
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  // Explicit refresh reads the authoritative Host state and shows the run.
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await flush(runtime);
+  assert.match(runtime.text(), /运行中/);
+  assert.match(runtime.text(), /run-late|触发运行|准备写回|分诊/);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: an UNCERTAIN proposal past expiresAt schedules no timer reads (B3)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(10_000_000);
+  const start = Number(Date.now());
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const uncertain = makeRun(probe, { runId: 'run-uncertain', expiresAt: start + 1_800_000, uncertain: true,
+    error: { code: 'UNCERTAIN', message: 'x' } });
+  const host = createFakeHost({
+    board, runs: [uncertain], budget: budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 20 }, { tokens: 0 }, 0),
+    armed: [armedEdit()], pending: { 'board-1': 1 }, pollTime: true,
+  });
+  const { runtime, calls } = await mountOperations(t, { board, handler: host.handler });
+  await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 1);
+  assert.equal(count(calls, 'triggerStatus'), 1);
+  assert.match(runtime.text(), /待审提案 · 1/);
+  // Move past the TTL in steps; a 1s retry timer would fire repeatedly.
+  for (let i = 0; i < 7; i++) { t.mock.timers.tick(300_000); await flush(runtime, 2); }
+  assert.equal(count(calls, 'operationList'), 1, 'uncertain proposals never arm the TTL timer');
+  assert.equal(count(calls, 'triggerStatus'), 1);
+  for (let i = 0; i < 5; i++) { t.mock.timers.tick(1000); await flush(runtime, 2); }
+  assert.equal(count(calls, 'operationList'), 1, 'no persistent 1Hz loop after expiry');
+  assert.equal(count(calls, 'triggerStatus'), 1);
+  assert.equal(count(calls, 'operationPoll'), 0);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: a normal proposed run past TTL is refreshed once, then bounded if the Host keeps it proposed (B3)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(11_000_000);
+  const start = Number(Date.now());
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const proposed = makeRun(probe, { runId: 'run-slow', expiresAt: start + 60_000 });
+  const host = createFakeHost({
+    board, runs: [proposed], budget: budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 5 }, { tokens: 0 }, 0),
+    armed: [], pending: { 'board-1': 1 }, pollTime: true,
+  });
+  const { runtime, calls, session } = await mountOperations(t, { board, handler: host.handler });
+  await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 1);
+  assert.equal(count(calls, 'triggerStatus'), 1);
+  t.mock.timers.tick(60_000 + 350); await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 2, 'one read at expiry');
+  assert.equal(count(calls, 'triggerStatus'), 2);
+  for (let i = 0; i < 5; i++) { t.mock.timers.tick(1000); await flush(runtime, 2); }
+  assert.equal(count(calls, 'operationList'), 2, 'no persistent 1s retry after the one attempt');
+  assert.equal(count(calls, 'triggerStatus'), 2);
+  // A later real state change (Board revision) still refreshes normally.
+  const tab = session.read().tabs[0];
+  assert.equal(tab.replaceBoard({ ...clone(board), revision: 2, updatedAt: 99 }), true);
+  await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 3);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('UX: reloading the model catalog after the operations set changes clears stale selection and consents', async t => {
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const host = createFakeHost({
+    board, runs: [], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0), armed: [], pending: {},
+  });
+  let modelSets = 0;
+  const { runtime, session } = await mountOperations(t, {
+    board, handler: host.handler,
+    ai: async () => {
+      modelSets += 1;
+      return { models: [{ provider: 'fake', model: 'model-a', name: 'Model A' }] };
+    },
+  });
+  await flush(runtime);
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh(); await tick(4); runtime.refresh();
+  const modelSelect = () => runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型');
+  runtime.choose(modelSelect(), '0'); runtime.refresh();
+  const opConsent = () => runtime.all(node => node.type === 'input' && node.props.type === 'checkbox' && !('data-trigger-consent' in node.props))[0];
+  const triggerConsent = () => runtime.find(node => node.type === 'input' && node.props['data-trigger-consent'] === 'after_subject');
+  runtime.change(opConsent(), true); runtime.refresh();
+  runtime.change(triggerConsent(), true); runtime.refresh();
+  assert.equal(modelSelect().props.value, '0');
+  assert.equal(opConsent().props.checked, true);
+  assert.equal(triggerConsent().props.checked, true);
+  assert.equal(modelSets, 1);
+
+  // A definition change adds a second operation, so the catalog effect reloads.
+  const next = clone(board);
+  next.revision = 2;
+  next.definition.operations.push({ ...clone(next.definition.operations[0]), key: 'triage_second', label: '第二次分诊' });
+  const tab = session.read().tabs[0];
+  assert.equal(tab.replaceBoard(next), true);
+  await flush(runtime);
+  assert.equal(modelSets, 2, 'catalog reloaded for the changed operations set');
+  assert.equal(modelSelect().props.value, '');
+  assert.equal(opConsent().props.checked, false);
+  assert.equal(triggerConsent().props.checked, false);
+  assert.equal(runtime.button('开始运行').props.disabled, true);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: far-future nextAt/expiresAt delays are clamped and only reconcile once actually due', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(12_000_000);
+  const now = Number(Date.now());
+  const far = now + 2147484947; // just past the 32-bit setTimeout maximum
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'periodic', label: '周期检查', operation: 'triage', on: { type: 'interval', seconds: 60 } },
+  ]);
+  const proposed = makeRun(probe, { runId: 'run-far', expiresAt: far });
+  const host = createFakeHost({
+    board, runs: [proposed], budget: budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 5 }, { tokens: 0 }, 0),
+    armed: [armedInterval({ nextAt: far })], pending: { 'board-1': 1 }, pollTime: true,
+  });
+  const { runtime, calls } = await mountOperations(t, { board, handler: host.handler });
+  await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 1);
+  assert.equal(count(calls, 'triggerStatus'), 1);
+
+  // At the clamped timer boundary neither deadline is due: no read, no 1ms storm.
+  t.mock.timers.tick(2147483647); await flush(runtime, 3);
+  assert.equal(count(calls, 'operationList'), 1);
+  assert.equal(count(calls, 'triggerStatus'), 1);
+  for (let i = 0; i < 5; i++) { t.mock.timers.tick(10); await flush(runtime, 2); }
+  assert.equal(count(calls, 'operationList'), 1, 'clamped re-arm never tight-loops');
+
+  // At the real deadline the Host expires the run and advances nextAt; one
+  // coalesced read picks both up.
+  host.state.runs = [makeRun(probe, { runId: 'run-far', status: 'expired', diff: [], expiresAt: far,
+    error: { code: 'TIMEOUT', message: 'x' } })];
+  host.state.armed = [armedInterval({ nextAt: far + 120_000 })];
+  host.state.pending = { 'board-1': 0 };
+  t.mock.timers.tick(5350); await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 2);
+  assert.equal(count(calls, 'triggerStatus'), 2);
+  assert.match(runtime.text(), /待审提案 · 0/);
+  const idle = listOf(calls).length;
+  t.mock.timers.tick(60_000); await flush(runtime, 2);
+  assert.equal(listOf(calls).length, idle);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: a Host nextAt that never advances is attempted at most three times, then stops polling', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(13_000_000);
+  const now = Number(Date.now());
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'periodic', label: '周期检查', operation: 'triage', on: { type: 'interval', seconds: 60 } },
+  ]);
+  // nextAt is already due but the Host keeps returning the same stale value.
+  const host = createFakeHost({
+    board, runs: [], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0),
+    armed: [armedInterval({ nextAt: now - 1000 })], pending: {}, pollTime: true,
+  });
+  const { runtime, calls } = await mountOperations(t, { board, handler: host.handler });
+  await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 1);
+  // First retry fires after 1s; the Host still reports the same nextAt.
+  for (let i = 0; i < 6; i++) { t.mock.timers.tick(1000); await flush(runtime, 3); }
+  assert.equal(count(calls, 'operationList'), 4, 'initial read + 3 bounded attempts');
+  assert.equal(count(calls, 'triggerStatus'), 4);
+  const afterBound = listOf(calls).length;
+  t.mock.timers.tick(60_000); await flush(runtime, 2);
+  assert.equal(listOf(calls).length, afterBound, 'no timer remains after the bounded attempts');
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: a mixed two-read snapshot triggers one bounded follow-up reconcile until pending matches visible runs (B1)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(14_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const oldBudget = budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0);
+  const newBudget = budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 12 }, { tokens: 0 }, 0);
+  const currentRun = makeRun(probe, { runId: 'run-mixed', status: 'proposed', source: 'trigger', trigger: 'after_subject',
+    triggerId: 'trig-edit', usage: { available: true, inputTokens: 8, outputTokens: 4, totalTokens: 12 }, baseRevision: 1 });
+  const currentArmed = armedEdit({ lastRun: { runId: 'run-mixed', status: 'proposed' },
+    budget: { maxCalls: 5, maxTokens: 5000, callsUsed: 1, callsReserved: 0, tokensUsed: 12, tokensReserved: 0, remainingCalls: 4, remainingTokens: 4988 } });
+  const host = createFakeHost({ board, runs: [], budget: oldBudget, armed: [], pending: {}, pollTime: true });
+  let listCalls = 0;
+  const handler = async (request, signal) => {
+    if (request.action === 'operationList') {
+      listCalls += 1;
+      // First read is the stale side of a mixed snapshot; later reads are fresh.
+      if (listCalls === 1) return { runs: [], budget: clone(oldBudget) };
+      return { runs: [clone(currentRun)], budget: clone(newBudget) };
+    }
+    if (request.action === 'triggerStatus') {
+      // Older-shape Host without runs: pending is updated but operationList lags.
+      return { armed: [clone(currentArmed)], budget: clone(newBudget), pending: { 'board-1': 1 } };
+    }
+    return host.handler(request, signal);
+  };
+  const { runtime, calls } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  assert.equal(listCalls, 2, 'mismatch triggered exactly one follow-up read');
+  assert.equal(count(calls, 'operationList'), 2);
+  assert.equal(count(calls, 'triggerStatus'), 2);
+  const text = runtime.text();
+  assert.match(text, /触发运行 · after_subject/);
+  assert.match(text, /待审提案 · 1/);
+  assert.match(text, /调用 1\/5/);
+  assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
+  assert.ok(runtime.button('确认写回'), 'proposal matching the pending count is visible');
+  const after = listOf(calls).length;
+  t.mock.timers.tick(60_000); await flush(runtime, 2);
+  assert.equal(listOf(calls).length, after, 'consistent snapshot ends reconciliation');
+  assert.equal(runtime.stats().loopDetected, false);
+});
