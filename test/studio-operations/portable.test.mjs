@@ -66,6 +66,10 @@ test('unsupported capability versions, triggers, credential fields and script/UR
     operation => { operation.tools = ['read']; },
     operation => { operation.instruction = 'http://example.test'; },
     operation => { operation.instruction = 'javascript:alert(1)'; },
+    operation => { operation.instruction = '参考 //evil.example/path'; },
+    operation => { operation.instruction = '读取 /etc/passwd'; },
+    operation => { operation.instruction = '访问 www.example.com'; },
+    operation => { operation.instruction = 'api_key=SECRET-PLACEHOLDER'; },
   ]) {
     const bad = clone(probe.definition);
     patch(bad.operations[0]);

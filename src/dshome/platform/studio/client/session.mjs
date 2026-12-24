@@ -441,6 +441,16 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       key, id: () => requestedId, read: () => s,
       subscribe: fn => { subscribe.add(fn); return () => subscribe.delete(fn); },
       set, fail, run, poll, confirm, interrupt, stop, reset, binding, preflight, clearPreflight,
+      // An operation confirm is a successful Board write. Replace the tab's
+      // local draft state with the same clean snapshot used after an ordinary
+      // save, so no superseded changes, trial or edit UI can linger and be
+      // replayed against the newer revision.
+      replaceBoard(board, notice = 'Saved') {
+        if (closed || disposed || !board?.id) return false;
+        clearLease();
+        fresh({ ...saved(board), notice });
+        return true;
+      },
       cancelRefresh: instance => leaveRefresh(instance, true),
       editRefresh: instance => leaveRefresh(instance, false),
       close: () => close(tab),

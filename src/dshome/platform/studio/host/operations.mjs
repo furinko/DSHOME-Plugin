@@ -161,6 +161,12 @@ export function createOperations(ports, options = {}) {
   }
   function cancelRun(run, status, code) {
     if (!run || !ACTIVE.has(run.status)) return;
+    // An uncertain confirmation may already have reached storage. Its diff and
+    // deadline are no longer ours to expire: only a receipt lookup with the
+    // original requestId can settle the proposal. Internal lifecycle paths
+    // (expiry, disconnect, revocation, archive/purge, dispose) must not erase
+    // that bookkeeping or turn it into a harmless-looking terminal state.
+    if (run.uncertain || run.confirming) return;
     const wasRunning = run.status === 'running';
     clearTimers(run);
     detachPeer(run);
@@ -304,12 +310,51 @@ export function createOperations(ports, options = {}) {
     check(board.archived !== true, 'INVALID', '工作台已归档，只读。请先恢复（取消归档）后再运行作业。');
     return board;
   }
+  // The caller must invoke this immediately before recording the admitted runs,
+  // with no await between the check and the reservation. JavaScript turns then
+  // form one synchronous critical section: concurrent starts resumed from
+  // authorizeModel can only look at the capacity/budget left by earlier ones.
+  function checkAdmission(id, count) {
+    pruneHour();
+    pruneRuns();
+    const pending = [...runs.values()].filter(run => ACTIVE.has(run.status));
+    check(pending.length + count <= opt.maxPendingPerHost &&
+      pending.filter(run => run.boardId === id).length + count <= opt.maxPendingPerBoard,
+    'CAPACITY', '待处理或待审提案较多，请先确认、丢弃或停止已有作业。');
+    check(hour.length + count <= opt.maxRunsPerHour && hourChars() < opt.maxOutputCharsPerHour,
+      'OVER_BUDGET');
+  }
   async function start(r, access) {
     check(!disposed, 'CANCELLED');
     const authorized = () => !disposed && access.authorized();
     check(authorized(), 'CANCELLED');
     const rowIds = r.action === 'operationBatch' ? r.rowIds : [r.rowId];
     check(rowIds.length <= opt.maxBatch, 'CAPACITY');
+    // Cheap pre-checks stay outside the routing call only to avoid model
+    // discovery for clearly invalid or already-full requests. They are not the
+    // admission decision; admission is repeated synchronously after all awaits.
+    checkAdmission(r.id, rowIds.length);
+    const firstBoard = await readBoard(r.id, r.expectedRevision, authorized);
+    const first = operationOf(firstBoard, r.operation, rowIds[0]);
+    const firstEvaluated = ports.evaluate(first.definition, firstBoard.data);
+    for (const rowId of rowIds) {
+      operationOf(firstBoard, r.operation, rowId);
+      if (first.operation.when !== undefined) {
+        check(ports.operationEnabled instanceof Function, 'UNAVAILABLE');
+        check(ports.operationEnabled(firstEvaluated, r.operation, rowId), 'INVALID', '当前记录不满足作业条件。');
+      }
+    }
+    if (typeof ports.authorizeModel !== 'function') throw problem('UNAVAILABLE', '当前环境缺少模型服务。');
+    const routeSignal = AbortSignal.any([access.signal, AbortSignal.timeout(opt.routeTimeoutMs)].filter(Boolean));
+    try { await ports.authorizeModel({ provider: r.provider, model: r.model }, routeSignal); }
+    catch (error) {
+      if (access.signal?.aborted) throw problem('CANCELLED');
+      throw routeProblem(error);
+    }
+    check(authorized(), 'CANCELLED');
+    // Routing awaits provider discovery, during which the Board can change and
+    // other starts can finish. Re-read the exact expected revision, revalidate
+    // the declaration/row conditions, and only then admit in one sync turn.
     const board = await readBoard(r.id, r.expectedRevision, authorized);
     const { definition, operation } = operationOf(board, r.operation, rowIds[0]);
     const evaluated = ports.evaluate(definition, board.data);
@@ -320,34 +365,17 @@ export function createOperations(ports, options = {}) {
         check(ports.operationEnabled(evaluated, r.operation, rowId), 'INVALID', '当前记录不满足作业条件。');
       }
     }
-    pruneHour();
-    pruneRuns();
-    const pending = [...runs.values()].filter(run => ACTIVE.has(run.status));
-    check(pending.length + rowIds.length <= opt.maxPendingPerHost &&
-      pending.filter(run => run.boardId === r.id).length + rowIds.length <= opt.maxPendingPerBoard,
-    'CAPACITY', '待处理或待审提案较多，请先确认、丢弃或停止已有作业。');
-    check(hour.length + rowIds.length <= opt.maxRunsPerHour && hourChars() < opt.maxOutputCharsPerHour,
-      'OVER_BUDGET');
-    if (typeof ports.authorizeModel !== 'function') throw problem('UNAVAILABLE', '当前环境缺少模型服务。');
-    const routeSignal = AbortSignal.any([access.signal, AbortSignal.timeout(opt.routeTimeoutMs)].filter(Boolean));
-    try { await ports.authorizeModel({ provider: r.provider, model: r.model }, routeSignal); }
-    catch (error) {
-      if (access.signal?.aborted) throw problem('CANCELLED');
-      throw routeProblem(error);
-    }
-    check(authorized(), 'CANCELLED');
+    checkAdmission(r.id, rowIds.length);
     const now = Date.now();
-    const created = [];
-    for (const rowId of rowIds) {
-      const slot = { at: now, chars: 0 };
-      hour.push(slot);
+    const slots = rowIds.map(() => ({ at: now, chars: 0 }));
+    const created = rowIds.map((rowId, index) => {
       const run = {
         runId: randomUUID(), boardId: r.id, operation: r.operation, rowId,
         baseRevision: r.expectedRevision, provider: r.provider, model: r.model,
         peer: access.peer, owner: access.owner ?? (() => true),
         status: 'queued', createdAt: now, updatedAt: now, elapsedMs: 0,
         events: [], diff: [], error: null, controller: new AbortController(),
-        budgetSlot: slot,
+        budgetSlot: slots[index],
         limits: {
           timeoutMs: Math.min(operation.limits?.timeoutMs ?? OL.timeoutMsDefault, opt.runTimeoutMs),
           maxOutputChars: Math.min(operation.limits?.maxOutputChars ?? OL.outputCharsDefault, opt.maxOutputChars),
@@ -358,9 +386,15 @@ export function createOperations(ports, options = {}) {
         run.peer.addEventListener('abort', run.onPeerAbort, { once: true });
       }
       event(run, 'queued');
+      return run;
+    });
+    // No await in this loop: slot reservation, run registration and queue
+    // insertion are the single synchronous admission commit.
+    for (let index = 0; index < created.length; index++) {
+      const run = created[index];
+      hour.push(slots[index]);
       runs.set(run.runId, run);
       queue.push(run.runId);
-      created.push(run);
     }
     pump();
     return r.action === 'operationBatch' ? { runs: created.map(snapshot) } : snapshot(created[0]);
@@ -374,7 +408,7 @@ export function createOperations(ports, options = {}) {
     check(!disposed, 'CANCELLED');
     const run = lookup(r.runId, access);
     if (ACTIVE.has(run.status)) {
-      if (run.uncertain) {
+      if (run.uncertain || run.confirming) {
         // A previous write may have reached storage. Do not erase its receipt
         // bookkeeping; the caller must verify the receipt instead of stopping.
         throw problem('UNCERTAIN');
@@ -386,7 +420,7 @@ export function createOperations(ports, options = {}) {
   function discard(r, access) {
     check(!disposed, 'CANCELLED');
     const run = lookup(r.runId, access);
-    if (run.uncertain) throw problem('UNCERTAIN');
+    if (run.uncertain || run.confirming) throw problem('UNCERTAIN');
     if (run.status === 'confirmed') throw problem('STALE', '已写回的作业不能丢弃。');
     if (ACTIVE.has(run.status)) cancelRun(run, 'discarded');
     return snapshot(run);
@@ -427,10 +461,14 @@ export function createOperations(ports, options = {}) {
       return receipt;
     }
     check(list.every(run => run.status === 'proposed'), 'STALE', '只有待审提案可以确认写回。');
+    check(!list.some(run => run.confirming), 'UNCERTAIN');
     const uncertain = list.filter(run => run.uncertain);
     if (uncertain.length) {
-      check(uncertain.length === list.length && list.every(run => run.uncertain.requestId === r.requestId &&
-        run.uncertain.expectedRevision === r.expectedRevision), 'UNCERTAIN');
+      // The receipt namespace is the requestId. A caller may have reloaded the
+      // Board and now know a newer revision; that must not prevent it from
+      // settling this exact prior write. Different requestIds never look up,
+      // and this branch never invokes store edit.
+      check(uncertain.length === list.length && list.every(run => run.uncertain.requestId === r.requestId), 'UNCERTAIN');
       const receipt = await ports.store.run({ action: 'receipt', requestId: r.requestId }, canAccess);
       if (receipt && receipt.id === list[0].boardId) {
         for (const run of list) {
@@ -465,6 +503,7 @@ export function createOperations(ports, options = {}) {
       action: 'edit', id: list[0].boardId, expectedRevision: r.expectedRevision,
       requestId: r.requestId, actions,
     };
+    for (const run of list) run.confirming = r.requestId;
     try {
       const board = await ports.store.run(request, canWrite);
       if (!canAccess()) {
@@ -495,6 +534,11 @@ export function createOperations(ports, options = {}) {
       // STALE / INVALID / CAPACITY / DENIED without a write: the Board and the
       // proposal stay as they were so the user can review and decide again.
       throw error;
+    } finally {
+      // A slow store edit can outlive the proposal TTL or a peer action. The
+      // confirming guard keeps the proposal alive and its diff intact until
+      // this attempt either becomes confirmed, uncertain, or definitively fails.
+      for (const run of list) if (run.confirming === r.requestId) delete run.confirming;
     }
   }
   function run(request, access) {
@@ -524,7 +568,17 @@ export function createOperations(ports, options = {}) {
     disposed = true;
     clearInterval(monitor);
     for (const run of [...runs.values()]) {
-      if (ACTIVE.has(run.status)) cancelRun(run, 'cancelled', 'CANCELLED');
+      if (!ACTIVE.has(run.status)) continue;
+      if (run.uncertain || run.confirming) {
+        // The host is gone, so no receipt can be checked through it. Release
+        // timer/listener references without erasing an uncertain proposal's
+        // diff, uncertainty flag or error if inspected before disposal finishes.
+        clearTimers(run);
+        detachPeer(run);
+        run.controller.abort();
+      } else {
+        cancelRun(run, 'cancelled', 'CANCELLED');
+      }
     }
   }
   const monitor = setInterval(() => {

@@ -325,6 +325,95 @@ test('XSS-looking proposal text renders as literal text nodes, never as HTML ele
   assert.equal(runtime.all(node => node.props && Object.hasOwn(node.props, 'dangerouslySetInnerHTML')).length, 0);
 });
 
+test('UNCERTAIN confirmation retries with the original requestId and resolves through the receipt', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  const updated = clone(board);
+  updated.revision = 2;
+  updated.data.tickets[0] = { ...updated.data.tickets[0], ...probe.output };
+  const run = makeRun(probe);
+  let confirms = 0;
+  const { runtime, calls } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [] };
+    if (request.action === 'operationStart') return run;
+    if (request.action === 'operationConfirm') {
+      confirms++;
+      if (confirms === 1) throw Object.assign(Error('write result unknown'), { code: 'UNCERTAIN' });
+      return updated;
+    }
+  });
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh();
+  await chooseModelAndConsent(runtime);
+  runtime.click(runtime.button('开始运行'));
+  await tick(); runtime.refresh();
+  assert.equal(runtime.click(runtime.button('确认写回')), true);
+  await tick(); runtime.refresh();
+  assert.match(runtime.text(), /UNCERTAIN/);
+  assert.equal(calls.filter(call => call.action === 'operationConfirm').length, 1);
+  // Still proposed and reviewable: the retry is the receipt check for the same write.
+  assert.match(runtime.text(), /字段差异提案/);
+  assert.equal(runtime.button('确认写回').props.disabled, false);
+  assert.equal(runtime.click(runtime.button('确认写回')), true);
+  await tick(); runtime.refresh();
+  const confirmCalls = calls.filter(call => call.action === 'operationConfirm');
+  assert.equal(confirmCalls.length, 2);
+  assert.equal(confirmCalls[1].requestId, confirmCalls[0].requestId);
+  assert.equal(confirmCalls[1].expectedRevision, 1);
+  assert.match(runtime.text(), /已确认写回/);
+  assert.match(runtime.text(), / · v2/);
+  assert.equal(runtime.button('确认写回'), undefined);
+});
+
+test('dirty Desk blocks operation confirmation and a successful confirmation replaces local draft state cleanly', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  const updated = clone(board);
+  updated.revision = 2;
+  updated.data.tickets[0] = { ...updated.data.tickets[0], ...probe.output };
+  const run = makeRun(probe);
+  const { runtime, calls, session } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [run] };
+    if (request.action === 'operationConfirm') return updated;
+  });
+  // The initial operationList effect is not executed by this harness; load the
+  // pending proposal through the explicit refresh button.
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(); runtime.refresh();
+  assert.ok(runtime.button('确认写回'));
+  const tab = session.read().tabs[0];
+  const change = { type: 'edit', table: 'tickets', id: 'T1', field: 'subject', value: 'unsaved local edit' };
+  tab.set({ changes: [change] });
+  runtime.refresh();
+  assert.equal(runtime.button('确认写回').props.disabled, true);
+  assert.equal(runtime.click(runtime.button('确认写回')), false);
+  await tick(); runtime.refresh();
+  assert.equal(calls.filter(call => call.action === 'operationConfirm').length, 0);
+  assert.equal(tab.read().changes.length, 1);
+  assert.equal(tab.read().data.tickets[0].subject, probe.data.tickets[0].subject);
+
+  // Clear the dirty state so the click itself is allowed. Simulate a local
+  // draft appearing while the confirm RPC is in flight: the successful
+  // response must replace it with the clean saved snapshot, not leave a stale
+  // change list to replay on the next save.
+  tab.set({ changes: [] });
+  runtime.refresh();
+  assert.equal(runtime.button('确认写回').props.disabled, false);
+  assert.equal(runtime.click(runtime.button('确认写回')), true);
+  tab.set({ changes: [change], trial: clone(probe.data), form: { ...tab.read().form, modified: true } });
+  await tick(); runtime.refresh();
+  assert.equal(calls.filter(call => call.action === 'operationConfirm').length, 1);
+  const after = tab.read();
+  assert.equal(after.board.revision, 2);
+  assert.equal(after.data.tickets[0].category, 'account');
+  assert.deepEqual(after.changes, []);
+  assert.equal(after.trial, null);
+  assert.equal(after.form.modified, undefined);
+  assert.deepEqual(after.ui, {});
+  assert.match(runtime.text(), /已确认写回/);
+  assert.equal(runtime.button('确认写回'), undefined);
+});
+
 test('pure v3 boards render no operations panel or entry buttons', async t => {
   const runtime = createRuntime();
   const { api } = baseApi([]);

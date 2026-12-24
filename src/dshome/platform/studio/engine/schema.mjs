@@ -1,10 +1,14 @@
 import { ENGINE_LIMITS as L, decimalAxis, ensure, finite, integer, key, line, list, own, shape, snapshot, unique, validScalar } from './guard.mjs';
 import { compatible, compile, notation, typeOf } from './expression.mjs';
 import { validateCanvas } from '../canvas/index.mjs';
-import { OPERATION_LIMITS as O } from './capabilities.mjs';
+import { OPERATION_LIMITS as O, CAPABILITIES as C } from './capabilities.mjs';
+import { hasInvisibleText, hasLocalPathOrUrl, hasScriptOrCredential } from './text-guard.mjs';
 
-const viewKinds = ['table','form','detail','metrics','chart','board','list','text','controls','extension'];
-const fieldKinds = ['number','text','longtext','richtext','boolean','date','enum'];
+// Read the schema vocabulary from the capability manifest instead of keeping a
+// second list that could silently drift from workbench_capabilities/ENGINE_GUIDE.
+const viewKinds = C.viewKinds;
+const fieldKinds = C.fieldKinds;
+const allowedExtensions = new Set(C.extensions.map(item => `${item.key}@${item.version}`));
 function flag(item, prop, path) {
   if (own(item,prop)) ensure(typeof item[prop] === 'boolean',`${path}.${prop}`,'须为布尔值');
 }
@@ -75,8 +79,8 @@ export function fieldHardChars(field) {
 function instructionText(value, path) {
   ensure(typeof value === 'string' && value.trim().length > 0 && value.length <= O.instructionChars,
     path, `作业指令须为 1–${O.instructionChars} 字的非空纯文本`);
-  ensure(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value), path, '作业指令含不可见控制符');
-  ensure(!/(?:https?|file|javascript|vbscript|data)\s*:|[a-z]:[\\/]|\\\\/iu.test(value),
+  ensure(!hasInvisibleText(value), path, '作业指令含不可见控制符或无效编码');
+  ensure(!hasLocalPathOrUrl(value, { bareDomains: true }) && !hasScriptOrCredential(value),
     path, '作业指令不得包含 URL、脚本或本机路径');
 }
 
@@ -109,7 +113,7 @@ export function build(input) {
   const extensions = indexed(definition.extensions === undefined ? [] : definition.extensions,'extensions',16,0);
   for (const ext of extensions.values()) {
     shape(ext,['key','version'],'extensions');
-    ensure((ext.key === 'canvas' && ext.version === 1) || (ext.key === 'operations' && ext.version === 1),
+    ensure(allowedExtensions.has(`${ext.key}@${ext.version}`),
       'extensions','未安装所需的受信扩展或版本','EXTENSION');
   }
   const columns = new Map(), order = [], scans = new Map(), units = {};

@@ -481,6 +481,141 @@ test('queue, per-board concurrency, pending limits and hourly budget are bounded
     error => error.code === 'STALE');
 });
 
+function gatedDiscovery(answer) {
+  const fake = fakeLlm(answer);
+  const gates = [];
+  let holding = true;
+  fake.llm.listModels = async provider => {
+    if (holding) {
+      const gate = Promise.withResolvers();
+      gates.push(gate);
+      await gate.promise;
+    }
+    return [{ id: 'model-a', name: 'A', provider }];
+  };
+  return {
+    fake, gates,
+    release() {
+      holding = false;
+      for (const gate of gates) gate.resolve();
+    },
+  };
+}
+
+async function releaseWhenReserved(gating, count) {
+  const deadline = Date.now() + 2000;
+  while (gating.gates.length < count && Date.now() < deadline) await delay(2);
+  assert.equal(gating.gates.length, count, 'every request should reach model discovery');
+  gating.release();
+}
+
+async function waitProposed(host, runs) {
+  const deadline = Date.now() + 3000;
+  let latest = [];
+  while (Date.now() < deadline) {
+    latest = await Promise.all(runs.map(run => host.run({ action: 'operationPoll', runId: run.runId })));
+    if (latest.every(run => run.status === 'proposed')) return latest;
+    await delay(2);
+  }
+  return latest;
+}
+
+test('concurrent starts cannot exceed the per-board pending limit after gated model discovery', async t => {
+  const probe = feedbackProbe();
+  const gating = gatedDiscovery(probe.output);
+  const { fake } = gating;
+  const { host } = hostFor(t, { llm: fake.llm });
+  const board = await createBoard(host, probe.definition, probe.data, 'concurrent-start');
+  const pending = Array.from({ length: 10 }, () => host.run(operationStart(probe, board)));
+  await releaseWhenReserved(gating, 10);
+  const settled = await Promise.allSettled(pending);
+  const accepted = settled.filter(item => item.status === 'fulfilled').map(item => item.value);
+  const rejected = settled.filter(item => item.status === 'rejected').map(item => item.reason);
+  assert.equal(accepted.length, 4);
+  assert.deepEqual(rejected.map(error => error.code), Array(6).fill('CAPACITY'));
+  const proposed = await waitProposed(host, accepted);
+  assert.ok(proposed.every(run => run.status === 'proposed'));
+  assert.equal(fake.calls.length, 4, 'rejected starts never reach the model completion');
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.length, 4);
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, 1);
+});
+
+test('concurrent batches are admitted atomically against per-board, per-host and hourly limits', async t => {
+  const probe = feedbackProbe();
+  const rowIds = Array.from({ length: 8 }, (_, index) => `R${index + 1}`);
+  const data = { tickets: rowIds.map(id => ({ ...probe.data.tickets[0], _id: id })) };
+  const batch = board => ({ action: 'operationBatch', id: board.id, expectedRevision: 1,
+    operation: 'triage', rowIds, provider: 'fake', model: 'model-a', consent: true });
+
+  // A raised per-board cap of five lets two concurrent two-row batches (four
+  // pending rows) fit while the third batch must be rejected atomically.
+  const perBoard = gatedDiscovery(probe.output);
+  const hb = hostFor(t, { llm: perBoard.fake.llm, options: { operations: { maxPendingPerBoard: 5, maxPendingPerHost: 100 } } });
+  const bb = await createBoard(hb.host, probe.definition, data, 'batch-cap-board');
+  const small = { ...batch(bb), rowIds: rowIds.slice(0, 2) };
+  const pendingBoard = Array.from({ length: 3 }, () => hb.host.run(small));
+  await releaseWhenReserved(perBoard, 3);
+  const boardSettled = await Promise.allSettled(pendingBoard);
+  assert.equal(boardSettled.filter(item => item.status === 'fulfilled').length, 2);
+  assert.deepEqual(boardSettled.filter(item => item.status === 'rejected').map(item => item.reason.code),
+    ['CAPACITY']);
+  const acceptedBoard = boardSettled.filter(item => item.status === 'fulfilled').flatMap(item => item.value.runs);
+  await waitProposed(hb.host, acceptedBoard);
+  assert.equal(perBoard.fake.calls.length, 4);
+  assert.equal((await hb.host.run({ action: 'operationList', id: bb.id })).runs.length, 4);
+
+  // Host cap 32 with per-board caps raised: five concurrent eight-row batches
+  // reserve 40 rows in total, so exactly four batches (32 rows) may be queued.
+  const perHost = gatedDiscovery(probe.output);
+  const hh = hostFor(t, { llm: perHost.fake.llm,
+    options: { operations: { maxPendingPerBoard: 64, maxPendingPerHost: 32, maxRunsPerHour: 100 } } });
+  const boards = [];
+  for (let i = 0; i < 5; i++) boards.push(await createBoard(hh.host, probe.definition, data, `batch-cap-host-${i}`));
+  const pendingHost = boards.map(board => hh.host.run(batch(board)));
+  await releaseWhenReserved(perHost, 5);
+  const hostSettled = await Promise.allSettled(pendingHost);
+  const acceptedBatches = hostSettled.filter(item => item.status === 'fulfilled').map(item => item.value.runs);
+  assert.equal(acceptedBatches.length, 4);
+  assert.equal(acceptedBatches.flat().length, 32);
+  assert.deepEqual(hostSettled.filter(item => item.status === 'rejected').map(item => item.reason.code), ['CAPACITY']);
+  await waitProposed(hh.host, acceptedBatches.flat());
+  assert.equal(perHost.fake.calls.length, 32);
+
+  // Hourly run budget is reserved in the same synchronous admission turn.
+  const hourly = gatedDiscovery(probe.output);
+  const hh2 = hostFor(t, { llm: hourly.fake.llm, options: { operations: { maxRunsPerHour: 2 } } });
+  const hourlyBoard = await createBoard(hh2.host, probe.definition, probe.data, 'concurrent-budget');
+  const pendingHour = Array.from({ length: 6 }, () => hh2.host.run(operationStart(probe, hourlyBoard)));
+  await releaseWhenReserved(hourly, 6);
+  const hourSettled = await Promise.allSettled(pendingHour);
+  const hourAccepted = hourSettled.filter(item => item.status === 'fulfilled').map(item => item.value);
+  assert.equal(hourAccepted.length, 2);
+  assert.deepEqual(hourSettled.filter(item => item.status === 'rejected').map(item => item.reason.code),
+    Array(4).fill('OVER_BUDGET'));
+  await waitProposed(hh2.host, hourAccepted);
+  assert.equal(hourly.fake.calls.length, 2);
+  assert.equal((await hh2.host.run({ action: 'operationList', id: hourlyBoard.id })).runs.length, 2);
+});
+
+test('a Board revision changed while routing is rechecked and queues no stale run', async t => {
+  const probe = feedbackProbe();
+  const gating = gatedDiscovery(probe.output);
+  const { fake, gates } = gating;
+  const { host } = hostFor(t, { llm: fake.llm });
+  const board = await createBoard(host, probe.definition, probe.data, 'route-revision');
+  const start = host.run(operationStart(probe, board));
+  const deadline = Date.now() + 2000;
+  while (gates.length < 1 && Date.now() < deadline) await delay(2);
+  assert.equal(gates.length, 1);
+  const edited = await host.run({ action: 'edit', id: board.id, expectedRevision: 1, requestId: 'edit-during-route',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: 'changed during route' }] });
+  assert.equal(edited.revision, 2);
+  gates[0].resolve();
+  await assert.rejects(start, error => error.code === 'STALE');
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.length, 0);
+  assert.equal(fake.calls.length, 0);
+});
+
 test('write outcome UNCERTAIN is resolved by receipt lookup on same requestId, never by blind retry', async t => {
   const probe = feedbackProbe();
   const storageDomain = memory();
@@ -533,6 +668,143 @@ test('write outcome UNCERTAIN is resolved by receipt lookup on same requestId, n
   assert.equal(resolved.revision, 2);
   assert.equal(resolved.data.tickets[0].category, 'account');
   assert.equal(editCalls, 1);
+  assert.equal((await controller.run({ action: 'operationPoll', runId: run.runId })).status, 'confirmed');
+});
+
+test('UNCERTAIN proposal survives TTL expiry with diff intact and still resolves only by its original receipt; ordinary proposals still expire', async t => {
+  const probe = feedbackProbe();
+  const storageDomain = memory();
+  const realStore = createStore(storageDomain);
+  let editCalls = 0, firstWriteUncertain = true;
+  const store = {
+    ...realStore,
+    run(input, authorized) {
+      if (input.action === 'edit') {
+        editCalls++;
+        if (input.requestId === 'uncertain-ttl-1' && firstWriteUncertain) {
+          firstWriteUncertain = false;
+          return realStore.run(input, authorized).then(() => {
+            throw Object.assign(Error('write result unknown'), { code: 'UNCERTAIN' });
+          });
+        }
+      }
+      return realStore.run(input, authorized);
+    },
+  };
+  const fake = fakeLlm(probe.output);
+  const controller = createController({
+    store, prepareRevision, evaluate, operationEnabled,
+    importPackage, exportPackage, previewUpgrade, composeDefinitions,
+    openSources, bindDraft, inspectBinding,
+    hasProvider: id => id === 'fake',
+    authorizeModel: async route => select(await catalog(fake.llm), route),
+    preflight: async () => ({ ok: true }),
+    make: async () => { throw Error('unused'); },
+    completeOperation: (route, request) => completeText(fake.llm, route, request),
+  }, { operations: { proposalTtlMs: 80, monitorMs: 10 } });
+  t.after(() => controller.dispose());
+  const board = await createBoard(controller, probe.definition, probe.data, 'uncertain-ttl-board');
+  const run = await controller.run(operationStart(probe, board));
+  await waitRun(controller, run.runId);
+  await assert.rejects(controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 1, requestId: 'uncertain-ttl-1' }),
+    error => error.code === 'UNCERTAIN');
+  assert.equal(editCalls, 1);
+  // Both the proposal timer and the lifecycle monitor run past the TTL.
+  await delay(180);
+  const afterTtl = await controller.run({ action: 'operationPoll', runId: run.runId });
+  assert.equal(afterTtl.status, 'proposed');
+  assert.equal(afterTtl.uncertain, true);
+  assert.equal(afterTtl.error.code, 'UNCERTAIN');
+  assert.equal(afterTtl.diff.length, 3);
+  assert.equal(editCalls, 1);
+  // A different requestId cannot look up or issue a write while uncertain.
+  await assert.rejects(controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 1, requestId: 'uncertain-ttl-2' }),
+    error => error.code === 'UNCERTAIN');
+  assert.equal(editCalls, 1);
+  // Even after a reload exposed the landed revision, the original requestId
+  // settles the proposal by receipt without another edit.
+  const landed = await controller.run({ action: 'get', id: board.id });
+  assert.equal(landed.revision, 2);
+  const resolved = await controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: landed.revision,
+    requestId: 'uncertain-ttl-1' });
+  assert.equal(resolved.revision, 2);
+  assert.equal(editCalls, 1);
+  assert.equal((await controller.run({ action: 'operationPoll', runId: run.runId })).status, 'confirmed');
+
+  // A normal proposal must still expire on the same configured TTL and can
+  // never be confirmed afterwards.
+  const second = await controller.run(operationStart(probe, landed));
+  const secondProposed = await waitRun(controller, second.runId);
+  assert.equal(secondProposed.status, 'proposed');
+  assert.equal(secondProposed.diff.length, 3);
+  await delay(180);
+  const expired = await controller.run({ action: 'operationPoll', runId: second.runId });
+  assert.equal(expired.status, 'expired');
+  assert.deepEqual(expired.diff, []);
+  assert.equal(expired.error.code, 'TIMEOUT');
+  await assert.rejects(controller.run({ action: 'operationConfirm', runId: second.runId, expectedRevision: 2, requestId: 'expired-ttl-1' }),
+    error => error.code === 'STALE');
+  assert.equal(editCalls, 1);
+});
+
+test('a slow store edit that becomes UNCERTAIN cannot be expired, stopped or discarded while in flight', async t => {
+  const probe = feedbackProbe();
+  const storageDomain = memory();
+  const realStore = createStore(storageDomain);
+  let slowEdits = 0;
+  const store = {
+    ...realStore,
+    run(input, authorized) {
+      if (input.action === 'edit' && input.requestId === 'slow-uncertain-1') {
+        slowEdits++;
+        return realStore.run(input, authorized).then(async () => {
+          await delay(220);
+          throw Object.assign(Error('write result unknown'), { code: 'UNCERTAIN' });
+        });
+      }
+      return realStore.run(input, authorized);
+    },
+  };
+  const fake = fakeLlm(probe.output);
+  const controller = createController({
+    store, prepareRevision, evaluate, operationEnabled,
+    importPackage, exportPackage, previewUpgrade, composeDefinitions,
+    openSources, bindDraft, inspectBinding,
+    hasProvider: id => id === 'fake',
+    authorizeModel: async route => select(await catalog(fake.llm), route),
+    preflight: async () => ({ ok: true }),
+    make: async () => { throw Error('unused'); },
+    completeOperation: (route, request) => completeText(fake.llm, route, request),
+  }, { operations: { proposalTtlMs: 40, monitorMs: 10 } });
+  t.after(() => controller.dispose());
+  const board = await createBoard(controller, probe.definition, probe.data, 'slow-uncertain-board');
+  const run = await controller.run(operationStart(probe, board));
+  await waitRun(controller, run.runId);
+  const flight = controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 1,
+    requestId: 'slow-uncertain-1' });
+  const deadline = Date.now() + 1000;
+  while (slowEdits === 0 && Date.now() < deadline) await delay(2);
+  assert.equal(slowEdits, 1);
+  // The edit has landed, the response is deliberately slow, and the proposal
+  // TTL passes while the confirmation is still waiting.
+  const landed = await controller.run({ action: 'get', id: board.id });
+  assert.equal(landed.revision, 2);
+  await delay(90);
+  await assert.rejects(controller.run({ action: 'operationStop', runId: run.runId }), error => error.code === 'UNCERTAIN');
+  await assert.rejects(controller.run({ action: 'operationDiscard', runId: run.runId }), error => error.code === 'UNCERTAIN');
+  const midway = await controller.run({ action: 'operationPoll', runId: run.runId });
+  assert.equal(midway.status, 'proposed');
+  assert.equal(midway.diff.length, 3);
+  await assert.rejects(flight, error => error.code === 'UNCERTAIN');
+  const after = await controller.run({ action: 'operationPoll', runId: run.runId });
+  assert.equal(after.status, 'proposed');
+  assert.equal(after.uncertain, true);
+  assert.equal(after.error.code, 'UNCERTAIN');
+  assert.equal(after.diff.length, 3);
+  const resolved = await controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 2,
+    requestId: 'slow-uncertain-1' });
+  assert.equal(resolved.revision, 2);
+  assert.equal(slowEdits, 1);
   assert.equal((await controller.run({ action: 'operationPoll', runId: run.runId })).status, 'confirmed');
 });
 

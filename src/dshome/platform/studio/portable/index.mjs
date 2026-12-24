@@ -2,6 +2,7 @@
 // catalog, runtime snapshot, or path. Import does not resolve extensions or run actions.
 import { assertData } from '../../core/data.mjs';
 import { validateDefinition } from '../engine/index.mjs';
+import { hasInvisibleText, hasLocalPathOrUrl, hasScriptOrCredential } from '../engine/text-guard.mjs';
 
 export { composeDefinitions } from './compose.mjs';
 export { previewUpgrade } from './upgrade.mjs';
@@ -14,18 +15,13 @@ function publicText(value) {
   if (typeof value === 'object' && value !== null) {
     for (const item of Object.values(value)) publicText(item);
   } else if (typeof value === 'string') {
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(value)) {
+    if (hasInvisibleText(value)) {
       throw Error('分享文字含不可见控制符或无效编码');
     }
-    if (/[a-z]:[\\/]|\\\\|\/\/[^\s/]+\/|(?:^|[\s\p{P}`=])(?:~|\.{1,2})[\\/]|\bfile:/iu.test(value) ||
-        /(?:^|[\s\p{Ps}\p{Pi}"'`=：:])[\\/][^\s/\\]+[\\/]|(?:^|[\p{Ps}\p{Pi}"'`])\s*\/(?![\d\s])[^/]+/u.test(value) ||
-        /(?:^|[^a-z0-9_)])\/(?:home|users|root|mnt|volumes|private|etc|opt|srv|var|tmp|usr|storage|data)\//i.test(value) ||
-        /[^\x00-\x7f](?:\/[^\s/]+){3}/u.test(value) ||
-        /[\\/][^\s/\\]{1,256}\.(?:csv|xlsx?|jsonl?|ya?ml|env|db|txt|md|log|toml|ini)\b/i.test(value)) {
+    if (hasLocalPathOrUrl(value)) {
       throw Error('分享定义包含本地路径，请先移除');
     }
-    if (/(?:javascript|vbscript)\s*:|data\s*:\s*text\/html|<\s*\/?(?:script|iframe|object|embed)\b/i.test(value) ||
-        /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:authorization\s*:|bearer\s+\S+|(?:api[_-]?key|(?:access[_-]?)?token|password|secret)\s*[:=]\s*\S+|sk-[\w-]{12,})/i.test(value)) {
+    if (hasScriptOrCredential(value)) {
       throw Error('分享文字疑似包含脚本或凭据，请核对并移除');
     }
   }

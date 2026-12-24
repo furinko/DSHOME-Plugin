@@ -37,6 +37,10 @@ export function createOperations(React, ui) {
     const [busy, setBusy] = React.useState('');
     const [issue, setIssue] = React.useState(null);
     const [runs, setRuns] = React.useState([]);
+    // One in-flight write identity per run. A retry after UNCERTAIN must check
+    // the receipt of the original write, not submit a fresh confirmation.
+    const confirmRequests = React.useRef(null);
+    if (confirmRequests.current === null) confirmRequests.current = new Map();
     const mounted = React.useRef(true);
     React.useEffect(() => () => { mounted.current = false; }, []);
     const operations = Array.isArray(board.definition.operations) ? board.definition.operations : [];
@@ -144,22 +148,29 @@ export function createOperations(React, ui) {
       });
     };
     const confirmRun = run => {
-      if (busy) return;
+      if (busy || locked) return;
       setBusy(`confirm:${run.runId}`); setIssue(null);
-      const requestIdValue = requestId();
+      const requests = confirmRequests.current;
+      let requestIdValue = requests.get(run.runId);
+      if (!requestIdValue) {
+        requestIdValue = requestId();
+        requests.set(run.runId, requestIdValue);
+      }
       Promise.resolve().then(() => api.studio({
         action: 'operationConfirm', runId: run.runId, expectedRevision: board.revision, requestId: requestIdValue,
       })).then(next => {
         if (!mounted.current) return;
         if (!next || next.id !== board.id) throw Object.assign(Error('UNCERTAIN'), { code: 'UNCERTAIN' });
+        requests.delete(run.runId);
         const current = tab.read();
-        if (current.board?.id === board.id) tab.set({ board: next, data: next.data, notice: 'Saved', issue: null });
+        if (current.board?.id === board.id) tab.replaceBoard(next);
         setRuns(current => current.map(item => item.runId === run.runId
           ? { ...item, status: 'confirmed', error: null, uncertain: false, resultRevision: next.revision } : item));
         setBusy('');
         if (session?.reload) void session.reload();
       }).catch(error => {
         if (!mounted.current) return;
+        if (error?.code !== 'UNCERTAIN') requests.delete(run.runId);
         setIssue(issueOf(t, error)); setBusy('');
       });
     };
@@ -241,7 +252,7 @@ export function createOperations(React, ui) {
               diffTable(run),
               run.status === 'confirmed' && note(t('OpsConfirmed')),
               proposed && row(
-                btn(t('OpsConfirm'), () => confirmRun(run), !!busy, 'primary'),
+                btn(t('OpsConfirm'), () => confirmRun(run), !!busy || locked, 'primary'),
                 btn(t('OpsDiscard'), () => runAction(run, 'operationDiscard'), !!busy),
               ));
           })));
