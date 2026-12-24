@@ -13,7 +13,7 @@
 - `composeDefinitions(name,[{definition,keys?:string[]},...])` → 仅定义。省略 `keys` 代表整台，保留未被视图引用的表、动作和扩展。给出键则只取指定视图及所需完整表、动作和扩展，跟进联动、可见条件、动作条件、效果及递归公式依赖。引用按单个来源解析，来源可重复；跨来源不按标题或同名键自动合表。
 - 表、视图、动作按来源分配新键；局部字段键、扩展身份、公式文字和数据字面量不改。画布动作同步重映射。视图保留原声明顺序，若拆掉主视图会改变默认选中行的排序或上游联动，则提示同时勾选所需主视图，不擅自增卡。原布局按顺序保留，跨台按最大列数折算跨度。引擎限额无法满足时拒绝，绝不裁掉数据或引用。
 - `inputs.mjs` 的 `missingInputs(definition)` 返回没有无条件录入入口的可写表。`addInputViews(definition)` 仅响应用户在设计器的显式点击，追加通用表单/表格，保留既有布局项；不解锁只读列，不新建数据，不为扫描表添加入口。缺少来源的只读表需要另行配置，组合和导入不会沿用原项目授权。
-- 含 `{key:'operations',version:1}` / `operations` / `views[].operations` 的定义可正常导出、导入并通过 v3 引擎校验（保留全部作业声明与扩展），但 `composeDefinitions` 当前不支持且**明确拒绝**（不静默丢作业）；`addInputViews` 保留既有 `operations`/`extensions`/`views[].operations`。分享包只含定义，不携带 Board 数据、provider/model 绑定、凭据、运行记录或提案；未知扩展版本仍 `EXTENSION` 拒绝，`triggers` 或凭据/模型字段被 schema 拒绝。
+- 含 `{key:'operations',version:1}` / `operations` / `triggers` / `views[].operations` 的定义可正常导出、导入并通过 v3 引擎校验（保留全部作业、触发条件声明与扩展；不静默丢弃），但 `composeDefinitions` 当前不支持且**明确拒绝**（不静默丢作业/触发器）；`addInputViews` 保留既有 `operations`/`triggers`/`extensions`/`views[].operations`。分享包只含定义，不携带 Board 数据、provider/model 绑定、凭据、武装状态、运行记录或提案；definition 中的 `armed`/`runs` 等非白名单键、未知触发器类型/字段、凭据/模型字段被 schema 拒绝；未知扩展版本仍 `EXTENSION` 拒绝。导入不会自动武装任何触发器，武装只能由 owner 在 Host 内显式完成。
 
 ## 旧台
 

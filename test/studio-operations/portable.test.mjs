@@ -48,16 +48,29 @@ test('export/import round-trips operations definitions without data, credentials
   assert.deepEqual(importedJob.draft.data, {});
 });
 
-test('unsupported capability versions, triggers, credential fields and script/URL instructions are rejected explicitly', () => {
+test('unsupported capability versions, invalid trigger/armed payloads, credential fields and script/URL instructions are rejected explicitly', () => {
   const future = clone(probe.definition);
   future.extensions = [{ key: 'operations', version: 2 }];
   assert.throws(() => importPackage(JSON.stringify({ format: 'whale-app', version: 3, definition: future })),
     error => error.code === 'EXTENSION');
 
   const triggers = clone(probe.definition);
-  triggers.triggers = [{ key: 'manual', label: '手动', operation: 'triage', on: { type: 'manual' } }];
-  assert.throws(() => importPackage(JSON.stringify({ format: 'whale-app', version: 3, definition: triggers })),
-    error => error.code === 'INVALID');
+  triggers.triggers = [
+    { key: 'after_subject', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+    { key: 'periodic', operation: 'triage', on: { type: 'interval', seconds: 60 } },
+  ];
+  const withTriggers = importPackage(JSON.stringify({ format: 'whale-app', version: 3, definition: triggers }));
+  assert.deepEqual(withTriggers.triggers, triggers.triggers);
+  for (const tampered of [
+    { ...triggers, armed: true },
+    { ...triggers, runs: [{ runId: 'r1' }] },
+    { ...triggers, triggers: [{ key: 'manual', label: '手动', operation: 'triage', on: { type: 'manual' } }] },
+  ]) {
+    assert.throws(() => importPackage(JSON.stringify({ format: 'whale-app', version: 3, definition: tampered })), error => error.code === 'INVALID');
+  }
+  const armedInJson = JSON.parse(JSON.stringify({ format: 'whale-app', version: 3, definition: triggers }));
+  armedInJson.armed = true;
+  assert.throws(() => importPackage(JSON.stringify(armedInJson)), /纯定义|格式|需要/);
 
   for (const patch of [
     operation => { operation.provider = 'fake'; },

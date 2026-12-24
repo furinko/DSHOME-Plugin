@@ -21,6 +21,9 @@ const allowed = {
   operationPoll: 'runId', operationStop: 'runId', operationDiscard: 'runId',
   operationConfirm: 'runId? runIds? expectedRevision requestId',
   operationList: 'id?',
+  triggerArm: 'id expectedRevision trigger provider model consent budget',
+  triggerDisarm: 'triggerId? id? all?',
+  triggerStatus: 'id?',
 };
 const messages = {
   INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
@@ -99,20 +102,39 @@ export function parse(input) {
   exact(r, `action ${allowed[r.action]}`);
   for (const key of ['consent', 'confirm']) if (key in r) check(r[key] === true, 'DENIED');
   for (const key of ['revision', 'expectedRevision']) if (key in r) revision(r[key]);
-  for (const key of ['id', 'jobId', 'boardId', 'model', 'name', 'runId', 'rowId']) if (key in r) line(r[key], 256);
+  for (const key of ['id', 'jobId', 'boardId', 'model', 'name', 'runId', 'rowId', 'triggerId']) if (key in r) line(r[key], 256);
   if ('provider' in r) line(r.provider, 192);
-  const operationRequest = ['operationStart', 'operationBatch'].includes(r.action);
-  if (operationRequest) {
-    line(r.operation, 48);
-    check(/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(r.operation) && !['true', 'false', 'prototype'].includes(r.operation));
+  const routeIdentity = () => {
     for (const name of [r.provider, r.model]) {
       check(name.trim() === name && !/(?:^[~/]|\\|:\/|(?:^|\/)\.{1,2}(?:\/|$)|[\s"'`(=]\/)/u.test(name));
     }
+  };
+  const declaredKey = value => {
+    line(value, 48);
+    check(/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(value) && !['true', 'false', 'prototype'].includes(value));
+  };
+  const operationRequest = ['operationStart', 'operationBatch'].includes(r.action);
+  if (operationRequest) {
+    declaredKey(r.operation);
+    routeIdentity();
     if (r.action === 'operationBatch') {
       check(Array.isArray(r.rowIds) && r.rowIds.length >= 1 && r.rowIds.length <= 32);
       for (const rowId of r.rowIds) line(rowId, 256);
       check(new Set(r.rowIds).size === r.rowIds.length);
     }
+  }
+  if (r.action === 'triggerArm') {
+    declaredKey(r.trigger);
+    routeIdentity();
+    check(plain(r.budget), 'INVALID');
+    for (const key of Object.keys(r.budget)) check(key === 'maxCalls' || key === 'maxTokens', 'INVALID');
+    for (const key of ['maxCalls', 'maxTokens']) {
+      check(Number.isSafeInteger(r.budget[key]) && r.budget[key] >= 1 && r.budget[key] <= 1_000_000_000, 'INVALID');
+    }
+  }
+  if (r.action === 'triggerDisarm') {
+    if ('triggerId' in r) check(!('id' in r) && !('all' in r), 'INVALID');
+    else check('id' in r && r.all === true, 'INVALID');
   }
   if (r.action === 'operationConfirm') {
     check(('runId' in r) !== ('runIds' in r), 'INVALID', '请提供 runId 或 runIds 之一。');

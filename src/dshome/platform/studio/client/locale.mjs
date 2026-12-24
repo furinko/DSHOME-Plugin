@@ -29,6 +29,7 @@ const agentStageEn = {
   'WH-A-HEADER': 'Unexpected model request declaration.',
   'WH-A-TOOL': 'Unexpected tool call or result.',
   'WH-A-REPLY': 'Incomplete model response.',
+  'WH-A-BUDGET': 'Model-call budget or concurrency limit reached.',
   'WH-A-STOP': 'Cancelled or timed out.',
   'WH-A-DISPOSE': 'Could not release the isolated session.',
 };
@@ -111,6 +112,7 @@ const labels = {
   'WH-H-TIMEOUT': ['检查超时，请稍后再试。', 'Check timed out. Try again later.'],
   'WH-H-CHECK': ['未完成隔离环境检查。', 'Isolated environment check incomplete.'],
   'WH-H-INPUT': ['检查参数有误，请重新选择模型。', 'Invalid check parameters. Select the model again.'],
+  'WH-A-TOOL-INCOMPLETE': ['制作工具未完成，未采纳结果。', 'A studio tool did not finish; its result was not adopted.'],
   ...Object.fromEntries(Object.entries(AGENT_STAGES).map(([stage, zh]) => [stage, [zh, agentStageEn[stage]]])),
   Privacy: ['正式制作时，所选模型会收到需求与后续补充，可能产生费用。宿主可能保留任务会话和工具记录，宿主扩展也可能记录任务，或另行调用所选模型处理会话中的资料，生成进度摘要。停止任务不能撤回已发送内容。', 'During creation the selected model receives your request and follow-ups. Charges may apply. The host may retain session and tool history. Host extensions may also log tasks or make separate calls to the selected model to summarize session materials. Stopping cannot recall content already sent.'],
   FolderScope: ['仅本次任务只读调查上述目录。相关文件名、表结构、样本和必要片段会发给模型。请先排除不愿披露的资料，不会写回项目。', 'Read-only access to this folder for this task. Relevant names, schemas, samples and excerpts go to the model. Exclude private material first. No writes to project files.'],
@@ -218,6 +220,44 @@ const labels = {
   OpOUTPUT_TOO_LARGE: ['模型输出超过长度上限，已拒绝。', 'Model output exceeded the length limit and was rejected.'],
   OpOVER_BUDGET: ['已达到次数或输出预算上限。', 'Run or output budget limit reached.'],
   OpUNSUPPORTED: ['当前版本不支持该能力或选项。', 'This capability or option is not supported.'],
+  OpsUsage: ['模型用量', 'Model usage'],
+  OpsUsagePending: ['等待模型返回用量…', 'Waiting for provider usage…'],
+  OpsUsageUnavailable: ['用量不可用（provider 未返回）', 'Usage unavailable (provider returned none)'],
+  OpsUsageInput: ['输入', 'Input'],
+  OpsUsageOutput: ['输出', 'Output'],
+  OpsUsageCache: ['缓存读/写', 'Cache read/write'],
+  OpsUsageReasoning: ['推理', 'Reasoning'],
+  OpsUsageTotal: ['合计', 'Total'],
+  OpsUsageStep: ['步骤', 'Step'],
+  OpsUsageCall: ['调用', 'Call'],
+  OpsUsageRetry: ['重试', 'Retry'],
+  OpsBudget: ['模型调用预算', 'Model-call budget'],
+  OpsBudgetCalls: ['调用', 'Calls'],
+  OpsBudgetMakerSteps: ['制作步数', 'Maker steps'],
+  OpsBudgetTokens: ['token', 'tokens'],
+  OpsBudgetUsed: ['已用', 'Used'],
+  OpsBudgetRemaining: ['剩余', 'Remaining'],
+  OpsBudgetReserved: ['预留', 'Reserved'],
+  OpsBudgetLimit: ['上限', 'Limit'],
+  OpsBudgetActive: ['并发中', 'Active'],
+  OpsTriggerTitle: ['触发器（仅显式武装）', 'Triggers (explicit arming only)'],
+  OpsTriggerHint: ['定义只声明触发条件，不会自启。武装仅保存在宿主内存并绑定当前连接；断连、降权、卸载、归档或重启即撤防。触发只产生待审提案，不自动提交。', 'Definitions only declare conditions; triggers never arm themselves. Arming lives in host memory bound to this connection and is revoked on disconnect, demotion, unload, archive or restart. Triggered runs only produce proposals and never auto-submit.'],
+  OpsTriggerConditionEdit: ['编辑命中字段值时', 'When an edit matches field/value'],
+  OpsTriggerConditionInterval: ['按间隔触发', 'Interval trigger'],
+  OpsTriggerAnyValue: ['任意值变化', 'Any value change'],
+  OpsTriggerUnarmed: ['未武装', 'Not armed'],
+  OpsTriggerArmed: ['已武装', 'Armed'],
+  OpsTriggerArm: ['武装触发器', 'Arm trigger'],
+  OpsTriggerDisarm: ['撤防', 'Disarm'],
+  OpsTriggerDisarmAll: ['一键撤防全部', 'Disarm all'],
+  OpsTriggerConsent: ['我明确同意为该触发器武装所选模型，并知悉费用、发送字段与上述预算上限', 'I consent to arm this trigger with the selected model and understand the cost, fields sent and the budget caps above'],
+  OpsTriggerBudgetCalls: ['最多调用次数', 'Max calls'],
+  OpsTriggerBudgetTokens: ['最多 token 数', 'Max tokens'],
+  OpsTriggerPending: ['待审提案', 'Pending proposals'],
+  OpsTriggerLastSkip: ['最近跳过', 'Last skipped'],
+  OpsTriggerNoStatus: ['尚未读取触发器状态；刷新后确认。', 'Trigger state not loaded yet; refresh to confirm.'],
+  OpsTriggerFields: ['触发运行时将发送字段', 'Fields sent by a triggered run'],
+  OpsTriggered: ['触发运行', 'Triggered run'],
 };
 const dictionary = i => Object.fromEntries(Object.entries(labels).map(([key, pair]) => ['studio' + key, pair[i]]));
 export const studioZh = dictionary(0);
@@ -234,6 +274,8 @@ export function failureReason(t, error) {
   const stage = preflightStage({ message: error });
   if (stage === 'WH-A-LIMIT') return `${t('LimitReason')} [${stage}]`;
   if (stage === 'WH-A-STEP') return `${t('StepReason')} [${stage}]`;
+  if (stage === 'WH-A-BUDGET') return `${t('WH-A-BUDGET')} [${stage}]`;
+  if (stage === 'WH-A-TOOL-INCOMPLETE') return `${t('WH-A-TOOL-INCOMPLETE')} [${stage}]`;
   return error;
 }
 export function translator(api, locale) {

@@ -289,7 +289,9 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         // Local reference only. Never merge old replies into a fresh request or
         // retain the failed draft, a revoked ticket or a grant in the record.
         patch.replies = reply ? [...s.replies, reply] : s.job ? s.replies : [];
-        patch.lastFailure = status === 'failed' ? { error: job.error, events: job.events ?? [], replies: patch.replies } : null;
+        patch.lastFailure = status === 'failed'
+          ? { error: job.error, ...(job.errorCode !== undefined ? { code: job.errorCode } : {}), events: job.events ?? [], replies: patch.replies }
+          : null;
       }
       if (status === 'running' && s.job?.status === 'running') set(patch);
       else fresh(patch);

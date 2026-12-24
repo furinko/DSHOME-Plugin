@@ -5,7 +5,7 @@ import { catalog } from '../../src/dshome/platform/studio/maker/contract.mjs';
 import { CAPABILITIES } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { createController } from '../../src/dshome/platform/studio/host/controller.mjs';
 import { createStore, prepareRevision } from '../../src/dshome/platform/studio/store/index.mjs';
-import { memory } from './probes.mjs';
+import { memory, feedbackProbe } from './probes.mjs';
 
 const route = { provider: 'offline', model: 'synthetic/test' };
 const toolMap = tools => new Map(tools.map(tool => [tool.name, tool]));
@@ -26,36 +26,97 @@ test('workbench_capabilities exposes the single-source manifest without reading 
       assert.equal(capabilities.ok, true);
       const { ok, budget, state, next, ...manifest } = capabilities;
       assert.deepEqual(manifest, CAPABILITIES);
-      assert.equal(capabilities.scheduling.supported, false);
-      assert.deepEqual(capabilities.scheduling.triggers, []);
+      assert.equal(capabilities.scheduling.supported, true);
+      assert.deepEqual(capabilities.scheduling.triggers, ['edit', 'interval']);
+      assert.equal(capabilities.scheduling.background, false);
+      assert.equal(capabilities.scheduling.autoSubmit, false);
+      assert.equal(capabilities.scheduling.persistentArming, false);
       assert.equal(capabilities.writeback.autoSubmit, false);
       assert.equal(capabilities.modelExecution.toolCalling, false);
       assert.deepEqual(capabilities.modelExecution.tools, []);
       assert.equal(capabilities.operations.runPersistence, 'memory-only');
       // Mutating a returned copy cannot alter the engine manifest.
-      capabilities.scheduling.supported = true;
-      assert.equal(CAPABILITIES.scheduling.supported, false);
+      capabilities.scheduling.triggers = ['tampered'];
+      assert.deepEqual(CAPABILITIES.scheduling.triggers, ['edit', 'interval']);
       const guide = await map.get('workbench_inspect').execute({ part: 'guide' });
       inspectedGuide = guide.text;
       assert.equal(guide.ok, true);
       assert.match(guide.text, /operations@1/);
-      assert.match(guide.text, /无 triggers/);
+      assert.match(guide.text, /type:'edit'/);
+      assert.match(guide.text, /interval/);
+      assert.match(guide.text, /显式/);
+      assert.match(guide.text, /不自动提交/);
+      assert.doesNotMatch(guide.text, /无 triggers|不支持 triggers/);
       // The scripted assistant must not fake automation with a manual ledger.
       const asked = await map.get('workbench_ask').execute({
         kind: 'capability_gap',
         question: '该需求需要自动写回和定时调度，当前版本不支持。',
-        gaps: ['运行时模型自动写回', '定时或后台调度', '模型工具调用'],
+        gaps: ['运行时模型自动写回', '后台常驻进程', '模型工具调用'],
       });
       assert.equal(asked.ok, true);
       assert.equal(asked.kind, 'capability_gap');
       return '我不能假装支持自动写回或定时调度。';
     },
   });
-  assert.match(inspectedGuide, /不支持 triggers/);
+  assert.match(inspectedGuide, /显式/);
+  assert.match(inspectedGuide, /不自动提交/);
   assert.equal(result.kind, 'question');
   assert.equal(result.questionKind, 'capability_gap');
-  assert.deepEqual(result.gaps, ['运行时模型自动写回', '定时或后台调度', '模型工具调用']);
+  assert.deepEqual(result.gaps, ['运行时模型自动写回', '后台常驻进程', '模型工具调用']);
   assert.equal('draft' in result, false);
+});
+
+test('scripted assistant can generate an operations@1 triggers definition and still honestly reports auto-submit gaps', async () => {
+  const probe = feedbackProbe();
+  const definition = structuredClone(probe.definition);
+  definition.triggers = [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+    { key: 'periodic', label: '周期检查', operation: 'triage', on: { type: 'interval', seconds: 300 } },
+  ];
+  let generated;
+  const made = await runMaker({}, {
+    ...route, prompt: '按主题字段变化分诊，并每五分钟检查一次；只给提案，不要自动提交。',
+    runAgent: async (_ctx, { tools }) => {
+      const map = toolMap(tools);
+      const capabilities = await map.get('workbench_capabilities').execute({});
+      assert.equal(capabilities.scheduling.supported, true);
+      assert.deepEqual(capabilities.scheduling.triggers, ['edit', 'interval']);
+      assert.equal(capabilities.writeback.autoSubmit, false);
+      const guide = await map.get('workbench_inspect').execute({ part: 'guide' });
+      assert.match(guide.text, /triggers/);
+      assert.match(guide.text, /type:'edit'/);
+      assert.match(guide.text, /type:'interval'/);
+      const defined = await map.get('workbench_define').execute({ definition });
+      assert.equal(defined.ok, true, JSON.stringify(defined));
+      const submitted = await map.get('workbench_submit').execute({ validate: true });
+      assert.equal(submitted.ok, true, JSON.stringify(submitted));
+      generated = submitted;
+      return '已生成含显式武装触发器的草案预览，未自动提交。';
+    },
+  });
+  assert.equal(made.kind, 'draft');
+  assert.equal(generated.submitted, true);
+  assert.deepEqual(made.draft.definition.triggers, definition.triggers);
+  assert.equal(made.draft.definition.operations[0].approval, 'required');
+  // Unsupported auto-submit remains an explicit capability gap; a trigger definition is not a promise to auto-run it.
+  const gap = await runMaker({}, {
+    ...route, prompt: '触发后未经人工确认自动写回，并常驻后台',
+    runAgent: async (_ctx, { tools }) => {
+      const map = toolMap(tools);
+      const asked = await map.get('workbench_ask').execute({
+        kind: 'capability_gap',
+        question: '可以声明触发器，但必须显式武装并人工确认；当前不支持自动提交或后台常驻。',
+        gaps: ['自动提交/自动审批', '后台常驻进程', '持久化武装'],
+      });
+      assert.equal(asked.ok, true);
+      assert.equal(asked.kind, 'capability_gap');
+      return '不能把触发器说成自动提交。';
+    },
+  });
+  assert.equal(gap.kind, 'question');
+  assert.equal(gap.questionKind, 'capability_gap');
+  assert.deepEqual(gap.gaps, ['自动提交/自动审批', '后台常驻进程', '持久化武装']);
+  assert.equal('draft' in gap, false);
 });
 
 test('a scripted assistant cannot bypass the draft gate before reporting a capability gap', async () => {

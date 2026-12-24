@@ -106,7 +106,7 @@ function operationOutputs(operation, table, column, path) {
 
 export function build(input) {
   const definition = snapshot(input,'definition');
-  shape(definition,['version','name','tables','views','actions','layout','extensions','operations'],'definition');
+  shape(definition,['version','name','tables','views','actions','layout','extensions','operations','triggers'],'definition');
   ensure(definition.version === 3,'version','仅接受 version:3');
   line(definition.name,'name');
   const tables = indexed(definition.tables,'tables',L.tables);
@@ -222,6 +222,33 @@ export function build(input) {
       limits:Object.freeze(limits),approval:'required',
     }));
   }
+  const triggers = indexed(definition.triggers === undefined ? [] : definition.triggers,'triggers',O.triggers,0);
+  const triggerPlan = new Map();
+  for (const trigger of triggers.values()) {
+    const p = `triggers.${trigger.key}`;
+    shape(trigger,['key','label','operation','on'],p);
+    if (own(trigger,'label')) line(trigger.label,p+'.label',160);
+    const op = operationPlan.get(trigger.operation);
+    ensure(op,p+'.operation','触发器必须绑定同台已声明的 AI 作业','REFERENCE');
+    shape(trigger.on,['type','field','to','seconds'],p+'.on');
+    const on = trigger.on;
+    ensure(['edit','interval'].includes(on.type),p+'.on.type','触发器仅支持 edit 与 interval');
+    if (on.type === 'edit') {
+      ensure(!own(on,'seconds') && own(on,'field'),p+'.on','edit 触发器需要 field，且不能包含 seconds');
+      const cell = column(op.table.key,on.field,p+'.on.field');
+      const field = cell.field;
+      ensure(field.key !== '_id' && !field.formula && !field.readonly,
+        p+'.on.field','edit 触发字段须为同表可写原始字段');
+      if (own(on,'to')) ensure(validScalar(field,on.to),p+'.on.to','触发值不符合字段约束');
+    } else {
+      ensure(!own(on,'field') && !own(on,'to') && own(on,'seconds'),p+'.on','interval 触发器需要 seconds，且不能包含 field/to');
+      integer(on.seconds,p+'.on.seconds',O.triggerIntervalMinSeconds,O.triggerIntervalMaxSeconds);
+    }
+    triggerPlan.set(trigger.key,Object.freeze({
+      key:trigger.key,label:trigger.label ?? '',operation:trigger.operation,table:op.table.key,
+      on:Object.freeze({...on}),
+    }));
+  }
   const visibility = new Map();
   for (const view of views.values()) {
     const p = `views.${view.key}`;
@@ -271,7 +298,7 @@ export function build(input) {
     } else ensure(!own(view,'config') && !own(view,'extension'),p,'仅扩展视图允许配置 extension 和 config');
     visibility.set(view.key,predicate(view.visibleWhen,t,p+'.visibleWhen'));
   }
-  if (operationPlan.size > 0 || [...views.values()].some(view => view.operations?.length)) {
+  if (operationPlan.size > 0 || triggerPlan.size > 0 || [...views.values()].some(view => view.operations?.length)) {
     ensure(extensions.has('operations'),'extensions','含 operations 的定义必须声明 {"key":"operations","version":1}','EXTENSION');
   }
   if (own(definition,'layout')) {
@@ -294,5 +321,5 @@ export function build(input) {
       visited.add(v);
     }
   }
-  return {definition,tables,views,columns,order,scans,units,commands,operations:operationPlan,visibility,primaryViews};
+  return {definition,tables,views,columns,order,scans,units,commands,operations:operationPlan,triggers:triggerPlan,visibility,primaryViews};
 }

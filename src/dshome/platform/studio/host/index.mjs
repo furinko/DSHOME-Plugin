@@ -1,4 +1,4 @@
-import { catalog, select, service, completeText } from '../../ai/llm.mjs';
+import { catalog, select, service, completeTextDetailed } from '../../ai/llm.mjs';
 import { runMaker, preflightMaker } from '../maker/index.mjs';
 import { bindDraft, inspectBinding } from '../binding/host.mjs';
 import { openSources } from '../sources/index.mjs';
@@ -23,7 +23,7 @@ async function authorizeModel(ctx, route, signal) {
 
 // The existing Typert owner gate is the only caller. No direct remote methods
 // or global Agent tools are registered here. AI availability is checked lazily.
-export function createStudioHost(ctx, {loadLegacy, operations} = {}) {
+export function createStudioHost(ctx, {loadLegacy, operations, budget} = {}) {
   return createController({
     store:createStore(ctx.storageDomain), prepareRevision, evaluate,
     operationEnabled,
@@ -35,6 +35,6 @@ export function createStudioHost(ctx, {loadLegacy, operations} = {}) {
     authorizeModel:(route,signal) => authorizeModel(ctx, route, signal),
     preflight:options => preflightMaker(ctx,options),
     make:options => runMaker(ctx, options),
-    completeOperation:(route, request) => completeText(service(ctx), route, request),
-  }, {operations});
+    completeOperation:(route, request) => completeTextDetailed(service(ctx), route, request),
+  }, {operations, budget});
 }

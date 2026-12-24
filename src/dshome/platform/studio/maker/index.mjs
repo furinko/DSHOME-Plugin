@@ -2,6 +2,7 @@ import { ENGINE_GUIDE, CAPABILITIES } from '../engine/index.mjs';
 import * as agent from '../agent/index.mjs';
 import { shape, check, fail, conceal, sourceSpecs, catalog } from './contract.mjs';
 import { workspace } from './draft.mjs';
+import { createModelBudget } from '../engine/budget.mjs';
 
 const names = {
   project_list:'浏览目录',project_find:'查找资料',project_search:'检索规则',project_read:'阅读资料',
@@ -25,8 +26,8 @@ function assignment({prompt,source,draft},maxSteps) {
     draft ? '修订现有草案，先 workbench_inspect(part=definition)，只调整所需内容，保留原始表键、字段和用户数据；旧数据不提供给模型。' : '用 workbench_define 创建完整定义。',
     `先用 workbench_inspect(part=guide) 查看精确语法${source ? '，可与项目调查同一步执行' : ''}。按具体任务组织视图、交互、公式和布局，超出标准视图可按指南使用受信 canvas 扩展。禁止任意脚本。`,
     '缺数据留空，不凭空填默认值或业务规则。不确定的规则记录 assumptions；重要歧义、读取失败或资料不足时用 workbench_ask 给出具体问题和建议，不要拿模板冒充调查结果。',
-    '界面支持不代表需求可执行：动手前可先调用 workbench_capabilities 核对清单。若需求需要清单之外的运行时模型执行/工具调用、自动写回或自动提交、后台或定时/编辑触发调度，必须用 workbench_ask(kind="capability_gap", gaps=[...]) 如实说明缺口，绝不声明没有的能力，也不得用同名表格、台账或手工步骤冒充自动执行。',
-    '若需求可由受治理 AI 作业满足，定义中声明 extensions:[{key:"operations",version:1}] 与 operations/视图 operations；作业仅由 owner 手动选模型并同意后运行一次无工具 completion，只产出同表声明字段的差异提案，人工确认后才经普通编辑原子写回。不支持 triggers、定时/后台触发、approval:"auto"、工具调用、新建记录或跨表写入，不要声明或声称支持它们。',
+    '界面支持不代表需求可执行：动手前可先调用 workbench_capabilities 核对清单。若需求需要清单之外的运行时工具调用、自动提交或自动审批、后台常驻进程、持久化运行台账/武装、新建记录或跨表写回，必须用 workbench_ask(kind="capability_gap", gaps=[...]) 如实说明缺口，绝不声明没有的能力，也不得用同名表格、台账或手工步骤冒充自动执行。',
+    '若需求可由受治理 AI 作业满足，定义中声明 extensions:[{key:"operations",version:1}] 与 operations/视图 operations；作业执行一次无工具 completion，只产出同表声明字段的差异提案，人工确认后才经普通编辑原子写回。可在同一 operations@1 下声明 triggers:[{key,label?,operation,on}]：edit 用 on:{type:"edit",field:"同表可写字段key",to:符合类型的值}（省略 to 表示触及该字段所在行）；interval 用 on:{type:"interval",seconds:60到3600}。triggers 只能由 owner 对具体 provider/model、预算显式武装，武装仅在宿主内存并与连接绑定，不随定义保存或自动恢复；edit 只在成功提交命中后入队，interval 由宿主受控滴答，均只产出待审提案，不自动提交、不自动重试。不支持 manual 触发器、后台常驻、持久化武装、工具调用、新建记录或跨表写入，不要声明或声称支持它们。',
     '按需批量对照关键断言（expect=[{table,id,field,value}]）：已映射用 workbench_compare，交互用 workbench_simulate 合成沙盘。二者不必重复同一断言。失败先查原因，不靠修改预期使错误通过。',
     '完成后直接 workbench_submit({validate:true}) 执行完整校验、来源复核并提交草案；若本版已单独 workbench_validate 通过则 workbench_submit({})。提交或提问成功后只简短告知用户结果并结束，不另发 JSON，不声称已保存。',
     `用户需求与补充：${JSON.stringify(conceal(prompt))}`,
@@ -71,9 +72,17 @@ function report(callback, event) {
   const label = Object.hasOwn(names,event.name) ? names[event.name] : '执行制作工具';
   const {type,step} = event;
   if (type === 'step' && (!Number.isSafeInteger(step) || step < 1)) return;
-  const message = {started:'制作助手会话已就绪',tool:label,result:event.ok === false ? `${label}未完成` : `${label}已返回`,
+  const code = typeof event.code === 'string' && /^[A-Z_]{2,32}$/.test(event.code) ? event.code : null;
+  const message = {started:'制作助手会话已就绪',tool:label,
+    result:event.ok === false ? `${label}未完成 [${code ?? 'TOOL_FAILED'}]` : `${label}已返回`,
     step:`制作助手第 ${step} 步开始`,completed:'已收到助手回执，核对草案'}[type];
   if (typeof type === 'string' && typeof message === 'string') callback({type,message,...(type === 'step' ? {step} : {})});
+}
+
+function toolErrorCode(error) {
+  const code = error?.code;
+  return typeof code === 'string' && (/^(?:INVALID|LIMIT|REFERENCE|CYCLE|DUPLICATE|TYPE|UNIT|READONLY|MISSING|EXTENSION|FORMULA|CONDITION|TRANSITION|AGENT_LIMIT)$/.test(code) ||
+    sourceErrors.has(code)) ? code : 'TOOL_FAILED';
 }
 
 // Schemas are the only bridge between readiness and production. Preflight
@@ -91,6 +100,7 @@ export async function preflightMaker(ctx, options) {
 // permitted results are the validated tool submission or a clarification.
 export async function runMaker(ctx, options) {
   const {source,provider,model,prompt,signal,onProgress,draft,timeoutMs,maxSteps=24} = options;
+  const budget = options.budget ?? createModelBudget();
   check(typeof prompt === 'string' && prompt.trim() && prompt.length <= 16000,'需要有效的制作需求。');
   check(Number.isSafeInteger(maxSteps) && maxSteps >= 1 && maxSteps <= 24,'制作预算须为 1–24 步。');
   let live = true, busy = false, calls = 0, step = 0;
@@ -147,7 +157,7 @@ export async function runMaker(ctx, options) {
         const detail = error?.publicMessage ?? ((error?.path !== undefined && typeof error?.code === 'string' &&
           /^(INVALID|LIMIT|REFERENCE|CYCLE|DUPLICATE|TYPE|UNIT|READONLY|MISSING|EXTENSION|FORMULA|CONDITION|TRANSITION)$/.test(error.code)) ||
           sourceErrors.has(error?.code) ? error.message : null);
-        return reply({ok:false,error:detail ? conceal(String(detail)).slice(0,512) : '工具未完成，请核对输入。'});
+        return reply({ok:false,error:detail ? conceal(String(detail)).slice(0,512) : '工具未完成，请核对输入。',code:toolErrorCode(error)});
       } finally { busy = false; }
     },
   }));
@@ -155,13 +165,14 @@ export async function runMaker(ctx, options) {
     const run = options.runAgent ?? agent.runAgent;
     active();
     await run(ctx,{prompt:assignment(options,maxSteps),provider,model,signal,tools,timeoutMs,maxSteps,
+      budget, onUsage: options.onUsage,
       onProgress:event=>{
         if (!live || signal?.aborted) return;
         if (event.type === 'step' && Number.isSafeInteger(event.step) && event.step > step) step = event.step;
         report(onProgress,event);
       }});
     active();
-    check(!busy,'工具尚未完成。');
+    if (busy) fail('制作工具尚未完成，未采纳结果。 [WH-A-TOOL-INCOMPLETE]','TOOL_INCOMPLETE');
     return space.finish();
   } finally { live = false; }
 }

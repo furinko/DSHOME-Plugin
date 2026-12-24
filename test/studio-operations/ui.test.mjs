@@ -589,3 +589,200 @@ test('locale has matching zh/en keys for every operations, status and error code
     assert.ok(studioEn['studio' + key], `missing en ${key}`);
   }
 });
+
+function budgetSnapshot(overrides = {}) {
+  return {
+    limits: { maxCallsPerHour: 5, maxMakerStepsPerHour: 3, maxTokensPerHour: 1000, maxTokensPerCall: 500, maxActiveCalls: 2 },
+    used: { calls: 1, makerSteps: 0, tokens: 12 },
+    reserved: { tokens: 0 }, activeCalls: 0,
+    remaining: { calls: 4, makerSteps: 3, tokens: 988 },
+    ...overrides,
+  };
+}
+
+test('Operations UI shows budget, usage/unavailable/OVER_BUDGET, and explicit trigger arm/disarm/reload states', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  board.definition.triggers = [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+    { key: 'periodic', label: '周期检查', operation: 'triage', on: { type: 'interval', seconds: 60 } },
+  ];
+  const budget = budgetSnapshot();
+  let armed = [];
+  const armRequests = [];
+  const { runtime, calls } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') {
+      return { runs: [
+        makeRun(probe, { runId: 'run-trigger', source: 'trigger', trigger: 'after_subject',
+          usage: { available: true, inputTokens: 10, outputTokens: 5, totalTokens: 15 } }),
+        makeRun(probe, { runId: 'run-unavailable', status: 'failed', diff: [],
+          error: { code: 'OVER_BUDGET', message: 'x' }, usage: { available: false } }),
+      ], budget };
+    }
+    if (request.action === 'triggerStatus') return { armed, budget, pending: { 'board-1': 1 } };
+    if (request.action === 'triggerArm') {
+      armRequests.push(request);
+      const trigger = { triggerId: 'trig-' + request.trigger, boardId: 'board-1', trigger: request.trigger,
+        operation: 'triage', table: 'tickets', provider: request.provider, model: request.model, armedAt: 1,
+        condition: request.trigger === 'after_subject'
+          ? { type: 'edit', field: 'subject', to: '需要分诊' } : { type: 'interval', seconds: 60 },
+        budget: { maxCalls: request.budget.maxCalls, maxTokens: request.budget.maxTokens,
+          callsUsed: 0, callsReserved: 0, tokensUsed: 0, tokensReserved: 0,
+          remainingCalls: request.budget.maxCalls, remainingTokens: request.budget.maxTokens } };
+      armed = [...armed.filter(item => item.trigger !== trigger.trigger), trigger];
+      return { trigger, budget };
+    }
+    if (request.action === 'triggerDisarm') {
+      if (request.triggerId) armed = armed.filter(item => item.triggerId !== request.triggerId);
+      else if (request.all === true) armed = armed.filter(item => item.boardId !== request.id);
+      return { armed, budget, pending: { 'board-1': 0 } };
+    }
+    return undefined;
+  });
+  // Before any status read, triggers are rendered as not armed, never assumed armed.
+  let text = runtime.text();
+  assert.match(text, /触发器（仅显式武装）/);
+  assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
+  assert.match(text, /尚未读取触发器状态/);
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(); runtime.refresh();
+  text = runtime.text();
+  assert.match(text, /模型调用预算/);
+  assert.match(text, /调用 1\/5/);
+  assert.match(text, /剩余 4/);
+  assert.match(text, /token 12\/1000/);
+  assert.match(text, /输入 10 · 输出 5 · 合计 15/);
+  assert.match(text, /用量不可用（provider 未返回）/);
+  assert.match(text, /达到.*预算上限/);
+  assert.match(text, /OVER_BUDGET/);
+  assert.match(text, /触发运行 · after_subject/);
+  assert.match(text, /待审提案 · 1/);
+  assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
+  // Choose a model and explicit trigger consent; arming sends provider/model/consent/budget.
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh();
+  await chooseModelAndConsent(runtime);
+  const triggerConsent = () => runtime.find(node => node.type === 'input' && node.props['data-trigger-consent'] === 'after_subject');
+  const armButton = key => runtime.find(node => node.type === 'button' && node.props['data-trigger-arm'] === key);
+  assert.ok(triggerConsent());
+  assert.equal(armButton('after_subject').props.disabled, true);
+  runtime.change(triggerConsent(), true); runtime.refresh();
+  assert.equal(armButton('after_subject').props.disabled, false);
+  assert.equal(runtime.click(armButton('after_subject')), true);
+  await tick(); runtime.refresh();
+  assert.equal(armRequests.length, 1);
+  assert.equal(armRequests[0].action, 'triggerArm');
+  assert.deepEqual([armRequests[0].trigger, armRequests[0].provider, armRequests[0].model, armRequests[0].consent],
+    ['after_subject', 'fake', 'model-a', true]);
+  assert.deepEqual(armRequests[0].budget, { maxCalls: 10, maxTokens: 50000 });
+  text = runtime.text();
+  assert.match(text, /已武装/);
+  assert.match(text, /fake \/ model-a/);
+  assert.match(text, /调用 0\/10/);
+  assert.equal(runtime.find(node => node.props && node.props['data-trigger'] === 'after_subject').props['data-armed'], 'true');
+  assert.equal(runtime.find(node => node.props && node.props['data-trigger'] === 'periodic').props['data-armed'], 'false');
+  // Per-trigger disarm removes only that trigger.
+  const disarmButton = runtime.find(node => node.type === 'button' && node.props['data-trigger-disarm'] === 'after_subject');
+  assert.equal(runtime.click(disarmButton), true);
+  await tick(); runtime.refresh();
+  assert.equal(calls.some(call => call.action === 'triggerDisarm' && call.triggerId === 'trig-after_subject'), true);
+  assert.equal(runtime.find(node => node.props && node.props['data-trigger'] === 'after_subject').props['data-armed'], 'false');
+  // Re-arm and use the one-click disarm-all action.
+  runtime.change(triggerConsent(), true); runtime.refresh();
+  assert.equal(runtime.click(armButton('after_subject')), true);
+  await tick(); runtime.refresh();
+  assert.equal(runtime.find(node => node.props && node.props['data-trigger'] === 'after_subject').props['data-armed'], 'true');
+  assert.equal(runtime.click(runtime.button('一键撤防全部')), true);
+  await tick(); runtime.refresh();
+  assert.equal(calls.some(call => call.action === 'triggerDisarm' && call.all === true && call.id === 'board-1'), true);
+  assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
+  // A reloaded/expired status response clears armed; the UI must not retain a stale armed badge.
+  armed = [];
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(); runtime.refresh();
+  assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
+  assert.match(runtime.text(), /未武装/);
+});
+
+test('maker progress and review pages render per-step usage, unavailable attempts, budget remaining and tool failure codes', async t => {
+  const probe = feedbackProbe();
+  const draft = { definition: probe.definition, data: probe.data, bindings: {}, evidence: [], assumptions: [], checks: [], warnings: [] };
+  const usage = {
+    available: true, unavailableCalls: 1,
+    calls: [
+      { index: 0, step: 1, usage: { available: true, inputTokens: 10, outputTokens: 2, totalTokens: 12 } },
+      { index: 1, step: 2, attempt: true, usage: { available: false } },
+      { index: 2, step: 2, usage: { available: true, inputTokens: 3, outputTokens: 1, totalTokens: 4 } },
+    ],
+    totals: { inputTokens: 13, outputTokens: 3, totalTokens: 16 },
+  };
+  const budget = budgetSnapshot({ used: { calls: 3, makerSteps: 2, tokens: 16 }, remaining: { calls: 2, makerSteps: 1, tokens: 984 } });
+  const baseJob = {
+    jobId: 'job-ui', revision: 1, events: [{ message: '查看设计能力未完成 [INVALID]' }],
+    usage, budget,
+  };
+  for (const [status, extra] of [
+    ['running', {}],
+    ['ready', { revision: 2, draft }],
+  ]) {
+    const runtime = createRuntime();
+    const job = { ...baseJob, status, ...extra };
+    const api = baseApi([]).api;
+    api.studio = async input => {
+      const request = parse(input);
+      if (request.action === 'start') return job;
+      if (request.action === 'poll' || request.action === 'renew' || request.action === 'stop') return job;
+      if (request.action === 'list') return { boards: [] };
+      throw Error(`Unexpected request: ${JSON.stringify(request)}`);
+    };
+    const session = studioSession(api);
+    t.after(() => { session.dispose(); disposeStudio(api); });
+    const tab = session.open('create', { prompt: '制作' });
+    await tab.run({ action: 'start', provider: 'fake', model: 'model-a', prompt: '制作', consent: true });
+    await tick();
+    const StudioComponent = createStudio(runtime.React);
+    runtime.mount(runtime.h(StudioComponent, { api, state: {}, active: true, locale: 'zh' }));
+    runtime.refresh();
+    const text = runtime.text();
+    assert.match(text, /模型用量/);
+    assert.match(text, /输入 13 · 输出 3 · 合计 16/);
+    assert.match(text, /用量不可用（provider 未返回） × 1/);
+    assert.match(text, /步骤 1: 输入 10 · 输出 2 · 合计 12/);
+    assert.match(text, /步骤 2 \(重试\): 用量不可用/);
+    assert.match(text, /模型调用预算/);
+    assert.match(text, /调用 3\/5/);
+    assert.match(text, /制作步数 2\/3/);
+    assert.match(text, /剩余 2/);
+    assert.match(text, /查看设计能力未完成 \[INVALID\]/);
+    assert.equal(text.includes('SECRET'), false);
+  }
+});
+
+test('failed job UI localizes budget errors, shows the fixed code and never renders raw provider detail', async t => {
+  const runtime = createRuntime();
+  const job = {
+    jobId: 'job-budget', status: 'failed', revision: 2,
+    error: '模型调用预算已耗尽，已停止且不会自动重试。 [WH-A-BUDGET]', errorCode: 'OVER_BUDGET',
+    events: [{ message: '制作助手第 1 步开始' }],
+  };
+  const api = baseApi([]).api;
+  api.studio = async input => {
+    const request = parse(input);
+    if (request.action === 'start') return job;
+    if (request.action === 'poll' || request.action === 'renew' || request.action === 'stop') return job;
+    if (request.action === 'list') return { boards: [] };
+    throw Error(`Unexpected request: ${JSON.stringify(request)}`);
+  };
+  const session = studioSession(api);
+  t.after(() => { session.dispose(); disposeStudio(api); });
+  const tab = session.open('create', { prompt: '制作' });
+  await tab.run({ action: 'start', provider: 'fake', model: 'model-a', prompt: '制作', consent: true });
+  await tick();
+  runtime.mount(runtime.h(createStudio(runtime.React), { api, state: {}, active: true, locale: 'zh' }));
+  runtime.refresh();
+  const text = runtime.text();
+  assert.match(text, /模型调用预算或并发已达上限/);
+  assert.match(text, /WH-A-BUDGET/);
+  assert.match(text, /OVER_BUDGET/);
+  assert.equal(text.includes('SECRET-PROVIDER'), false);
+});

@@ -29,6 +29,7 @@ export const AGENT_STAGES = Object.freeze({
   'WH-A-HEADER': '模型请求声明不符',
   'WH-A-TOOL': '工具调用或结果不符',
   'WH-A-REPLY': '模型回复未完成',
+  'WH-A-BUDGET': '模型调用预算或并发已达上限',
   'WH-A-STOP': '制作被取消或超时',
   'WH-A-DISPOSE': '会话释放失败',
 });

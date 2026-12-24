@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { agentFailure, probeError } from './preflight.mjs';
 import { check, failure, problem, bytes, description } from './requests.mjs';
 import { amendDraft, clean, checkedDraft, draftOf, fromSource, localDraft, refreshDraft, verifyEvidence } from './drafts.mjs';
+import { aggregateUsage } from '../../ai/usage.mjs';
+import { createModelBudget } from '../engine/budget.mjs';
 
 const timeout = 300_000, expiry = 1_800_000;
 const leaseMs = 90_000;
@@ -35,10 +37,12 @@ function end(job, status, message) {
   if (message) job.error = message;
   forget(job);
 }
-function snapshot(job) {
+function snapshot(job, budget) {
   const {jobId, status, revision, events} = job;
   const result = { jobId, status, revision, events };
-  for (const key of ['error','question','questionKind','questionGaps','refresh','boardId']) if (job[key] !== undefined) result[key] = job[key];
+  for (const key of ['error','errorCode','question','questionKind','questionGaps','refresh','boardId']) if (job[key] !== undefined) result[key] = job[key];
+  if (job.usage) result.usage = job.usage;
+  if (job.modelJob || job.usage) result.budget = budget?.snapshot();
   if (status === 'ready') result.draft = clean(job.draft);
   return result;
 }
@@ -61,7 +65,7 @@ function log(job, message) {
     if (job.events.length > 100) job.events.shift();
   }
 }
-function prepare(job, ports, draft, amended = false) {
+function prepare(job, ports, draft, amended = false, budget) {
   assertLive(job);
   // Keep task receipts in memory separately: neither the browser nor storage
   // receives a token. A follow-up turn uses the original maker draft.
@@ -83,14 +87,25 @@ function prepare(job, ports, draft, amended = false) {
     check(bytes(clean(job.draft)) + bytes(job.draft.data) + 1024 <= 32 * 1024 * 1024, 'CAPACITY');
   }
   job.status = 'ready';
-  check(bytes(snapshot(job)) <= 63 * 1024 * 1024, 'CAPACITY');
+  check(bytes(snapshot(job, budget)) <= 63 * 1024 * 1024, 'CAPACITY');
   log(job, '草案已通过结构及计算检查，请预览并核对来源。');
 }
 
-async function make(job, ports, load) {
+async function make(job, ports, load, budget) {
   const r = job.input, signal = job.controller.signal;
   const onProgress = event => {
     if (active(job) && job.status === 'running') log(job, typeof event === 'string' ? event : event?.message);
+  };
+  const onUsage = event => {
+    if (!active(job) || job.status !== 'running') return;
+    const entries = job.usageEvents ??= [];
+    entries.push({
+      ...(Number.isSafeInteger(event?.step) ? { step: event.step } : {}),
+      ...(event?.attempt === true ? { attempt: true } : {}),
+      usage: event?.usage,
+    });
+    if (entries.length > 128) entries.splice(0, entries.length - 128);
+    job.usage = aggregateUsage(entries);
   };
   if (r.id) {
     const board = await load(r.id, r.expectedRevision);
@@ -113,7 +128,7 @@ async function make(job, ports, load) {
   }
   if (r.action === 'bind') {
     const draft = await fromSource(() => ports.bindDraft(job.board,job.source,r.bindings));
-    prepare(job, ports, draft);
+    prepare(job, ports, draft, false, budget);
     return;
   }
   if (r.action === 'refresh') {
@@ -123,13 +138,13 @@ async function make(job, ports, load) {
       draft:clean(draft)}, () => active(job));
     assertLive(job);
     job.refresh = refresh;
-    prepare(job, ports, draft);
+    prepare(job, ports, draft, false, budget);
     job.receipts = [...new Set([...job.receipts, ...receipts])];
     return;
   }
   const previous = job.proposal ?? (job.board ? draftOf(job.board) : undefined);
   const output = await ports.make({prompt:job.transcript, provider:r.provider, model:r.model, signal,
-    onProgress, source:job.source, draft:previous && structuredClone(previous)});
+    onProgress, onUsage, budget, source:job.source, draft:previous && structuredClone(previous)});
   assertLive(job);
   if (output.kind === 'question') {
     check(typeof output.question === 'string' && output.question.trim() && output.question.length <= 1000);
@@ -150,10 +165,10 @@ async function make(job, ports, load) {
     return;
   }
   check(output.kind === 'draft');
-  prepare(job, ports, output.draft);
+  prepare(job, ports, output.draft, false, budget);
 }
 
-export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry } = {}) {
+export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry } = {}, budget = createModelBudget()) {
   const jobs = new Map(), pending = new Set();
   function allocate(r, peer, owner) {
     for (const job of jobs.values()) {
@@ -164,6 +179,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       'CAPACITY', '待处理草案较多，请先关闭或确认已有草案。');
     const now = Date.now();
     const job = { jobId:randomUUID(), status:'running', revision:1, input:r, events:[],
+      modelJob: ['start','refresh','revise'].includes(r.action),
       expiresAt:now + taskExpiry, turnUntil:Infinity,
       leaseUntil:background.has(r.action) ? now + leaseMs : Infinity,
       peer, owner, controller:new AbortController() };
@@ -204,14 +220,22 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     }
     delete job.question;
     job.status = 'running';
+    delete job.errorCode;
     log(job, r.action === 'start' ? '准备独立制作任务。' : '准备核对项目来源。');
     job.turnUntil = Date.now() + taskTimeout;
     const timer = setTimeout(() => end(job, 'failed', '制作超时，任务已取消。'), taskTimeout);
     timer.unref?.();
     job.timer = timer;
     const load = (id, version) => ports.load(id, version, () => active(job));
-    const task = make(job, ports, load).catch(e => {
-      if (!inactive(job)) end(job, 'failed', (agentFailure(e) ?? failure(e)).publicMessage);
+    const task = make(job, ports, load, budget).catch(e => {
+      if (inactive(job)) return;
+      const mapped = e?.code === 'AGENT_OVER_BUDGET'
+        ? problem('OVER_BUDGET', '模型调用预算已耗尽，已停止且不会自动重试。 [WH-A-BUDGET]')
+        : e?.code === 'AGENT_CAPACITY'
+          ? problem('CAPACITY', '当前模型调用并发已达上限，已停止且不会自动重试。 [WH-A-CAPACITY]')
+          : agentFailure(e) ?? failure(e);
+      job.errorCode = mapped.code;
+      end(job, 'failed', mapped.publicMessage);
     }).finally(() => {
       clearTimeout(timer);
       if (job.timer === timer) job.turnUntil = Infinity;
@@ -247,9 +271,9 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
         }
         const draft = await localDraft(ports, r, job.board, job, load, signal);
         check(authorized(), 'CANCELLED');
-        prepare(job, ports, draft);
+        prepare(job, ports, draft, false, budget);
       }
-      return snapshot(job);
+      return snapshot(job, budget);
     } catch (e) { job.disconnect(); throw e; }
   }
   async function commit(job, r, { signal, authorized }) {
@@ -330,7 +354,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
         check(job.status === 'ready' && !job.committing && job.input.action !== 'refresh', 'STALE');
         const draft = amendDraft(job.proposal, r.definition, job.draft.base);
         const next = {...job, events:[...job.events], revision:job.revision+1};
-        prepare(next, ports, draft, true);
+        prepare(next, ports, draft, true, budget);
         // Evidence removed from the visible draft cannot be silently restored;
         // retain the original proof set privately for the final source recheck.
         next.receipts = [...new Set([...job.receipts,...next.receipts])];
@@ -341,7 +365,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
         start(job, r.prompt);
         job.revision++;
       }
-      return snapshot(job);
+      return snapshot(job, budget);
     },
     async dispose() {
       for (const job of jobs.values()) job.disconnect();

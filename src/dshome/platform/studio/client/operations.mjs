@@ -21,13 +21,31 @@ function displayValue(value) {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value);
   return JSON.stringify(value);
 }
+export function usageText(t, usage) {
+  if (usage === null || usage === undefined) return `${t('OpsUsage')}: ${t('OpsUsagePending')}`;
+  if (usage.available !== true) return `${t('OpsUsage')}: ${t('OpsUsageUnavailable')}`;
+  const parts = [];
+  if (Number.isSafeInteger(usage.inputTokens)) parts.push(`${t('OpsUsageInput')} ${usage.inputTokens}`);
+  if (Number.isSafeInteger(usage.outputTokens)) parts.push(`${t('OpsUsageOutput')} ${usage.outputTokens}`);
+  if (Number.isSafeInteger(usage.cacheReadTokens) || Number.isSafeInteger(usage.cacheWriteTokens)) {
+    parts.push(`${t('OpsUsageCache')} ${usage.cacheReadTokens ?? '—'}/${usage.cacheWriteTokens ?? '—'}`);
+  }
+  if (Number.isSafeInteger(usage.reasoningTokens)) parts.push(`${t('OpsUsageReasoning')} ${usage.reasoningTokens}`);
+  if (Number.isSafeInteger(usage.totalTokens)) parts.push(`${t('OpsUsageTotal')} ${usage.totalTokens}`);
+  return `${t('OpsUsage')}: ${parts.length ? parts.join(' · ') : t('OpsUsageUnavailable')}`;
+}
+export function budgetText(t, budget) {
+  if (!budget?.limits || !budget?.used || !budget?.remaining) return '';
+  const reserved = budget.reserved?.tokens ?? 0;
+  return `${t('OpsBudget')}: ${t('OpsBudgetCalls')} ${budget.used.calls}/${budget.limits.maxCallsPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.calls} · ${t('OpsBudgetMakerSteps')} ${budget.used.makerSteps}/${budget.limits.maxMakerStepsPerHour} · ${t('OpsBudgetTokens')} ${budget.used.tokens}/${budget.limits.maxTokensPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.tokens} · ${t('OpsBudgetReserved')} ${reserved} · ${t('OpsBudgetActive')} ${budget.activeCalls ?? 0}`;
+}
 function mergeRun(runs, run) {
   if (!run || typeof run.runId !== 'string') return runs;
   return [run, ...runs.filter(item => item.runId !== run.runId)].slice(0, 20);
 }
 
 export function createOperations(React, ui) {
-  const { h, box, row, stack, note, btn, select, check, heading, progress } = ui;
+  const { h, box, row, stack, note, btn, select, check, heading, progress, input } = ui;
   return function OperationsPanel({ x, board, request, locked = false }) {
     const { t, api, tab, s, session } = x;
     const [models, setModels] = React.useState(null);
@@ -37,6 +55,12 @@ export function createOperations(React, ui) {
     const [busy, setBusy] = React.useState('');
     const [issue, setIssue] = React.useState(null);
     const [runs, setRuns] = React.useState([]);
+    const [armed, setArmed] = React.useState([]);
+    const [triggerKnown, setTriggerKnown] = React.useState(false);
+    const [budget, setBudget] = React.useState(null);
+    const [pending, setPending] = React.useState({});
+    const [armConsentFor, setArmConsentFor] = React.useState(null);
+    const [armBudgets, setArmBudgets] = React.useState({});
     // One in-flight write identity per run. A retry after UNCERTAIN must check
     // the receipt of the original write, not submit a fresh confirmation.
     const confirmRequests = React.useRef(null);
@@ -44,6 +68,11 @@ export function createOperations(React, ui) {
     const mounted = React.useRef(true);
     React.useEffect(() => () => { mounted.current = false; }, []);
     const operations = Array.isArray(board.definition.operations) ? board.definition.operations : [];
+    const declaredTriggers = Array.isArray(board.definition.triggers)
+      ? board.definition.triggers.filter(item => operations.some(op => op.key === item.operation))
+      : [];
+    const hasTriggers = declaredTriggers.length > 0;
+    const triggerSignature = declaredTriggers.map(item => [item.key, item.operation, item.on]).map(item => JSON.stringify(item)).join('|');
     const operation = request ? operations.find(item => item.key === request.key) : null;
     const table = operation ? board.definition.tables.find(item => item.key === operation.table) : null;
     const rawRow = operation && request ? (board.data?.[operation.table] ?? []).find(item => item._id === request.rowId) : null;
@@ -54,6 +83,12 @@ export function createOperations(React, ui) {
         return result.rows[operation.table]?.find(item => item._id === request.rowId) ?? rawRow;
       } catch { return rawRow; }
     }, [board.definition, board.data, operation?.key, request?.rowId]);
+    const applyTriggerStatus = result => {
+      setArmed(Array.isArray(result?.armed) ? result.armed : []);
+      setPending(result?.pending && typeof result.pending === 'object' ? result.pending : {});
+      if (result?.budget) setBudget(result.budget);
+      setTriggerKnown(true);
+    };
     const loadModels = () => {
       if (busy) return;
       setBusy('models'); setIssue(null); setModelsIssue(null);
@@ -68,6 +103,7 @@ export function createOperations(React, ui) {
         // previous model choice or consent across it.
         setSelectedIndex(null);
         setConsentFor(null);
+        setArmConsentFor(null);
         setBusy('');
       }).catch(error => {
         if (!mounted.current) return;
@@ -77,10 +113,23 @@ export function createOperations(React, ui) {
     const refreshRuns = () => {
       if (busy) return;
       setBusy('list'); setIssue(null);
-      Promise.resolve().then(() => api.studio({ action: 'operationList', id: board.id })).then(result => {
+      Promise.resolve().then(async () => {
+        const result = await api.studio({ action: 'operationList', id: board.id });
         if (!mounted.current) return;
         if (Array.isArray(result?.runs)) setRuns(result.runs);
-        setBusy('');
+        if (result?.budget) setBudget(result.budget);
+        if (hasTriggers) {
+          try {
+            const status = await api.studio({ action: 'triggerStatus', id: board.id });
+            if (mounted.current) applyTriggerStatus(status);
+          } catch (error) {
+            if (mounted.current) {
+              setArmed([]); setPending({}); setTriggerKnown(true);
+              setIssue(issueOf(t, error));
+            }
+          }
+        }
+        if (mounted.current) setBusy('');
       }).catch(error => {
         if (!mounted.current) return;
         setIssue(issueOf(t, error)); setBusy('');
@@ -106,13 +155,26 @@ export function createOperations(React, ui) {
       if (!operations.length) return undefined;
       let live = true;
       const ctrl = new AbortController();
-      Promise.resolve().then(() => api.studio({ action: 'operationList', id: board.id }, ctrl.signal)).then(result => {
-        if (live && !ctrl.signal.aborted && Array.isArray(result?.runs)) setRuns(result.runs);
+      Promise.resolve().then(async () => {
+        const result = await api.studio({ action: 'operationList', id: board.id }, ctrl.signal);
+        if (!live || ctrl.signal.aborted) return;
+        if (Array.isArray(result?.runs)) setRuns(result.runs);
+        if (result?.budget) setBudget(result.budget);
+        if (hasTriggers) {
+          try {
+            const status = await api.studio({ action: 'triggerStatus', id: board.id }, ctrl.signal);
+            if (live && !ctrl.signal.aborted) applyTriggerStatus(status);
+          } catch (error) {
+            if (!live || ctrl.signal.aborted) return;
+            setArmed([]); setPending({}); setTriggerKnown(true);
+            setIssue(issueOf(t, error));
+          }
+        }
       }).catch(error => {
         if (live && !ctrl.signal.aborted) setIssue(issueOf(t, error));
       });
       return () => { live = false; ctrl.abort(); };
-    }, [board.id]);
+    }, [board.id, hasTriggers, triggerSignature]);
     React.useEffect(() => {
       if (!operations.length) return undefined;
       let live = true;
@@ -204,6 +266,50 @@ export function createOperations(React, ui) {
         setIssue(issueOf(t, error)); setBusy('');
       });
     };
+    const triggerBudget = key => armBudgets[key] ?? { maxCalls: '10', maxTokens: '50000' };
+    const armTrigger = trigger => {
+      if (busy || locked || !chosen || armConsentFor !== trigger.key || board.archived) return;
+      const raw = triggerBudget(trigger.key);
+      const maxCalls = Number(raw.maxCalls), maxTokens = Number(raw.maxTokens);
+      if (!Number.isSafeInteger(maxCalls) || maxCalls < 1 || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return;
+      setBusy(`arm:${trigger.key}`); setIssue(null);
+      Promise.resolve().then(() => api.studio({
+        action: 'triggerArm', id: board.id, expectedRevision: board.revision,
+        trigger: trigger.key, provider: chosen.provider, model: chosen.model,
+        consent: true, budget: { maxCalls, maxTokens },
+      })).then(result => {
+        if (!mounted.current) return;
+        if (result?.trigger) {
+          setArmed(current => [
+            ...current.filter(item => !(item.boardId === board.id && item.trigger === trigger.key)),
+            result.trigger,
+          ]);
+        }
+        if (result?.budget) setBudget(result.budget);
+        setTriggerKnown(true);
+        setArmConsentFor(null);
+        setBusy('');
+      }).catch(error => {
+        if (!mounted.current) return;
+        setIssue(issueOf(t, error)); setBusy('');
+      });
+    };
+    const disarmTriggers = (triggerId, all = false) => {
+      if (busy) return;
+      setBusy('triggerDisarm'); setIssue(null);
+      const request = all
+        ? { action: 'triggerDisarm', id: board.id, all: true }
+        : { action: 'triggerDisarm', triggerId };
+      Promise.resolve().then(() => api.studio(request)).then(result => {
+        if (!mounted.current) return;
+        applyTriggerStatus(result);
+        setArmConsentFor(null);
+        setBusy('');
+      }).catch(error => {
+        if (!mounted.current) return;
+        setIssue(issueOf(t, error)); setBusy('');
+      });
+    };
     const opLabel = key => operations.find(item => item.key === key)?.label || key;
     const fieldLabel = (tableKey, fieldKey) => {
       const definition = board.definition.tables.find(item => item.key === tableKey);
@@ -225,6 +331,7 @@ export function createOperations(React, ui) {
       note(t('OpsHint')),
       busy && h('div', { role: 'status', className: 'wsc-status' }, progress(t('OpsWorking')), t('OpsWorking')),
       issue && h('div', { role: 'alert', className: 'wsc-alert' }, `${issue.message} [${issue.code}]`),
+      budget && h('p', { className: 'wsc-note', 'data-ops-budget': 'true' }, budgetText(t, budget)),
       request && operation && table && rawRow && stack(
         h('strong', null, `${operation.label} · ${table.label} · ${request.rowId}`),
         note(t('OpsSendFields')),
@@ -244,6 +351,7 @@ export function createOperations(React, ui) {
                   // Consent is for one explicit provider/model route and one
                   // request; changing the route invalidates it.
                   setConsentFor(null);
+                  setArmConsentFor(null);
                 },
                 { 'aria-label': t('OpsModel'), disabled: !!busy || !models.length })),
             btn(t('OpsReloadModels'), loadModels, !!busy, 'plain'),
@@ -255,6 +363,61 @@ export function createOperations(React, ui) {
         row(btn(t('OpsStart'), startRun, !canStart, 'primary')),
         locked && note(t('OpsLocked')),
       ),
+      hasTriggers && h('div', { className: 'wsc-card', 'data-triggers': 'panel' },
+        row(h('strong', null, t('OpsTriggerTitle')), box('grow'),
+          btn(t('OpsTriggerDisarmAll'), () => disarmTriggers(null, true),
+            !!busy || !armed.some(item => item.boardId === board.id), 'plain')),
+        note(t('OpsTriggerHint')),
+        note(`${t('OpsTriggerPending')} · ${Number.isSafeInteger(pending[board.id]) ? pending[board.id] : runs.filter(run => run.boardId === board.id && run.status === 'proposed').length}`),
+        !triggerKnown && note(t('OpsTriggerNoStatus')),
+        declaredTriggers.map(trigger => {
+          const current = armed.find(item => item.boardId === board.id && item.trigger === trigger.key &&
+            JSON.stringify(item.condition ?? {}) === JSON.stringify(trigger.on ?? {}));
+          const triggerOp = operations.find(item => item.key === trigger.operation);
+          const triggerTable = triggerOp ? board.definition.tables.find(item => item.key === triggerOp.table) : null;
+          const triggerField = trigger.on?.type === 'edit'
+            ? triggerTable?.fields.find(item => item.key === trigger.on.field) : null;
+          const condition = trigger.on?.type === 'edit'
+            ? `${t('OpsTriggerConditionEdit')} ${triggerField?.label || trigger.on.field}${Object.hasOwn(trigger.on ?? {}, 'to') ? ` = ${displayValue(trigger.on.to)}` : ` · ${t('OpsTriggerAnyValue')}`}`
+            : `${t('OpsTriggerConditionInterval')} ${trigger.on?.seconds}s`;
+          const sentFields = (triggerOp?.input?.fields ?? []).map(key => {
+            const field = triggerTable?.fields.find(item => item.key === key);
+            return `${field?.label || key}（${key}）`;
+          }).join('、');
+          const rawBudget = triggerBudget(trigger.key);
+          const maxCalls = Number(rawBudget.maxCalls), maxTokens = Number(rawBudget.maxTokens);
+          const canArm = !!chosen && armConsentFor === trigger.key &&
+            Number.isSafeInteger(maxCalls) && maxCalls >= 1 && Number.isSafeInteger(maxTokens) && maxTokens >= 1 &&
+            !busy && !locked && !board.archived;
+          return h('div', { className: 'wsc-card', key: trigger.key, 'data-trigger': trigger.key,
+            'data-armed': current ? 'true' : 'false' },
+          row(h('strong', null, trigger.label || trigger.key),
+            h('span', { 'data-trigger-state': current ? 'armed' : 'unarmed' }, current ? t('OpsTriggerArmed') : t('OpsTriggerUnarmed'))),
+          note(condition),
+          note(`${t('OpsTriggerFields')}: ${sentFields || '—'}`),
+          current
+            ? stack(
+              note(`${current.provider} / ${current.model}`),
+              note(`${t('OpsBudgetCalls')} ${current.budget?.callsUsed ?? 0}/${current.budget?.maxCalls ?? '—'} · ${t('OpsBudgetRemaining')} ${current.budget?.remainingCalls ?? '—'} · ${t('OpsBudgetTokens')} ${current.budget?.tokensUsed ?? 0}/${current.budget?.maxTokens ?? '—'} · ${t('OpsBudgetRemaining')} ${current.budget?.remainingTokens ?? '—'}`),
+              current.lastSkip && note(`${t('OpsTriggerLastSkip')} ${codeText(t, current.lastSkip.code)} [${current.lastSkip.code}]`),
+              current.lastRun && note(`${t('OpsStatus')} ${t('OpsStatus_' + current.lastRun.status) || current.lastRun.status}`),
+              row(btn(t('OpsTriggerDisarm'), () => disarmTriggers(current.triggerId), !!busy, 'plain',
+                { 'data-trigger-disarm': trigger.key })))
+            : stack(
+              note(t('OpsTriggerUnarmed')),
+              row(
+                h('label', { className: 'wsc-field' }, h('span', null, t('OpsTriggerBudgetCalls')),
+                  input(rawBudget.maxCalls, value => setArmBudgets(state => ({
+                    ...state, [trigger.key]: { ...(state[trigger.key] ?? { maxCalls: '10', maxTokens: '50000' }), maxCalls: value },
+                  })), { type: 'number', min: 1, disabled: !!busy, 'aria-label': `${t('OpsTriggerBudgetCalls')} · ${trigger.label || trigger.key}` })),
+                h('label', { className: 'wsc-field' }, h('span', null, t('OpsTriggerBudgetTokens')),
+                  input(rawBudget.maxTokens, value => setArmBudgets(state => ({
+                    ...state, [trigger.key]: { ...(state[trigger.key] ?? { maxCalls: '10', maxTokens: '50000' }), maxTokens: value },
+                  })), { type: 'number', min: 1, disabled: !!busy, 'aria-label': `${t('OpsTriggerBudgetTokens')} · ${trigger.label || trigger.key}` }))),
+              check(t('OpsTriggerConsent'), armConsentFor === trigger.key, value => setArmConsentFor(value ? trigger.key : null),
+                { disabled: !!busy, 'data-trigger-consent': trigger.key }),
+              row(btn(t('OpsTriggerArm'), () => armTrigger(trigger), !canArm, 'primary', { 'data-trigger-arm': trigger.key }))));
+        })),
       runs.length === 0
         ? note(t('OpsNoRuns'))
         : h('div', { className: 'wsc-stack', 'data-operations-runs': 'true' },
@@ -266,10 +429,12 @@ export function createOperations(React, ui) {
             return h('div', { className: 'wsc-card', key: run.runId, 'data-run': run.runId },
               row(h('strong', null, `${opLabel(run.operation)} · ${run.rowId}`),
                 note(`${t('OpsStatus')} ${t('OpsStatus_' + run.status) || run.status} · ${run.provider} / ${run.model}`),
+                run.source === 'trigger' && note(`${t('OpsTriggered')} · ${run.trigger || ''}`),
                 box('grow'),
                 active && btn(t('OpsStop'), () => runAction(run, 'operationStop'), !!busy, 'danger')),
               ['queued', 'running'].includes(run.status) && h('div', { role: 'status', className: 'wsc-status' }, progress(t('OpsWorking')), t('OpsWorking')),
               run.error && h('div', { role: 'alert', className: 'wsc-alert' }, `${codeText(t, run.error.code)} [${run.error.code}]`),
+              h('p', { className: 'wsc-note', 'data-run-usage': run.runId }, usageText(t, run.usage)),
               run.uncertain && note(t('OpsUncertain')),
               stale && h('div', { role: 'status', className: 'wsc-status' }, t('OpsStaleProposal')),
               diffTable(run),

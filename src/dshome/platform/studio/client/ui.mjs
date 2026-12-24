@@ -20,11 +20,15 @@ export function controls(React) {
   const summary = (title, children, open = false) => h('details', { className: 'wsc-details', open: open || undefined }, h('summary', null, title), children);
   const log = (t, events, open = false) => events.length > 0 && summary(`${t('JobLog')} · ${events.length}`,
     h('ol', { className: 'wsc-log', reversed: true }, [...events].reverse().map((e, i) => h('li', { key: events.length - i }, e.message))), open);
-  const failedRun = (t, { error, events, replies }, previous = false) => stack(
-    h('div', { role: previous ? undefined : 'alert' }, failureReason(t, error)),
+  const failedRun = (t, { error, code, events, replies }, previous = false) => {
+    const reason = failureReason(t, error);
+    const label = code && !String(reason).includes(`[${code}]`) ? `${reason} [${code}]` : reason;
+    return stack(
+    h('div', { role: previous ? undefined : 'alert' }, label),
     !previous && note(t('Ended')), note(t('RecordScope')),
     replies.length > 0 && summary(t('PreviousReplies'), h('ol', null, replies.map((text, i) => h('li', { className: 'wsc-text', key: i }, text))), previous),
     log(t, events, true));
+  };
   const progress = text => h('progress', { className: 'wsc-progress', 'aria-label': text });
   function Paged({ t, items, render }) {
     const [index, move] = React.useState(0);

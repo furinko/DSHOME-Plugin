@@ -12,6 +12,9 @@ export const OPERATION_LIMITS = Object.freeze({
   maxCharsDefault: 16000,
   maxCharsHard: 32000,
   maxBatch: 32,
+  triggers: 16,
+  triggerIntervalMinSeconds: 60,
+  triggerIntervalMaxSeconds: 3600,
 });
 
 export const CAPABILITIES = Object.freeze({
@@ -47,11 +50,19 @@ export const CAPABILITIES = Object.freeze({
     crossTable: false,
   }),
   scheduling: Object.freeze({
-    supported: false,
-    triggers: Object.freeze([]),
-    editTrigger: false,
-    intervalTrigger: false,
+    supported: true,
+    mode: 'explicit-owner-arm-edit-interval',
+    triggers: Object.freeze(['edit', 'interval']),
+    editTrigger: true,
+    intervalTrigger: true,
+    intervalSecondsMin: OPERATION_LIMITS.triggerIntervalMinSeconds,
+    intervalSecondsMax: OPERATION_LIMITS.triggerIntervalMaxSeconds,
+    armMode: 'explicit-owner-consent-memory-only',
+    autoArm: false,
+    persistentArming: false,
+    autoResume: false,
     background: false,
+    autoSubmit: false,
   }),
   operations: Object.freeze({
     supported: true,
@@ -76,17 +87,20 @@ export const CAPABILITIES = Object.freeze({
     modelBindingInDefinition: false,
     credentialsInDefinition: false,
     existingRowsOnly: true,
+    triggers: true,
+    triggerArming: 'explicit-owner-only-memory-peer-bound',
   }),
   unsupported: Object.freeze([
-    'triggers', 'edit-or-interval-triggered-runs', 'background-scheduling',
-    'automatic-approval', 'auto-submit', 'automatic-retry', 'tool-calling',
+    'background-scheduling', 'automatic-trigger-arming', 'persistent-trigger-arming',
+    'automatic-trigger-resume', 'automatic-approval', 'auto-submit', 'automatic-retry', 'tool-calling',
     'model-or-credential-binding-in-definition', 'persistent-run-ledger',
     'new-record-or-cross-table-writeback', 'scripts-or-urls-in-operations',
   ]),
 });
 
 export const CAPABILITY_GUIDE = [
-  `operations 扩展（operations@1）：定义可声明 operations:[{key,label,table,when?,input:{fields:[字段key...]},instruction,output:{fields:[{field,maxChars?}]},limits?:{timeoutMs?,maxOutputChars?},approval?}]；视图用 operations:[作业key...] 引用同表作业。最多 ${OPERATION_LIMITS.operations} 个作业、${OPERATION_LIMITS.fields} 个输入字段、${OPERATION_LIMITS.outputFields} 个输出字段。`,
-  `作业仅在 owner 手动选择 provider/model 并明确同意后执行一次无工具 completion；input.fields 只发送本表当前行的这些字段快照（原始或公式可读字段），instruction 是纯文本任务描述（≤${OPERATION_LIMITS.instructionChars} 字符），不得含 URL、脚本、凭据或模型绑定。output.fields 只能引用同表原始可写字段，排除主键、只读、公式、带 transitions 的状态字段；运行时按类型/枚举/范围/maxChars 校验。limits 只可收紧：timeoutMs ≤ ${OPERATION_LIMITS.timeoutMsHard}，maxOutputChars ≤ ${OPERATION_LIMITS.outputCharsHard}；approval 首版只支持 required。`,
-  '执行只产出字段级 diff 提案，Board/data/revision 不变；人工确认后才经既有 store edit 原子写回并留下可恢复的历史修订。无 triggers、无后台或定时调度、无自动提交、无自动重试、无工具调用、无新建记录或跨表写入、无持久运行台账；运行记录仅在内存。能力清单可通过 workbench_capabilities 读取。',
+  `operations 扩展（operations@1）：定义可声明 operations:[{key,label,table,when?,input:{fields:[字段key...]},instruction,output:{fields:[{field,maxChars?}]},limits?:{timeoutMs?,maxOutputChars?},approval?}]；视图用 operations:[作业key...] 引用同表作业；可选 triggers:[{key,label?,operation,on}] 绑定同表已声明作业。最多 ${OPERATION_LIMITS.operations} 个作业、${OPERATION_LIMITS.fields} 个输入字段、${OPERATION_LIMITS.outputFields} 个输出字段、${OPERATION_LIMITS.triggers} 个触发器。`,
+  `triggers 仅支持两种显式条件：on:{type:'edit',field,to?} 命中同表可写原始字段（field 为该表可写字段 key，给出 to 时必须符合字段约束；省略 to 表示该字段所在行被本次提交触及）和 on:{type:'interval',seconds}（整数 ${OPERATION_LIMITS.triggerIntervalMinSeconds}–${OPERATION_LIMITS.triggerIntervalMaxSeconds} 秒）。未知类型、凭据、模型绑定、脚本、URL 或未声明 operations@1 的 triggers 一律拒绝。没有 manual 触发器：手动运行使用 operationStart。`,
+  `作业仅在 owner 显式选择 provider/model 并明确同意后运行一次无工具 completion；input.fields 只发送本表当前行的这些字段快照（原始或公式可读字段），instruction 是纯文本任务描述（≤${OPERATION_LIMITS.instructionChars} 字符），不得含 URL、脚本、凭据或模型绑定。output.fields 只能引用同表原始可写字段，排除主键、只读、公式、带 transitions 的状态字段；运行时按类型/枚举/范围/maxChars 校验。limits 只可收紧：timeoutMs ≤ ${OPERATION_LIMITS.timeoutMsHard}，maxOutputChars ≤ ${OPERATION_LIMITS.outputCharsHard}；approval 首版只支持 required。`,
+  '执行只产出字段级 diff 提案，Board/data/revision 不变；人工确认后才经既有 store edit 原子写回并留下可恢复的历史修订。触发器不自启、不自动恢复：定义只能声明，必须由 owner 对具体 provider/model 与预算显式武装；武装只在 Host 内存中并绑定当前连接，断连/降权/卸载/归档/重启即撤防。edit 只在成功提交命中后入队，interval 由 Host 受控滴答；触发与手动运行共用并发、容量、预算守卫及人工确认流程。仍无后台常驻、不自动提交、不自动重试、不调用工具、不新建记录或跨表写入、无持久运行台账；运行记录仅在内存。能力清单可通过 workbench_capabilities 读取。',
 ].join('\n');

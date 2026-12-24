@@ -6,7 +6,8 @@ import { scenarioBusy } from './session.mjs';
 import { missingInputs } from '../portable/inputs.mjs';
 import { resolveRefresh } from '../store/resolve.mjs';
 import { caption, definitionChanges, measure } from './forms.mjs';
-import { createOperations } from './operations.mjs';
+import { createOperations, usageText, budgetText } from './operations.mjs';
+import { failureReason } from './locale.mjs';
 
 export const hasAuthoringNotes = draft => [draft.warnings, draft.assumptions, draft.checks].some(list => list?.length);
 
@@ -16,6 +17,29 @@ export function preview(React, ui) {
   const Editor = createEditor(React);
   const Scenarios = createScenarios(React);
   const Operations = createOperations(React, ui);
+  function UsagePanel({ t, job }) {
+    if (!job?.usage && !job?.budget) return null;
+    const lines = [];
+    if (job.usage) {
+      if (job.usage.available) lines.push(usageText(t, { available: true, ...(job.usage.totals ?? {}) }));
+      else lines.push(usageText(t, { available: false }));
+      if (job.usage.unavailableCalls) {
+        lines.push(`${t('OpsUsageUnavailable')} × ${job.usage.unavailableCalls}`);
+      }
+      for (const call of job.usage.calls ?? []) {
+        const label = call.step !== undefined ? `${t('OpsUsageStep')} ${call.step}` : t('OpsUsageCall');
+        const retry = call.attempt ? ` (${t('OpsUsageRetry')})` : '';
+        const value = call.usage?.available
+          ? usageText(t, call.usage).replace(`${t('OpsUsage')}: `, '')
+          : t('OpsUsageUnavailable');
+        lines.push(`${label}${retry}: ${value}`);
+      }
+    } else {
+      lines.push(usageText(t, null));
+    }
+    if (job.budget) lines.push(budgetText(t, job.budget));
+    return h('div', { className: 'wsc-stack', 'data-job-usage': 'true' }, ...lines.filter(Boolean).map((line, index) => note(line)));
+  }
   function item(value) {
     return typeof value === 'object' && value != null ? h('pre', { className: 'wsc-code' }, JSON.stringify(value, null, 2)) : note(String(value));
   }
@@ -86,12 +110,13 @@ export function preview(React, ui) {
     if (status === 'running') return box('form', box('hero', heading(activity),
       page === 'create' && note(t('Budget')),
       !s.stalled && progress(activity), h('div', { role: 'status' }, events.at(-1)?.message),
+      h(UsagePanel, { t, job }),
       row(btn(t(s.expired ? 'BackForm' : 'Stop'), tab.stop, false, 'danger'), s.stalled && !s.expired && btn(t('RetryPoll'), tab.poll))), log);
-    if (status === 'question') return box('form', box('hero', h(Followup, { x }), btn(t('Stop'), tab.stop)), log);
+    if (status === 'question') return box('form', box('hero', h(Followup, { x }), btn(t('Stop'), tab.stop), h(UsagePanel, { t, job })), log);
     if (status === 'failed' && s.lastFailure) return box('form', heading(t('Failed')),
-      row(btn(t('BackForm'), tab.stop)), ui.failedRun(t, s.lastFailure));
+      row(btn(t('BackForm'), tab.stop)), h(UsagePanel, { t, job }), ui.failedRun(t, s.lastFailure));
     if (status !== 'ready' || !draft) return box('form', heading(t(status === 'stopped' ? 'Stopped' : 'Failed')),
-      h('div', { role: 'alert' }, job.error), log, btn(t('BackForm'), tab.stop));
+      h('div', { role: 'alert' }, failureReason(t, job.error)), h(UsagePanel, { t, job }), log, btn(t('BackForm'), tab.stop));
     if (s.amendment) return stack(row(heading(t('EditDraft')), box('grow'),
       btn(t('CancelEdit'), tab.cancelDraftEdit), btn(t('Check'), tab.previewAmendment, !s.valid || s.stale, 'primary')),
     h(Editor, { definition: s.amendment, data: draft.data, onChange: amendment => tab.set({ amendment }),
@@ -114,6 +139,7 @@ export function preview(React, ui) {
     readonly && box('flag', t('ReadOnly')),
     h(Facts, { draft, old: board?.definition, t }), refresh && h(Differences, { x }),
     page === 'create' && summary(t('Revise'), h(Followup, { x }), !!form.reply), log),
+    h(UsagePanel, { t, job }),
     h(Canvas, { x, draft, data: s.trial ?? base, baseline: refresh?.base ?? job.base ?? draft.base ?? draft.data }));
   }
   function Desk({ x }) {

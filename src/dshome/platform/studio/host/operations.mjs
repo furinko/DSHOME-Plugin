@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { OPERATION_LIMITS as OL } from '../engine/capabilities.mjs';
 import { fieldHardChars } from '../engine/schema.mjs';
 import { validScalar } from '../engine/guard.mjs';
+import { normalizeUsage } from '../../ai/usage.mjs';
+import { createModelBudget, newArmCounters } from '../engine/budget.mjs';
 import { check, problem } from './requests.mjs';
 
 const ACTIONS = Object.freeze([
   'operationStart', 'operationBatch', 'operationPoll', 'operationStop',
   'operationDiscard', 'operationConfirm', 'operationList',
+  'triggerArm', 'triggerDisarm', 'triggerStatus',
 ]);
 const ACTIVE = new Set(['queued', 'running', 'proposed']);
 const TERMINAL = new Set(['confirmed', 'discarded', 'failed', 'cancelled', 'expired']);
@@ -47,6 +50,7 @@ function normalizeOptions(input = {}) {
     const min = ['maxRunsPerHour', 'maxOutputCharsPerHour'].includes(key) ? 0 : 1;
     options[key] = sanitize(input[key], fallback, min, Number.MAX_SAFE_INTEGER);
   }
+  if (typeof input.now === 'function') options.now = input.now;
   return options;
 }
 function errorOf(code) {
@@ -125,16 +129,24 @@ function parseOutput(operation, raw, rowId, rawRow, limits) {
   return diff;
 }
 
-export function createOperations(ports, options = {}) {
+export function createOperations(ports, options = {}, sharedBudget) {
   const opt = normalizeOptions(options);
+  const now = () => {
+    try {
+      const value = opt.now?.();
+      return Number.isFinite(value) ? value : Date.now();
+    } catch { return Date.now(); }
+  };
+  const budget = sharedBudget ?? createModelBudget(undefined, now);
   const runs = new Map(), queue = [], hour = [];
+  const arms = new Map();
   let running = 0, disposed = false;
   const ownerOk = owner => { try { return owner() === true; } catch { return false; } };
   function alive(run) {
     return !disposed && !run.peer?.aborted && ownerOk(run.owner) && !run.controller.signal.aborted;
   }
   function event(run, status, extra = {}) {
-    const at = Date.now();
+    const at = now();
     run.updatedAt = at;
     run.events.push({ status, at, operation: run.operation, rowId: run.rowId, ...extra });
     if (run.events.length > 32) run.events.shift();
@@ -172,17 +184,21 @@ export function createOperations(ports, options = {}) {
     detachPeer(run);
     clearProposal(run);
     run.status = status;
-    if (run.startedAt !== undefined) run.elapsedMs = Date.now() - run.startedAt;
+    if (run.startedAt !== undefined) run.elapsedMs = now() - run.startedAt;
     if (code) run.error = errorOf(code);
     else run.error = null;
     if (code) event(run, status, { code });
     else event(run, status);
     run.controller.abort();
+    if (run.budgetReservation?.state === 'reserved' || run.budgetReservation?.state === 'active') {
+      run.budgetReservation.release();
+      if (!run.usage) run.usage = { available: false };
+    }
     finishBusy(run);
     if (wasRunning) pump();
   }
-  function pruneHour(now = Date.now()) {
-    while (hour.length && hour[0].at <= now - 3600000) hour.shift();
+  function pruneHour(at = now()) {
+    while (hour.length && hour[0].at <= at - 3600000) hour.shift();
   }
   function hourChars() {
     let total = 0;
@@ -197,8 +213,10 @@ export function createOperations(ports, options = {}) {
     }
   }
   function snapshot(run) {
-    const now = Date.now();
-    const elapsed = run.status === 'running' && run.startedAt !== undefined ? now - run.startedAt : run.elapsedMs;
+    const at = now();
+    const elapsed = run.status === 'running' && run.startedAt !== undefined ? at - run.startedAt : run.elapsedMs;
+    const terminal = ['proposed', 'confirmed', 'discarded', 'failed', 'cancelled', 'expired'].includes(run.status);
+    const usage = run.usage ?? (terminal ? { available: false } : null);
     return {
       runId: run.runId, boardId: run.boardId, operation: run.operation, rowId: run.rowId,
       baseRevision: run.baseRevision, provider: run.provider, model: run.model,
@@ -209,6 +227,10 @@ export function createOperations(ports, options = {}) {
       ...(run.uncertain ? { uncertain: true } : {}),
       ...(run.status === 'confirmed' && run.resultRevision !== undefined ? { resultRevision: run.resultRevision } : {}),
       ...(run.status === 'proposed' && run.expiresAt !== undefined ? { expiresAt: run.expiresAt } : {}),
+      usage,
+      source: run.source ?? 'manual',
+      ...(run.trigger ? { trigger: run.trigger } : {}),
+      ...(run.triggerId ? { triggerId: run.triggerId } : {}),
     };
   }
   async function executeRun(run) {
@@ -235,30 +257,55 @@ export function createOperations(ports, options = {}) {
       catch (error) { throw routeProblem(error); }
       check(outer(), 'CANCELLED');
       const prompt = buildPrompt(operation, table, evaluatedRow);
-      const raw = await ports.completeOperation(
+      const reservation = run.budgetReservation ?? budget.reserve(run.source === 'trigger' ? 'trigger' : 'operation', run.arm);
+      run.budgetReservation = reservation;
+      // The provider attempt is pre-deducted and activated in this same sync
+      // turn immediately before the stream starts. Rejection here never starts
+      // a completion and releases the unused reservation in finally/catch.
+      reservation.start();
+      const result = await ports.completeOperation(
         { provider: run.provider, model: run.model },
         { system: SYSTEM_PROMPT, prompt, signal: run.controller.signal, limit: run.limits.maxOutputChars, overflow: 'OUTPUT_TOO_LARGE' },
         run.controller.signal,
       );
+      const raw = typeof result === 'string' ? result : result?.text;
+      const reported = typeof result === 'string' ? undefined : result?.usage;
+      const settled = reservation.settle(reported);
+      run.usage = normalizeUsage(reported);
+      event(run, 'usage', { usage: run.usage });
       if (run.status !== 'running' || !alive(run)) return;
+      if (settled?.overBudget) throw problem('OVER_BUDGET');
       if (typeof raw !== 'string' || !raw.trim()) throw problem('OUTPUT_INVALID');
       if (raw.length > run.limits.maxOutputChars) throw problem('OUTPUT_TOO_LARGE');
       if (hourChars() + raw.length > opt.maxOutputCharsPerHour) throw problem('OVER_BUDGET');
       const diff = parseOutput(operation, raw, run.rowId, rawRow, run.limits);
       run.budgetSlot.chars += raw.length;
       run.diff = diff;
-      run.elapsedMs = Date.now() - run.startedAt;
+      run.elapsedMs = now() - run.startedAt;
       run.status = 'proposed';
-      run.updatedAt = Date.now();
+      run.updatedAt = now();
       clearTimeout(run.timeoutTimer);
       run.timeoutTimer = undefined;
-      run.expiresAt = Date.now() + opt.proposalTtlMs;
+      run.expiresAt = now() + opt.proposalTtlMs;
       run.expiryTimer = setTimeout(() => {
         if (run.status === 'proposed') cancelRun(run, 'expired', 'TIMEOUT');
       }, opt.proposalTtlMs);
       run.expiryTimer.unref?.();
       event(run, 'proposed');
     } catch (error) {
+      const reservation = run.budgetReservation;
+      if (reservation?.state === 'reserved') reservation.release();
+      else if (reservation?.state === 'active') {
+        const usage = normalizeUsage(error?.usage);
+        const settled = usage.available ? reservation.settle(usage) : null;
+        if (!usage.available) reservation.release();
+        run.usage = usage;
+        if (run.status === 'running') event(run, 'usage', { usage });
+        if (settled?.overBudget && run.status === 'running') {
+          cancelRun(run, 'failed', 'OVER_BUDGET');
+          return;
+        }
+      }
       if (run.status !== 'running') return;
       if (!alive(run)) { cancelRun(run, 'cancelled', 'CANCELLED'); return; }
       let code = KNOWN.has(error?.code) ? error.code : 'FAILED';
@@ -268,6 +315,9 @@ export function createOperations(ports, options = {}) {
       else if (error?.code === 'AI_INCOMPLETE') code = 'OUTPUT_INVALID';
       cancelRun(run, code === 'CANCELLED' ? 'cancelled' : 'failed', code);
     } finally {
+      if (run.budgetReservation?.state === 'reserved' || run.budgetReservation?.state === 'active') {
+        run.budgetReservation.release();
+      }
       run.evaluatedRow = run.rawRow = undefined;
       finishBusy(run);
       pump();
@@ -275,7 +325,7 @@ export function createOperations(ports, options = {}) {
   }
   function startRun(run) {
     run.status = 'running';
-    run.startedAt = Date.now();
+    run.startedAt = now();
     run.updatedAt = run.startedAt;
     run.busy = true;
     running++;
@@ -324,6 +374,55 @@ export function createOperations(ports, options = {}) {
     check(hour.length + count <= opt.maxRunsPerHour && hourChars() < opt.maxOutputCharsPerHour,
       'OVER_BUDGET');
   }
+  function reserveMany(kind, count, arm = null) {
+    const reservations = [];
+    try {
+      for (let index = 0; index < count; index++) reservations.push(budget.reserve(kind, arm));
+      return reservations;
+    } catch (error) {
+      for (const reservation of reservations) reservation.release();
+      throw error;
+    }
+  }
+  function createRuns(board, operation, rowIds, route, peer, owner, trigger = null) {
+    const at = now();
+    return rowIds.map(rowId => {
+      const run = {
+        runId: randomUUID(), boardId: board.id, operation: operation.key, rowId,
+        baseRevision: board.revision, provider: route.provider, model: route.model,
+        peer, owner: owner ?? (() => true), status: 'queued',
+        createdAt: at, updatedAt: at, elapsedMs: 0, events: [], diff: [], error: null,
+        controller: new AbortController(),
+        source: trigger ? 'trigger' : 'manual',
+        ...(trigger ? { trigger: trigger.triggerKey, triggerId: trigger.triggerId, arm: trigger } : {}),
+        limits: {
+          timeoutMs: Math.min(operation.limits?.timeoutMs ?? OL.timeoutMsDefault, opt.runTimeoutMs),
+          maxOutputChars: Math.min(operation.limits?.maxOutputChars ?? OL.outputCharsDefault, opt.maxOutputChars),
+        },
+      };
+      if (run.peer?.addEventListener) {
+        run.onPeerAbort = () => cancelRun(run, 'cancelled', 'CANCELLED');
+        run.peer.addEventListener('abort', run.onPeerAbort, { once: true });
+      }
+      event(run, 'queued');
+      return run;
+    });
+  }
+  // Call only after synchronous capacity/hour checks and budget reservations,
+  // with no await between them: this loop is the single admission commit.
+  function commitRuns(created, reservations) {
+    const at = now();
+    for (let index = 0; index < created.length; index++) {
+      const run = created[index];
+      const slot = { at, chars: 0 };
+      run.budgetSlot = slot;
+      run.budgetReservation = reservations[index];
+      hour.push(slot);
+      runs.set(run.runId, run);
+      queue.push(run.runId);
+    }
+    pump();
+  }
   async function start(r, access) {
     check(!disposed, 'CANCELLED');
     const authorized = () => !disposed && access.authorized();
@@ -366,37 +465,16 @@ export function createOperations(ports, options = {}) {
       }
     }
     checkAdmission(r.id, rowIds.length);
-    const now = Date.now();
-    const slots = rowIds.map(() => ({ at: now, chars: 0 }));
-    const created = rowIds.map((rowId, index) => {
-      const run = {
-        runId: randomUUID(), boardId: r.id, operation: r.operation, rowId,
-        baseRevision: r.expectedRevision, provider: r.provider, model: r.model,
-        peer: access.peer, owner: access.owner ?? (() => true),
-        status: 'queued', createdAt: now, updatedAt: now, elapsedMs: 0,
-        events: [], diff: [], error: null, controller: new AbortController(),
-        budgetSlot: slots[index],
-        limits: {
-          timeoutMs: Math.min(operation.limits?.timeoutMs ?? OL.timeoutMsDefault, opt.runTimeoutMs),
-          maxOutputChars: Math.min(operation.limits?.maxOutputChars ?? OL.outputCharsDefault, opt.maxOutputChars),
-        },
-      };
-      if (run.peer?.addEventListener) {
-        run.onPeerAbort = () => cancelRun(run, 'cancelled', 'CANCELLED');
-        run.peer.addEventListener('abort', run.onPeerAbort, { once: true });
-      }
-      event(run, 'queued');
-      return run;
-    });
-    // No await in this loop: slot reservation, run registration and queue
-    // insertion are the single synchronous admission commit.
-    for (let index = 0; index < created.length; index++) {
-      const run = created[index];
-      hour.push(slots[index]);
-      runs.set(run.runId, run);
-      queue.push(run.runId);
+    const reservations = reserveMany('operation', rowIds.length);
+    let created;
+    try {
+      created = createRuns(board, operation, rowIds, { provider: r.provider, model: r.model },
+        access.peer, access.owner, null);
+      commitRuns(created, reservations);
+    } catch (error) {
+      for (const reservation of reservations) reservation.release();
+      throw error;
     }
-    pump();
     return r.action === 'operationBatch' ? { runs: created.map(snapshot) } : snapshot(created[0]);
   }
   function lookup(id, access) {
@@ -428,7 +506,7 @@ export function createOperations(ports, options = {}) {
   function poll(r, access) {
     check(!disposed, 'CANCELLED');
     const run = lookup(r.runId, access);
-    if (run.status === 'proposed' && run.expiresAt !== undefined && Date.now() >= run.expiresAt) {
+    if (run.status === 'proposed' && run.expiresAt !== undefined && now() >= run.expiresAt) {
       cancelRun(run, 'expired', 'TIMEOUT');
     }
     return snapshot(run);
@@ -437,7 +515,7 @@ export function createOperations(ports, options = {}) {
     check(!disposed, 'CANCELLED');
     const rows = [...runs.values()].filter(run => run.peer === access.peer && (!r.id || run.boardId === r.id));
     rows.sort((a, b) => b.createdAt - a.createdAt);
-    return { runs: rows.slice(0, opt.listLimit).map(snapshot) };
+    return { runs: rows.slice(0, opt.listLimit).map(snapshot), budget: budget.snapshot() };
   }
   function markUncertain(list, request) {
     for (const run of list) {
@@ -495,7 +573,7 @@ export function createOperations(ports, options = {}) {
     check(list.every(run => run.baseRevision === r.expectedRevision), 'STALE');
     check(list.every(run => run.boardId === list[0].boardId), 'INVALID');
     for (const run of list) {
-      if (run.expiresAt !== undefined && Date.now() >= run.expiresAt) cancelRun(run, 'expired', 'TIMEOUT');
+      if (run.expiresAt !== undefined && now() >= run.expiresAt) cancelRun(run, 'expired', 'TIMEOUT');
     }
     check(list.every(run => run.status === 'proposed'), 'STALE');
     const targets = new Set();
@@ -529,6 +607,7 @@ export function createOperations(ports, options = {}) {
         run.confirmSignature = signature; run.confirmRequestId = r.requestId;
         event(run, 'confirmed', { revision: board.revision });
       }
+      notifyCommit(board, actions, 'confirm');
       return board;
     } catch (error) {
       if (error?.code === 'UNCERTAIN') {
@@ -551,6 +630,295 @@ export function createOperations(ports, options = {}) {
       for (const run of list) if (run.confirming === r.requestId) delete run.confirming;
     }
   }
+  function triggerOf(board, triggerKey) {
+    const definition = board.definition;
+    check((definition.extensions ?? []).some(ext => ext.key === 'operations' && ext.version === 1),
+      'UNSUPPORTED', '当前工作台未声明 AI 作业扩展。');
+    const raw = Array.isArray(definition.triggers) ? definition.triggers.find(item => item.key === triggerKey) : null;
+    check(raw, 'NOT_FOUND', '找不到声明的触发器。');
+    const operation = definition.operations?.find(item => item.key === raw.operation);
+    check(operation, 'REFERENCE', '触发器绑定的作业不存在。');
+    const table = definition.tables.find(item => item.key === operation.table);
+    check(table, 'INVALID', '触发器关联的表不存在。');
+    return { key: raw.key, label: raw.label ?? '', operation: raw.operation, table: table.key, on: raw.on };
+  }
+  function aliveArm(arm) {
+    return !disposed && arms.get(arm.triggerId) === arm && !arm.peer?.aborted && ownerOk(arm.owner);
+  }
+  function armSnapshot(arm) {
+    const lastRun = arm.lastRunId ? runs.get(arm.lastRunId) : null;
+    const callsUsed = arm.counters.callsUsed;
+    const callsReserved = arm.counters.callsReserved;
+    const tokensUsed = arm.counters.tokensUsed;
+    const tokensReserved = arm.counters.tokensReserved;
+    return {
+      triggerId: arm.triggerId, boardId: arm.boardId, trigger: arm.triggerKey,
+      operation: arm.operation, table: arm.table, provider: arm.provider, model: arm.model,
+      armedAt: arm.armedAt, condition: { ...arm.on },
+      budget: {
+        maxCalls: arm.budget.maxCalls, maxTokens: arm.budget.maxTokens,
+        callsUsed, callsReserved, tokensUsed, tokensReserved,
+        remainingCalls: Math.max(0, arm.budget.maxCalls - callsUsed - callsReserved),
+        remainingTokens: Math.max(0, arm.budget.maxTokens - tokensUsed - tokensReserved),
+      },
+      ...(arm.nextAt !== undefined ? { nextAt: arm.nextAt } : {}),
+      ...(arm.lastTriggeredAt !== undefined ? { lastTriggeredAt: arm.lastTriggeredAt } : {}),
+      ...(arm.lastSkip ? { lastSkip: { ...arm.lastSkip } } : {}),
+      ...(lastRun ? { lastRun: {
+        runId: lastRun.runId, status: lastRun.status,
+        ...(lastRun.error ? { error: { ...lastRun.error } } : {}),
+      } } : {}),
+    };
+  }
+  function disarmArm(arm, cancelActive = false) {
+    if (!arm || !arms.delete(arm.triggerId)) return;
+    if (arm.peer && arm.onPeerAbort) {
+      try { arm.peer.removeEventListener?.('abort', arm.onPeerAbort); } catch { /* memory cleanup only */ }
+      arm.onPeerAbort = undefined;
+    }
+    if (cancelActive) {
+      for (const run of [...runs.values()]) {
+        if (run.triggerId === arm.triggerId && ACTIVE.has(run.status)) cancelRun(run, 'cancelled', 'CANCELLED');
+      }
+    }
+  }
+  function triggerStatusPayload(access, boardId) {
+    for (const arm of [...arms.values()]) if (!aliveArm(arm)) disarmArm(arm, false);
+    const armed = [...arms.values()]
+      .filter(arm => arm.peer === access.peer && (!boardId || arm.boardId === boardId))
+      .map(armSnapshot);
+    const pending = {};
+    for (const run of runs.values()) {
+      if (run.peer !== access.peer || run.status !== 'proposed') continue;
+      if (boardId && run.boardId !== boardId) continue;
+      pending[run.boardId] = (pending[run.boardId] ?? 0) + 1;
+    }
+    return { armed, budget: budget.snapshot(), pending };
+  }
+  async function armTrigger(r, access) {
+    check(!disposed, 'CANCELLED');
+    const authorized = () => !disposed && access.authorized();
+    check(authorized(), 'CANCELLED');
+    const hostLimits = budget.snapshot().limits;
+    check(r.budget.maxCalls <= hostLimits.maxCallsPerHour, 'OVER_BUDGET', '触发器预算不能超过 Host 的调用上限。');
+    check(r.budget.maxTokens <= hostLimits.maxTokensPerHour, 'OVER_BUDGET', '触发器预算不能超过 Host 的 token 上限。');
+    const firstBoard = await readBoard(r.id, r.expectedRevision, authorized);
+    triggerOf(firstBoard, r.trigger);
+    if (typeof ports.authorizeModel !== 'function') throw problem('UNAVAILABLE', '当前环境缺少模型服务。');
+    const routeSignal = AbortSignal.any([access.signal, AbortSignal.timeout(opt.routeTimeoutMs)].filter(Boolean));
+    try { await ports.authorizeModel({ provider: r.provider, model: r.model }, routeSignal); }
+    catch (error) {
+      if (access.signal?.aborted) throw problem('CANCELLED');
+      throw routeProblem(error);
+    }
+    check(authorized(), 'CANCELLED');
+    const board = await readBoard(r.id, r.expectedRevision, authorized);
+    const trigger = triggerOf(board, r.trigger);
+    check(![...arms.values()].some(arm => arm.peer === access.peer && arm.boardId === r.id && arm.triggerKey === r.trigger),
+      'INVALID', '该触发器已武装。');
+    const at = now();
+    const arm = {
+      triggerId: randomUUID(), boardId: r.id, triggerKey: r.trigger, operation: trigger.operation,
+      table: trigger.table, on: { ...trigger.on }, provider: r.provider, model: r.model,
+      peer: access.peer, owner: access.owner ?? (() => true), armedAt: at,
+      budget: { maxCalls: r.budget.maxCalls, maxTokens: r.budget.maxTokens },
+      counters: newArmCounters(), commitKeys: new Set(), commitOrder: [],
+      ...(trigger.on.type === 'interval' ? { nextAt: at + trigger.on.seconds * 1000 } : {}),
+    };
+    if (arm.peer?.addEventListener) {
+      arm.onPeerAbort = () => disarmArm(arm, false);
+      arm.peer.addEventListener('abort', arm.onPeerAbort, { once: true });
+    }
+    arms.set(arm.triggerId, arm);
+    return { trigger: armSnapshot(arm), budget: budget.snapshot() };
+  }
+  function disarmTrigger(r, access) {
+    check(!disposed, 'CANCELLED');
+    let boardId = r.id;
+    if (r.triggerId) {
+      const arm = arms.get(r.triggerId);
+      check(arm && arm.peer === access.peer, 'NOT_FOUND');
+      boardId = arm.boardId;
+      disarmArm(arm, true);
+    } else {
+      check(r.all === true && typeof r.id === 'string', 'INVALID');
+      boardId = r.id;
+      for (const arm of [...arms.values()]) {
+        if (arm.peer === access.peer && arm.boardId === r.id) disarmArm(arm, true);
+      }
+    }
+    return triggerStatusPayload(access, boardId);
+  }
+  function triggerStatus(r, access) {
+    check(!disposed, 'CANCELLED');
+    return triggerStatusPayload(access, r.id);
+  }
+  function recordSkip(arm, code) {
+    const safe = ['CAPACITY', 'OVER_BUDGET', 'CANCELLED', 'STALE', 'NOT_FOUND', 'INVALID', 'UNAVAILABLE', 'FAILED']
+      .includes(code) ? code : 'FAILED';
+    arm.lastSkip = { code: safe, at: now() };
+  }
+  function touchedFields(board, actions, tableKey) {
+    const rows = new Map();
+    const add = (id, field) => {
+      if (typeof id !== 'string' || typeof field !== 'string') return;
+      if (!rows.has(id)) rows.set(id, new Set());
+      rows.get(id).add(field);
+    };
+    for (const action of Array.isArray(actions) ? actions : []) {
+      if (!action || typeof action !== 'object') continue;
+      let table = typeof action.table === 'string' ? action.table : null;
+      if (action.type === 'edit' || action.type === 'transition') {
+        if (table === tableKey) add(action.id, action.field);
+      } else if (action.type === 'run') {
+        const command = board.definition.actions?.find(item => item.key === action.key);
+        if (command?.table === tableKey) for (const effect of command.effects ?? []) add(action.id, effect.field);
+      } else if (action.type === 'add') {
+        if (table === tableKey && action.values && typeof action.values === 'object') {
+          for (const field of Object.keys(action.values)) add(action.id, field);
+        }
+      }
+    }
+    return rows;
+  }
+  function enqueueTrigger(board, arm, operation, rowIds) {
+    checkAdmission(board.id, rowIds.length);
+    const reservations = reserveMany('trigger', rowIds.length, arm);
+    let created;
+    try {
+      created = createRuns(board, operation, rowIds, { provider: arm.provider, model: arm.model },
+        arm.peer, arm.owner, arm);
+      commitRuns(created, reservations);
+    } catch (error) {
+      for (const reservation of reservations) reservation.release();
+      throw error;
+    }
+    arm.lastTriggeredAt = now();
+    arm.lastRunId = created.at(-1).runId;
+    delete arm.lastSkip;
+    return created;
+  }
+  function notifyCommit(board, actions, source) {
+    if (disposed || !board || typeof board.id !== 'string') return;
+    const commitKey = `${board.id}:${board.revision}`;
+    for (const arm of [...arms.values()]) {
+      if (arm.boardId !== board.id) continue;
+      if (!aliveArm(arm)) { disarmArm(arm, false); continue; }
+      let declared;
+      try { declared = triggerOf(board, arm.triggerKey); }
+      catch { disarmArm(arm, false); continue; }
+      if (declared.operation !== arm.operation || declared.table !== arm.table ||
+          JSON.stringify(declared.on) !== JSON.stringify(arm.on)) {
+        disarmArm(arm, false);
+        continue;
+      }
+      if (arm.on.type !== 'edit') continue;
+      if (arm.commitKeys.has(commitKey)) continue;
+      arm.commitKeys.add(commitKey);
+      arm.commitOrder.push(commitKey);
+      while (arm.commitOrder.length > 64) arm.commitKeys.delete(arm.commitOrder.shift());
+      const touched = touchedFields(board, actions, arm.table);
+      if (!touched.size) continue;
+      const rows = board.data?.[arm.table] ?? [];
+      let rowId = null;
+      for (const [id, fields] of touched) {
+        if (!fields.has(arm.on.field)) continue;
+        const row = rows.find(item => item._id === id);
+        if (!row || !Object.hasOwn(row, arm.on.field)) continue;
+        if (Object.hasOwn(arm.on, 'to') && row[arm.on.field] !== arm.on.to) continue;
+        rowId = id;
+        break;
+      }
+      if (!rowId) continue;
+      try {
+        const { definition, operation, table, rawRow } = operationOf(board, arm.operation, rowId);
+        const evaluated = ports.evaluate(definition, board.data);
+        check(Boolean(table && rawRow), 'NOT_FOUND');
+        if (operation.when !== undefined) {
+          check(ports.operationEnabled instanceof Function, 'UNAVAILABLE');
+          check(ports.operationEnabled(evaluated, arm.operation, rowId), 'INVALID', '当前记录不满足作业条件。');
+        }
+        enqueueTrigger(board, arm, operation, [rowId]);
+      } catch (error) {
+        recordSkip(arm, error?.code);
+      }
+    }
+  }
+  let tickBusy = false;
+  async function triggerTick() {
+    if (disposed || tickBusy) return;
+    tickBusy = true;
+    try {
+      for (const arm of [...arms.values()]) {
+        if (arm.on.type !== 'interval') {
+          if (!aliveArm(arm)) disarmArm(arm, false);
+          continue;
+        }
+        if (!aliveArm(arm)) { disarmArm(arm, false); continue; }
+        if (arm.ticking || arm.nextAt === undefined || now() < arm.nextAt) continue;
+        arm.ticking = true;
+        arm.nextAt = now() + arm.on.seconds * 1000;
+        try {
+          if (typeof ports.store?.run !== 'function') { recordSkip(arm, 'UNAVAILABLE'); continue; }
+          const authorized = () => aliveArm(arm);
+          const board = await ports.store.run({ action: 'get', id: arm.boardId }, authorized);
+          if (!aliveArm(arm)) continue;
+          if (!board || board.id !== arm.boardId) { disarmArm(arm, false); continue; }
+          if (board.archived === true) { disarmArm(arm, false); continue; }
+          let declared;
+          try { declared = triggerOf(board, arm.triggerKey); }
+          catch { disarmArm(arm, false); continue; }
+          if (declared.operation !== arm.operation || declared.table !== arm.table ||
+              declared.on.type !== 'interval' || declared.on.seconds !== arm.on.seconds) {
+            disarmArm(arm, false);
+            continue;
+          }
+          let evaluated;
+          try { evaluated = ports.evaluate(board.definition, board.data); }
+          catch { recordSkip(arm, 'STALE'); continue; }
+          const rawRows = new Map((board.data?.[arm.table] ?? []).map(row => [row._id, row]));
+          const operationRaw = board.definition.operations?.find(item => item.key === arm.operation);
+          const rows = [];
+          for (const row of evaluated.rows?.[arm.table] ?? []) {
+            if (!rawRows.has(row._id)) continue;
+            if (operationRaw?.when !== undefined) {
+              if (typeof ports.operationEnabled !== 'function') { recordSkip(arm, 'UNAVAILABLE'); continue; }
+              if (!ports.operationEnabled(evaluated, arm.operation, row._id)) continue;
+            }
+            if ([...runs.values()].some(run => run.triggerId === arm.triggerId &&
+              run.rowId === row._id && ACTIVE.has(run.status))) continue;
+            rows.push(row._id);
+          }
+          if (!rows.length) continue;
+          pruneHour();
+          pruneRuns();
+          const pending = [...runs.values()].filter(run => ACTIVE.has(run.status));
+          const room = Math.min(
+            opt.maxPendingPerHost - pending.length,
+            opt.maxPendingPerBoard - pending.filter(run => run.boardId === arm.boardId).length,
+            opt.maxBatch,
+            rows.length,
+          );
+          if (room <= 0) { recordSkip(arm, 'CAPACITY'); continue; }
+          const chosen = rows.slice(0, room);
+          try {
+            const { operation } = operationOf(board, arm.operation, chosen[0]);
+            enqueueTrigger(board, arm, operation, chosen);
+          } catch (error) {
+            recordSkip(arm, error?.code);
+          }
+        } catch (error) {
+          if (!aliveArm(arm)) continue;
+          if (error?.code === 'CANCELLED') disarmArm(arm, false);
+          else recordSkip(arm, error?.code);
+        } finally {
+          arm.ticking = false;
+        }
+      }
+    } finally {
+      tickBusy = false;
+    }
+  }
   function run(request, access) {
     check(!disposed, 'CANCELLED');
     switch (request.action) {
@@ -560,6 +928,9 @@ export function createOperations(ports, options = {}) {
       case 'operationDiscard': return discard(request, access);
       case 'operationConfirm': return confirm(request, access);
       case 'operationList': return list(request, access);
+      case 'triggerArm': return armTrigger(request, access);
+      case 'triggerDisarm': return disarmTrigger(request, access);
+      case 'triggerStatus': return triggerStatus(request, access);
       default: throw problem('INVALID', '未知作业动作。');
     }
   }
@@ -567,16 +938,23 @@ export function createOperations(ports, options = {}) {
     for (const run of [...runs.values()]) {
       if (run.peer === peer && ACTIVE.has(run.status)) cancelRun(run, 'cancelled', 'CANCELLED');
     }
+    for (const arm of [...arms.values()]) {
+      if (arm.peer === peer) disarmArm(arm, false);
+    }
   }
   function dropTarget(id) {
     for (const run of [...runs.values()]) {
       if (run.boardId === id && ACTIVE.has(run.status)) cancelRun(run, 'cancelled', 'CANCELLED');
+    }
+    for (const arm of [...arms.values()]) {
+      if (arm.boardId === id) disarmArm(arm, false);
     }
   }
   function dispose() {
     if (disposed) return;
     disposed = true;
     clearInterval(monitor);
+    for (const arm of [...arms.values()]) disarmArm(arm, false);
     for (const run of [...runs.values()]) {
       if (!ACTIVE.has(run.status)) continue;
       if (run.uncertain || run.confirming) {
@@ -593,18 +971,20 @@ export function createOperations(ports, options = {}) {
   }
   const monitor = setInterval(() => {
     if (disposed) return;
-    const now = Date.now();
+    const at = now();
     for (const run of [...runs.values()]) {
       if (!ACTIVE.has(run.status)) continue;
       if (run.peer?.aborted || !ownerOk(run.owner)) cancelRun(run, 'cancelled', 'CANCELLED');
-      else if (run.status === 'proposed' && run.expiresAt !== undefined && now >= run.expiresAt) cancelRun(run, 'expired', 'TIMEOUT');
+      else if (run.status === 'proposed' && run.expiresAt !== undefined && at >= run.expiresAt) cancelRun(run, 'expired', 'TIMEOUT');
     }
     for (const id of queue) {
       const run = runs.get(id);
       if (run?.status === 'queued' && !alive(run)) cancelRun(run, 'cancelled', 'CANCELLED');
     }
+    for (const arm of [...arms.values()]) if (!aliveArm(arm)) disarmArm(arm, false);
+    void triggerTick().catch(() => {});
     pump();
   }, opt.monitorMs);
   monitor.unref?.();
-  return { actions: ACTIONS, run, revoke, dropTarget, dispose };
+  return { actions: ACTIONS, run, revoke, dropTarget, dispose, notifyCommit, triggerTick };
 }

@@ -4,6 +4,7 @@ import { parse, check, bytes, failure } from './requests.mjs';
 import { validated } from './drafts.mjs';
 import { createPreflight } from './preflight.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../store/resolve.mjs';
+import { createModelBudget } from '../engine/budget.mjs';
 
 const busyMessage = '该工作台有进行中的制作草案，请先停止或确认后再归档/删除。';
 
@@ -11,6 +12,7 @@ const busyMessage = '该工作台有进行中的制作草案，请先停止或�
 // by a client, the model or an imported package.
 export function createController(ports, options) {
   const life = new AbortController(), { store } = ports;
+  const budget = createModelBudget(options?.budget, typeof options?.operations?.now === 'function' ? options.operations.now : Date.now);
   let shutdown;
   async function load(id, revision, authorized) {
     const board = await store.run({action:'get', id}, authorized);
@@ -18,8 +20,8 @@ export function createController(ports, options) {
     check(board.revision === revision, 'STALE');
     return board;
   }
-  const jobs = createJobs({...ports, load}, options);
-  const ops = createOperations(ports, options?.operations);
+  const jobs = createJobs({...ports, load}, options, budget);
+  const ops = createOperations(ports, options?.operations, budget);
   const probe = createPreflight(ports, options?.preflightTimeout);
   async function dispatch(r, access) {
     const {authorized} = access;
@@ -49,7 +51,12 @@ export function createController(ports, options) {
         return outcome;
       }
       case 'scenarios': case 'saveScenario': case 'deleteScenario':
-      case 'edit': case 'get': return store.run(r, authorized);
+      case 'get': return store.run(r, authorized);
+      case 'edit': {
+        const board = await store.run(r, authorized);
+        if (authorized()) ops.notifyCommit(board, r.actions, 'edit');
+        return board;
+      }
       case 'export': {
         const board = await load(r.id, r.revision, authorized);
         return {text:validated(() => ports.exportPackage(board.definition))};
@@ -87,7 +94,7 @@ export function createController(ports, options) {
     if (!shutdown) {
       life.abort();
       ops.dispose();
-      shutdown = Promise.all([jobs.dispose(), store.close()]).then(() => {});
+      shutdown = Promise.all([jobs.dispose(), store.close()]).then(() => { budget.dispose(); });
     }
     return shutdown;
   }
@@ -95,5 +102,5 @@ export function createController(ports, options) {
   function cancelLegacy(ids) {
     try { jobs.cancelLegacy(ids); } catch { /* best-effort memory cleanup only */ }
   }
-  return { run, revoke, dispose, cancelLegacy };
+  return { run, revoke, dispose, cancelLegacy, triggerTick: () => ops.triggerTick() };
 }

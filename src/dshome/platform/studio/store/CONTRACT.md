@@ -13,7 +13,7 @@
 
 `Draft={definition,data,bindings?,evidence?,assumptions?,checks?,warnings?}`（mappings 仅预览，不落库），`bindings` 必须为 `{[tableKey]:{path,version,sheet,fields,types?,columns?,count?,firstRow?,...}}`；evidence 为数组，其他元信息均为字符串数组。来源定位是 `base[tableKey]` 中匹配 `_id` 的行下标 + `firstRow`，列 `fields[fieldKey]`。不保存授权、receipt 或绝对路径。`Summary={id,name,project,revision,updatedAt,archived}`，时间毫秒；`Board={...Summary,...Draft,base}`，旧数据缺 `archived` 时按 false 读取/规范化，新发布总带布尔。单份 Board 上限 32 MiB，data 为含用户覆盖的有效原始值，不存派生列，base 是可回查的初始值。请求 ID `/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/`，全域唯一（**同时**对 live entries 与 purge 墓碑查重），同 ID 同请求返回原快照/墓碑结果，异请求 STALE。任何带 requestId 的写都先查重再执行。任何写回不明都应先查 receipt。
 
-`definition` 经 v3 引擎校验，因此包含合法的 `extensions:[{key:'operations',version:1}]` 与 `operations`/`views[].operations` 定义可按普通 Board 保存、历史与恢复；存储层只保存定义与数据，不执行模型、不保存 AI 作业运行记录/提案/模型绑定。`operationConfirm` 由 Host 转译为普通 `{action:'edit',...}` 原子写回，复用上述 expectedRevision/requestId/回执语义；store 本身不新增写命令。
+`definition` 经 v3 引擎校验，因此包含合法的 `extensions:[{key:'operations',version:1}]` 与 `operations`/`triggers`/`views[].operations` 定义可按普通 Board 保存、历史与恢复；存储层只保存定义与数据，不执行模型、不保存 AI 作业运行记录/提案、武装状态或模型绑定。`operationConfirm` 由 Host 转译为普通 `{action:'edit',...}` 原子写回，复用上述 expectedRevision/requestId/回执语义；store 本身不新增写命令。
 
 ## 归档冻结
 

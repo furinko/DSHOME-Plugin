@@ -61,26 +61,46 @@ test('operations without extension or view references without declaration are re
   assert.throws(() => validateDefinition(wrongTable), error => error.code === 'REFERENCE');
 });
 
-test('triggers, automation and unimplemented approval are never declared as supported', () => {
+test('triggers are declared, while manual triggers, auto approval/auto submit and resident automation remain unsupported', () => {
   const withTriggers = clone(probe.definition);
-  withTriggers.triggers = [{ key: 'manual', label: '手动', operation: 'triage', on: { type: 'manual' } }];
-  assert.throws(() => validateDefinition(withTriggers), error => error.code === 'INVALID' && /triggers/.test(error.message));
+  withTriggers.triggers = [{ key: 'after_edit', label: '编辑后', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } }];
+  assert.doesNotThrow(() => validateDefinition(withTriggers));
+  const manualTrigger = clone(probe.definition);
+  manualTrigger.triggers = [{ key: 'manual', label: '手动', operation: 'triage', on: { type: 'manual' } }];
+  assert.throws(() => validateDefinition(manualTrigger), error => error.code === 'INVALID');
 
   const auto = clone(probe.definition);
   auto.operations[0].approval = 'auto';
   assert.throws(() => validateDefinition(auto), error => error.code === 'UNSUPPORTED');
 
   const manifest = CAPABILITIES;
-  assert.equal(manifest.scheduling.supported, false);
-  assert.deepEqual(manifest.scheduling.triggers, []);
+  assert.equal(manifest.scheduling.supported, true);
+  assert.deepEqual(manifest.scheduling.triggers, ['edit', 'interval']);
+  assert.equal(manifest.scheduling.editTrigger, true);
+  assert.equal(manifest.scheduling.intervalTrigger, true);
+  assert.equal(manifest.scheduling.background, false);
+  assert.equal(manifest.scheduling.autoSubmit, false);
+  assert.equal(manifest.scheduling.autoArm, false);
+  assert.equal(manifest.scheduling.persistentArming, false);
+  assert.equal(manifest.operations.triggers, true);
+  assert.equal(manifest.operations.runPersistence, 'memory-only');
+  assert.equal(manifest.operations.proposalPersistence, 'memory-only');
+  assert.equal(manifest.operations.tools, false);
   assert.equal(manifest.writeback.autoSubmit, false);
   assert.deepEqual(manifest.writeback.approvalModes, ['required']);
   assert.equal(manifest.modelExecution.toolCalling, false);
   assert.equal(manifest.operations.tools, false);
-  assert.ok(manifest.unsupported.includes('triggers'));
-  assert.ok(CAPABILITY_GUIDE.includes('无 triggers'));
+  assert.equal(manifest.unsupported.includes('triggers'), false);
+  for (const gap of ['background-scheduling', 'automatic-trigger-arming', 'persistent-trigger-arming', 'automatic-approval', 'auto-submit', 'persistent-run-ledger', 'tool-calling']) {
+    assert.ok(manifest.unsupported.includes(gap), gap);
+  }
+  assert.ok(CAPABILITY_GUIDE.includes("type:'edit'"));
+  assert.ok(CAPABILITY_GUIDE.includes('interval'));
+  assert.ok(CAPABILITY_GUIDE.includes('显式'));
+  assert.ok(CAPABILITY_GUIDE.includes('不自动提交'));
+  assert.equal(CAPABILITY_GUIDE.includes('无 triggers'), false);
   assert.ok(ENGINE_GUIDE.includes(CAPABILITY_GUIDE));
-  assert.ok(ENGINE_GUIDE.includes('不支持 triggers'));
+  assert.ok(ENGINE_GUIDE.includes('不支持 automations'));
   assert.ok(ENGINE_GUIDE.includes('approval 首版只支持 required'));
   // The maker catalog and ENGINE_GUIDE/manifest agree on the one capability tool.
   assert.deepEqual(catalog(false).find(item => item.name === 'workbench_capabilities').parameters,

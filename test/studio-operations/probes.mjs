@@ -156,9 +156,10 @@ function chunksFor(text) {
   ];
 }
 
-export function fakeLlm(answer = '{}') {
+export function fakeLlm(answer = '{}', options = {}) {
   const calls = [];
   let current = answer;
+  let usage = options.usage;
   const llm = {
     listProviders() { return [{ id: 'fake' }]; },
     async listModels(provider) { return [{ id: 'model-a', name: 'Model A', provider }]; },
@@ -182,6 +183,7 @@ export function fakeLlm(answer = '{}') {
       const text = typeof value === 'string' ? value : JSON.stringify(value);
       for (const chunk of chunksFor(text)) {
         options.signal?.throwIfAborted?.();
+        if (usage && chunk.type === 'finish') yield { type: 'usage', usage };
         yield chunk;
       }
     },
@@ -189,6 +191,7 @@ export function fakeLlm(answer = '{}') {
   return {
     llm, calls,
     setAnswer(next) { current = next; },
+    setUsage(next) { usage = next; },
     reset() { calls.length = 0; },
   };
 }
@@ -214,5 +217,12 @@ export function operationStart(probe, board, runId = 'op-1') {
   return {
     action: 'operationStart', id: board.id, expectedRevision: board.revision,
     operation: probe.operation, rowId: probe.inputRow, provider: 'fake', model: 'model-a', consent: true,
+  };
+}
+
+export function triggerArm(board, trigger, budget = { maxCalls: 5, maxTokens: 100000 }, route = { provider: 'fake', model: 'model-a' }) {
+  return {
+    action: 'triggerArm', id: board.id, expectedRevision: board.revision, trigger,
+    provider: route.provider, model: route.model, consent: true, budget,
   };
 }
