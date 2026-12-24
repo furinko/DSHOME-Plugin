@@ -319,9 +319,15 @@ export function workspace({source, draft, active}) {
       checked += passed;
       return {passed,...(truncated(run) ? {truncated:true} : {})};
     },
-    workbench_ask:({question})=>{
-      terminal = {kind:'question',question:line(question,500)};
-      return {asked:true};
+    workbench_ask:(args)=>{
+      const {question,gaps}=args, kind=args.kind ?? 'ambiguity';
+      check(['ambiguity','missing_source','capability_gap'].includes(kind),'workbench_ask.kind 仅支持 ambiguity、missing_source 或 capability_gap。');
+      check(gaps === undefined || (Array.isArray(gaps) && gaps.length <= 8),'gaps 须为最多 8 项的具体缺口说明。');
+      const list = gaps?.map(item => line(item,200));
+      check(kind !== 'capability_gap' || !list || list.length > 0,'capability_gap 的 gaps 不能为空；无内容时省略 gaps 并在 question 说明。');
+      const explicit = args.kind !== undefined ? {questionKind:kind} : {};
+      terminal = {kind:'question',question:line(question,500),...explicit,...(list?.length?{gaps:list}:{})};
+      return {asked:true,...(args.kind !== undefined?{kind}:{}),...(list?.length?{gaps:list}:{})};
     },
     workbench_submit:submit,
   };

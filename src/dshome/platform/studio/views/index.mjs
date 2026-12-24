@@ -45,7 +45,7 @@ export function createStudioViews(React) {
     return h('details',{className:'wsv-inset'},h('summary',null,title,' · ',messages.length),
       h('ul',null,messages.map((text,i)=>h('li',{key:i},text))));
   }
-  return function StudioViews({definition,data,ui:controlled,onUiChange,onAction,onValidityChange,locale='zh',
+  return function StudioViews({definition,data,ui:controlled,onUiChange,onAction,onOperation,onValidityChange,locale='zh',
     busy=false,readOnly=false,baseline,compare=false,sources,hideAuthoringNotes=false,extensions,draftOwner,instance}) {
     const t = translate(locale);
     const [local,saveUi] = useState(()=>tabDraft(draftOwner,instance)?.ui || {});
@@ -88,6 +88,7 @@ export function createStudioViews(React) {
       } catch (e) { report(message(e)); }
     }
     const shared={definition,result,perform,locale,t,draft,saveDraft,problem,report,locate,sources,extensions,compare,readOnly:disabled,
+      onOperation,
       originals:original.originals || new Map(),
       info:(table,row,field)=>cellInfo(table,row,field,original.failure?null:baseline,sources,original.index)};
     return h('div',rootProps,styles,

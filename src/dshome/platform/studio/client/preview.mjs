@@ -6,6 +6,7 @@ import { scenarioBusy } from './session.mjs';
 import { missingInputs } from '../portable/inputs.mjs';
 import { resolveRefresh } from '../store/resolve.mjs';
 import { caption, definitionChanges, measure } from './forms.mjs';
+import { createOperations } from './operations.mjs';
 
 export const hasAuthoringNotes = draft => [draft.warnings, draft.assumptions, draft.checks].some(list => list?.length);
 
@@ -14,6 +15,7 @@ export function preview(React, ui) {
   const Views = createStudioViews(React);
   const Editor = createEditor(React);
   const Scenarios = createScenarios(React);
+  const Operations = createOperations(React, ui);
   function item(value) {
     return typeof value === 'object' && value != null ? h('pre', { className: 'wsc-code' }, JSON.stringify(value, null, 2)) : note(String(value));
   }
@@ -50,16 +52,23 @@ export function preview(React, ui) {
       h(Paged, { t, items: conflicts, render: values })),
     summary(`${t('Changes')} · ${changes.length}`, h(Paged, { t, items: changes, render: values })));
   }
-  function Canvas({ x, draft, data, baseline, readOnly = false, desk = false }) {
+  function Canvas({ x, draft, data, baseline, readOnly = false, desk = false, onOperation }) {
     const { locale, tab, s, validity } = x;
     const instance = s.instance;
     return h(Views, { key: instance, draftOwner: tab, instance, definition: draft.definition, data, locale, sources: draft, baseline,
       readOnly, hideAuthoringNotes: true, busy: !!s.busy || !!s.pending || s.stale || scenarioBusy(s),
+      onOperation,
       ...(!readOnly && { onValidityChange: validity, onAction: (action, next) => tab.action(instance, action, next) }),
       ...(desk && { ui: s.ui, onUiChange: ui => { if (tab.read().instance === instance) tab.set({ ui }); } }) });
   }
   function Followup({ x }) {
     const { t, s, tab } = x, { job, form } = s;
+    if (job.questionKind === 'capability_gap') {
+      return stack(heading(t('CapabilityGap')), note(t('CapabilityGapHint')),
+        Array.isArray(job.questionGaps) && job.questionGaps.length > 0 && h('ul', { 'aria-label': t('CapabilityGapList') },
+          job.questionGaps.map((gap, index) => h('li', { key: index }, gap))),
+        box('text', job.question), note(t('CapabilityGapNext')));
+    }
     const question = job.status === 'question';
     return stack(question ? stack(heading(t('Question')), box('text', job.question)) : note(t('ReviseLabel')),
       !question && box('flag', t('ReviseRisk')),
@@ -109,9 +118,12 @@ export function preview(React, ui) {
   }
   function Desk({ x }) {
     const { t, tab, s, session } = x, { board } = s;
+    const [opRequest, setOpRequest] = React.useState(null);
     if (!board) return s.busy ? null : btn(t('Reread'), tab.load);
     const archived = board.archived === true;
     const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s);
+    const opsLocked = locked || !!s.busy || !!s.pending;
+    const hasOperations = Array.isArray(board.definition.operations) && board.definition.operations.length > 0;
     const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
       parts: [{ id: board.id, revision: board.revision, views: board.definition.views, keys: board.definition.views.map(v => v.key) }] });
     return stack(row(heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
@@ -136,7 +148,9 @@ export function preview(React, ui) {
     !archived && h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
       run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending,
       onChange: next => tab.scenario(s.instance, next), onApply: actions => tab.applyScenario(s.instance, actions) }),
-    h(Facts, { draft: board, t }), h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived }));
+    h(Facts, { draft: board, t }), h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived,
+      onOperation: archived ? undefined : (key, rowId) => setOpRequest({ key, rowId, serial: Date.now() + Math.random() }) }),
+    hasOperations && h(Operations, { x, board, request: opRequest, locked: opsLocked }));
   }
   function History({ x }) {
     const { t, s, tab } = x, { snapshot, history } = s.form;

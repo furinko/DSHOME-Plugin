@@ -43,7 +43,7 @@ test('real steps, not calls: multiple actions in one step, explicit deadline and
   const result = await turn(async(call,prompt,tools)=>{
     assert.match(prompt,/第 23 步/);
     assert.match(prompt,/自主/);
-    assert.equal(tools.length,9);
+    assert.equal(tools.length,10);
     assert.equal(tools.find(t=>t.name===submit).parameters.properties.validate.type,'boolean');
     const guide = await call(1,'workbench_inspect');
     assert.match(guide.text,/formula/);
@@ -102,7 +102,7 @@ test('mapped runtime errors block both submission formats; a corrected formula c
   const source = await project();
   try {
     const result = await turn(async(call,prompt,tools)=>{
-      assert.equal(tools.length,18);
+      assert.equal(tools.length,19);
       const {receipt} = await call(1,'data_inspect',{path:'orders.csv'});
       await call(2,'workbench_define',{definition:design('1/x')});
       await call(3,'data_bind',{table:'points',receipt,fields:{x:'单价'}});

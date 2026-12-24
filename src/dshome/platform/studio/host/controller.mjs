@@ -1,4 +1,5 @@
 import { createJobs } from './jobs.mjs';
+import { createOperations } from './operations.mjs';
 import { parse, check, bytes, failure } from './requests.mjs';
 import { validated } from './drafts.mjs';
 import { createPreflight } from './preflight.mjs';
@@ -18,6 +19,7 @@ export function createController(ports, options) {
     return board;
   }
   const jobs = createJobs({...ports, load}, options);
+  const ops = createOperations(ports, options?.operations);
   const probe = createPreflight(ports, options?.preflightTimeout);
   async function dispatch(r, access) {
     const {authorized} = access;
@@ -34,11 +36,16 @@ export function createController(ports, options) {
       }
       case 'archive':
         check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
-        return store.run(r, authorized);
+        {
+          const outcome = await store.run(r, authorized);
+          ops.dropTarget(r.id);
+          return outcome;
+        }
       case 'purge': {
         check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
         const outcome = await store.run(r, authorized);
         jobs.dropTarget(r.id);
+        ops.dropTarget(r.id);
         return outcome;
       }
       case 'scenarios': case 'saveScenario': case 'deleteScenario':
@@ -47,7 +54,7 @@ export function createController(ports, options) {
         const board = await load(r.id, r.revision, authorized);
         return {text:validated(() => ports.exportPackage(board.definition))};
       }
-      default: return jobs.run(r, access);
+      default: return ops.actions.includes(r.action) ? ops.run(r, access) : jobs.run(r, access);
     }
   }
   async function run(request, rpc, peer, owner = () => true) {
@@ -79,11 +86,12 @@ export function createController(ports, options) {
   function dispose() {
     if (!shutdown) {
       life.abort();
+      ops.dispose();
       shutdown = Promise.all([jobs.dispose(), store.close()]).then(() => {});
     }
     return shutdown;
   }
-  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); }
+  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); ops.revoke(peer); }
   function cancelLegacy(ids) {
     try { jobs.cancelLegacy(ids); } catch { /* best-effort memory cleanup only */ }
   }

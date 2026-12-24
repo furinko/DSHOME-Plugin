@@ -1,8 +1,10 @@
 # DSHOME-Plugin
 
-## 当前候选：0.5.0-preview.33-whale.7（鲸鱼制作区与通用工作台）
+## 当前候选：0.5.0-preview.33-whale.8（鲸鱼制作区与通用工作台）
 
 「制作工作台」默认进入制作区。选择模型与资料范围后再开始调查；也可以手工建台。预览不是正式保存。启动台并列显示新版台和原台；原台通过「管理 → 预览升级副本」单独升级，不改写旧目录。回退 32 只打开旧台，不要删除新版存储。
+
+本版新增声明式 AI 作业（`operations@1`：手动运行 → 字段级 diff 提案 → 人工确认后经既有原子保存写回；运行记录仅内存）与制作助手能力诚实清单（`workbench_capabilities`、`workbench_ask` 的 `kind:capability_gap`）。不支持 triggers、后台/定时/编辑触发、自动提交、自动重试、工具调用或跨表写入；详见[实施记录与边界](docs/STUDIO-OPERATIONS.md)及[引擎契约](src/dshome/platform/studio/engine/CONTRACT.md)、[Host 契约](src/dshome/platform/studio/host/CONTRACT.md)。
 
 用左上的「聊天／工作台」拨钮进入独立鲸鱼主面板，不需要打开会话。左上「新建会话」改为「制作工作台」，侧栏可选启动台、工作台或工作空间；拨回聊天恢复原生会话栏。旧场景从聊天里的「会话工作台」进入。候选包面向 DSH 0.3.0-rc.5，只用 `node scripts/build-dshome.mjs <不存在的仓外绝对目录>` 构建，根目录的旧 `build` 脚本不是此包入口。见[使用及回退](docs/DSHOME-C.md)与[集成契约](src/dshome/platform/CONTRACT.md)。未安装、未部署。
 

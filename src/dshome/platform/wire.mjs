@@ -20,7 +20,10 @@ const studioRequest = record(8 * MIB, value => Object.hasOwn(value, 'action') &&
 // uncertain-write classification (one shared vocabulary).
 const studioWrites = new Set(STUDIO_WRITE_ACTIONS);
 export const isStudioWrite = request => request.action === 'studio' && studioWrites.has(request.request.action);
-export const studioCode = z.enum(['INVALID', 'UNAVAILABLE', 'DENIED', 'STALE', 'CANCELLED', 'NOT_FOUND', 'FAILED', 'CAPACITY', 'UNCERTAIN']);
+export const studioCode = z.enum([
+  'INVALID', 'UNAVAILABLE', 'DENIED', 'STALE', 'CANCELLED', 'NOT_FOUND', 'FAILED', 'CAPACITY', 'UNCERTAIN',
+  'NO_MODEL', 'ROUTE', 'TIMEOUT', 'OUTPUT_INVALID', 'OUTPUT_TOO_LARGE', 'OVER_BUDGET', 'UNSUPPORTED',
+]);
 export const stateSchema = z.custom(value => {
   try { validateState(value); return true; } catch { return false; }
 });

@@ -38,7 +38,7 @@ function end(job, status, message) {
 function snapshot(job) {
   const {jobId, status, revision, events} = job;
   const result = { jobId, status, revision, events };
-  for (const key of ['error','question','refresh','boardId']) if (job[key] !== undefined) result[key] = job[key];
+  for (const key of ['error','question','questionKind','questionGaps','refresh','boardId']) if (job[key] !== undefined) result[key] = job[key];
   if (status === 'ready') result.draft = clean(job.draft);
   return result;
 }
@@ -133,8 +133,20 @@ async function make(job, ports, load) {
   assertLive(job);
   if (output.kind === 'question') {
     check(typeof output.question === 'string' && output.question.trim() && output.question.length <= 1000);
+    if (output.questionKind !== undefined) {
+      check(['ambiguity','missing_source','capability_gap'].includes(output.questionKind), 'INVALID', '问题类型无效。');
+    }
+    if (output.gaps !== undefined) {
+      check(Array.isArray(output.gaps) && output.gaps.length > 0 && output.gaps.length <= 8 &&
+        output.gaps.every(item => typeof item === 'string' && item.trim() && item.length <= 200 && !/[\u0000-\u001f\u007f]/.test(item)),
+      'INVALID', '能力缺口列表无效。');
+    }
     job.status = 'question';
     job.question = output.question;
+    if (output.questionKind !== undefined) job.questionKind = output.questionKind;
+    else delete job.questionKind;
+    if (output.gaps !== undefined) job.questionGaps = [...output.gaps];
+    else delete job.questionGaps;
     return;
   }
   check(output.kind === 'draft');

@@ -1,6 +1,7 @@
 import { ENGINE_LIMITS as L, decimalAxis, ensure, finite, integer, key, line, list, own, shape, snapshot, unique, validScalar } from './guard.mjs';
 import { compatible, compile, notation, typeOf } from './expression.mjs';
 import { validateCanvas } from '../canvas/index.mjs';
+import { OPERATION_LIMITS as O } from './capabilities.mjs';
 
 const viewKinds = ['table','form','detail','metrics','chart','board','list','text','controls','extension'];
 const fieldKinds = ['number','text','longtext','richtext','boolean','date','enum'];
@@ -57,9 +58,49 @@ function scanAxis(table,fields,path) {
   return decimalAxis(s,path);
 }
 
+// Hard per-field text limits stay in one place so schema validation and the
+// runtime output guard cannot drift apart.
+export function fieldHardChars(field) {
+  switch (field.type) {
+    case 'text': return 8192;
+    case 'longtext': case 'richtext': return 1048576;
+    case 'enum': return 256;
+    case 'date': return 10;
+    case 'number': return 64;
+    case 'boolean': return 5;
+    default: return 0;
+  }
+}
+
+function instructionText(value, path) {
+  ensure(typeof value === 'string' && value.trim().length > 0 && value.length <= O.instructionChars,
+    path, `作业指令须为 1–${O.instructionChars} 字的非空纯文本`);
+  ensure(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value), path, '作业指令含不可见控制符');
+  ensure(!/(?:https?|file|javascript|vbscript|data)\s*:|[a-z]:[\\/]|\\\\/iu.test(value),
+    path, '作业指令不得包含 URL、脚本或本机路径');
+}
+
+function operationOutputs(operation, table, column, path) {
+  shape(operation.output, ['fields'], `${path}.output`);
+  const fields = list(operation.output.fields, `${path}.output.fields`, O.outputFields, 1).map((item, i) => {
+    const at = `${path}.output.fields[${i}]`;
+    shape(item, ['field','maxChars'], at);
+    const cell = column(table.key, item.field, `${at}.field`);
+    const field = cell.field;
+    ensure(field.key !== '_id' && field.key !== table.primary && !field.formula && !field.readonly && !field.transitions,
+      `${at}.field`, '输出字段须为同表可写原始字段，排除主键、只读、公式和带状态迁移的字段');
+    if (own(item, 'maxChars')) {
+      integer(item.maxChars, `${at}.maxChars`, 1, fieldHardChars(field));
+    }
+    return Object.freeze({ field, ...(own(item, 'maxChars') ? { maxChars: item.maxChars } : {}) });
+  });
+  unique(fields.map(item => item.field.key), `${path}.output.fields`);
+  return fields;
+}
+
 export function build(input) {
   const definition = snapshot(input,'definition');
-  shape(definition,['version','name','tables','views','actions','layout','extensions'],'definition');
+  shape(definition,['version','name','tables','views','actions','layout','extensions','operations'],'definition');
   ensure(definition.version === 3,'version','仅接受 version:3');
   line(definition.name,'name');
   const tables = indexed(definition.tables,'tables',L.tables);
@@ -68,7 +109,8 @@ export function build(input) {
   const extensions = indexed(definition.extensions === undefined ? [] : definition.extensions,'extensions',16,0);
   for (const ext of extensions.values()) {
     shape(ext,['key','version'],'extensions');
-    ensure(ext.key === 'canvas' && ext.version === 1,'extensions','未安装所需的受信扩展或版本','EXTENSION');
+    ensure((ext.key === 'canvas' && ext.version === 1) || (ext.key === 'operations' && ext.version === 1),
+      'extensions','未安装所需的受信扩展或版本','EXTENSION');
   }
   const columns = new Map(), order = [], scans = new Map(), units = {};
   for (const t of tables.values()) {
@@ -141,10 +183,43 @@ export function build(input) {
     unique(effects.map(x => x.field.key),p+'.effects');
     commands.set(a.key,{table:t,when:predicate(a.when,t,p+'.when'),effects});
   }
+  const operations = indexed(definition.operations === undefined ? [] : definition.operations,'operations',O.operations,0);
+  const operationPlan = new Map();
+  for (const op of operations.values()) {
+    const p = `operations.${op.key}`;
+    shape(op,['key','label','table','when','input','instruction','output','limits','approval'],p);
+    line(op.label,p+'.label',160);
+    const t = tables.get(op.table);
+    ensure(t && !t.readonly && !t.scan,p,'作业须关联可写且非扫描的表');
+    const when = predicate(op.when,t,p+'.when');
+    shape(op.input,['fields'],p+'.input');
+    const inputFields = list(op.input.fields,p+'.input.fields',O.fields,1).map((name, i) => {
+      const cell = column(t.key, name, `${p}.input.fields[${i}]`);
+      return cell.field;
+    });
+    unique(inputFields.map(f => f.key),p+'.input.fields');
+    instructionText(op.instruction,p+'.instruction');
+    const outputFields = operationOutputs(op,t,column,p);
+    const limits = { timeoutMs:O.timeoutMsDefault, maxOutputChars:O.outputCharsDefault };
+    if (own(op,'limits')) {
+      shape(op.limits,['timeoutMs','maxOutputChars'],p+'.limits');
+      if (own(op.limits,'timeoutMs')) integer(op.limits.timeoutMs,p+'.limits.timeoutMs',1,O.timeoutMsHard);
+      if (own(op.limits,'maxOutputChars')) integer(op.limits.maxOutputChars,p+'.limits.maxOutputChars',1,O.outputCharsHard);
+      if (own(op.limits,'timeoutMs')) limits.timeoutMs = op.limits.timeoutMs;
+      if (own(op.limits,'maxOutputChars')) limits.maxOutputChars = op.limits.maxOutputChars;
+    }
+    ensure(op.approval === undefined || op.approval === 'required',p+'.approval',
+      '当前仅支持 approval:"required"','UNSUPPORTED');
+    operationPlan.set(op.key,Object.freeze({
+      key:op.key,label:op.label,table:t,when,inputFields:Object.freeze(inputFields),
+      instruction:op.instruction,outputFields:Object.freeze(outputFields),
+      limits:Object.freeze(limits),approval:'required',
+    }));
+  }
   const visibility = new Map();
   for (const view of views.values()) {
     const p = `views.${view.key}`;
-    shape(view,['key','title','kind','table','fields','x','series','group','labelField','link','sort','actions','visibleWhen','extension','config'],p);
+    shape(view,['key','title','kind','table','fields','x','series','group','labelField','link','sort','actions','operations','visibleWhen','extension','config'],p);
     const t = tables.get(view.table);
     ensure(t,p+'.table','未找到视图绑定的表','REFERENCE');
     line(view.title,p+'.title'); ensure(viewKinds.includes(view.kind),p+'.kind','未知视图类型');
@@ -165,6 +240,13 @@ export function build(input) {
       unique(list(view.actions,p+'.actions',L.actions,0),p+'.actions');
       for (const name of view.actions) ensure(actions.get(name)?.table === t.key,p+'.actions','只能引用本表动作','REFERENCE');
     }
+    if (own(view,'operations')) {
+      unique(list(view.operations,p+'.operations',O.operations,0),p+'.operations');
+      for (const name of view.operations) {
+        ensure(typeof name === 'string' && operationPlan.get(name)?.table.key === t.key,
+          p+'.operations','只能引用本表已声明的作业','REFERENCE');
+      }
+    }
     if (view.kind === 'chart') {
       get(view.x);
       for (const s of list(view.series,p+'.series',32)) {
@@ -182,6 +264,9 @@ export function build(input) {
       validateCanvas(view,t);
     } else ensure(!own(view,'config') && !own(view,'extension'),p,'仅扩展视图允许配置 extension 和 config');
     visibility.set(view.key,predicate(view.visibleWhen,t,p+'.visibleWhen'));
+  }
+  if (operationPlan.size > 0 || [...views.values()].some(view => view.operations?.length)) {
+    ensure(extensions.has('operations'),'extensions','含 operations 的定义必须声明 {"key":"operations","version":1}','EXTENSION');
   }
   if (own(definition,'layout')) {
     const {layout} = definition;
@@ -203,5 +288,5 @@ export function build(input) {
       visited.add(v);
     }
   }
-  return {definition,tables,views,columns,order,scans,units,commands,visibility,primaryViews};
+  return {definition,tables,views,columns,order,scans,units,commands,operations:operationPlan,visibility,primaryViews};
 }

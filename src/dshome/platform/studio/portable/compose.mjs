@@ -28,6 +28,9 @@ function selection(input) {
     throw Error('组合时只接受定义和视图键');
   }
   const d = validateDefinition(input.definition);
+  if (d.operations?.length || d.views.some(view => view.operations?.length) || d.extensions?.some(ext => ext.key === 'operations')) {
+    throw Error('组合暂不支持含 AI 作业（operations）的定义；请另存或导出该工作台');
+  }
   const all = input.keys === undefined;
   const index = new Map(d.views.map(view => [view.key, view]));
   const keys = all ? d.views.map(view => view.key) : input.keys;

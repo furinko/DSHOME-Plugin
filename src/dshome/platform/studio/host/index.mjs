@@ -1,9 +1,9 @@
-import { catalog, select, service } from '../../ai/llm.mjs';
+import { catalog, select, service, completeText } from '../../ai/llm.mjs';
 import { runMaker, preflightMaker } from '../maker/index.mjs';
 import { bindDraft, inspectBinding } from '../binding/host.mjs';
 import { openSources } from '../sources/index.mjs';
 import { createStore, prepareRevision } from '../store/index.mjs';
-import { evaluate } from '../engine/index.mjs';
+import { evaluate, operationEnabled } from '../engine/index.mjs';
 import { importPackage, exportPackage, previewUpgrade, composeDefinitions } from '../portable/index.mjs';
 import { createController } from './controller.mjs';
 
@@ -23,9 +23,10 @@ async function authorizeModel(ctx, route, signal) {
 
 // The existing Typert owner gate is the only caller. No direct remote methods
 // or global Agent tools are registered here. AI availability is checked lazily.
-export function createStudioHost(ctx, {loadLegacy} = {}) {
+export function createStudioHost(ctx, {loadLegacy, operations} = {}) {
   return createController({
     store:createStore(ctx.storageDomain), prepareRevision, evaluate,
+    operationEnabled,
     importPackage, exportPackage, previewUpgrade, composeDefinitions, loadLegacy,
     openSources, bindDraft, inspectBinding,
     // listModels can refresh a remote account catalog. Only a confirmed turn
@@ -34,5 +35,6 @@ export function createStudioHost(ctx, {loadLegacy} = {}) {
     authorizeModel:(route,signal) => authorizeModel(ctx, route, signal),
     preflight:options => preflightMaker(ctx,options),
     make:options => runMaker(ctx, options),
-  });
+    completeOperation:(route, request) => completeText(service(ctx), route, request),
+  }, {operations});
 }

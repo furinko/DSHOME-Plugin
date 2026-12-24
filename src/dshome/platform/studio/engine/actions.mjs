@@ -71,6 +71,15 @@ export function actionEnabled(result,key,id) {
   if (!enabled.has(id)) enabled.set(id,state.context.run(command.when,row).value === true);
   return enabled.get(id);
 }
+// A declared operation is only eligible on an existing row whose optional
+// predicate evaluates to true. This is a condition, never an authorization.
+export function operationEnabled(result,operation,id) {
+  const state = live.get(result), declared = state?.plan.operations?.get(operation);
+  if (!declared) return false;
+  const row = state.indexes.get(declared.table.key)?.get(id);
+  if (!row) return false;
+  return declared.when ? state.context.run(declared.when,row).value === true : true;
+}
 const signatures = new Map([
   ['select',['table','id']],['filter',['table','value']],['edit',['table','id','field','value']],
   ['transition',['table','id','field','value']],['add',['table','id','values']],['remove',['table','id']],['run',['key','id']],

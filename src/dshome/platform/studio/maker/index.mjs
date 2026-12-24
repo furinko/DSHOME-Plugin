@@ -1,4 +1,4 @@
-import { ENGINE_GUIDE } from '../engine/index.mjs';
+import { ENGINE_GUIDE, CAPABILITIES } from '../engine/index.mjs';
 import * as agent from '../agent/index.mjs';
 import { shape, check, fail, conceal, sourceSpecs, catalog } from './contract.mjs';
 import { workspace } from './draft.mjs';
@@ -9,6 +9,7 @@ const names = {
   workbench_inspect:'查看设计能力',workbench_define:'设计工作台',workbench_layout:'调整布局',workbench_patch:'修订草案',
   workbench_validate:'校验定义和试算',workbench_simulate:'模拟交互',workbench_compare:'对照预期',
   workbench_ask:'整理待确认问题',workbench_submit:'提交预览',
+  workbench_capabilities:'查看能力边界',
 };
 const sourceErrors = new Set(['INVALID','ROOT','DENIED','CONTENT','REVOKED','FILE','ENCODING','LIMIT','EMPTY','STALE','RECEIPT','TABLE','SHEET','XLSX','DATA_TYPE']);
 const outputTools = new Set(['workbench_define','workbench_patch','workbench_layout','workbench_submit','workbench_ask']);
@@ -24,6 +25,8 @@ function assignment({prompt,source,draft},maxSteps) {
     draft ? '修订现有草案，先 workbench_inspect(part=definition)，只调整所需内容，保留原始表键、字段和用户数据；旧数据不提供给模型。' : '用 workbench_define 创建完整定义。',
     `先用 workbench_inspect(part=guide) 查看精确语法${source ? '，可与项目调查同一步执行' : ''}。按具体任务组织视图、交互、公式和布局，超出标准视图可按指南使用受信 canvas 扩展。禁止任意脚本。`,
     '缺数据留空，不凭空填默认值或业务规则。不确定的规则记录 assumptions；重要歧义、读取失败或资料不足时用 workbench_ask 给出具体问题和建议，不要拿模板冒充调查结果。',
+    '界面支持不代表需求可执行：动手前可先调用 workbench_capabilities 核对清单。若需求需要清单之外的运行时模型执行/工具调用、自动写回或自动提交、后台或定时/编辑触发调度，必须用 workbench_ask(kind="capability_gap", gaps=[...]) 如实说明缺口，绝不声明没有的能力，也不得用同名表格、台账或手工步骤冒充自动执行。',
+    '若需求可由受治理 AI 作业满足，定义中声明 extensions:[{key:"operations",version:1}] 与 operations/视图 operations；作业仅由 owner 手动选模型并同意后运行一次无工具 completion，只产出同表声明字段的差异提案，人工确认后才经普通编辑原子写回。不支持 triggers、定时/后台触发、approval:"auto"、工具调用、新建记录或跨表写入，不要声明或声称支持它们。',
     '按需批量对照关键断言（expect=[{table,id,field,value}]）：已映射用 workbench_compare，交互用 workbench_simulate 合成沙盘。二者不必重复同一断言。失败先查原因，不靠修改预期使错误通过。',
     '完成后直接 workbench_submit({validate:true}) 执行完整校验、来源复核并提交草案；若本版已单独 workbench_validate 通过则 workbench_submit({})。提交或提问成功后只简短告知用户结果并结束，不另发 JSON，不声称已保存。',
     `用户需求与补充：${JSON.stringify(conceal(prompt))}`,
@@ -128,7 +131,8 @@ export async function runMaker(ctx, options) {
         }
         const args = structuredClone(input);
         const output = action ? await source.run({action,...args}) : name === 'workbench_inspect'
-          ? inspectDesign(space,args) : await space[name](args,toolSignal);
+          ? inspectDesign(space,args) : name === 'workbench_capabilities'
+            ? structuredClone(CAPABILITIES) : await space[name](args,toolSignal);
         active(toolSignal);
         const response = reply({ok:true,...output});
         const body = JSON.stringify(response);

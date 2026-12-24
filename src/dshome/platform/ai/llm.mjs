@@ -35,7 +35,7 @@ export function select(models, { provider, model }) {
   return entry;
 }
 
-async function completion(llm, { provider, model }, system, prompt, signal, limit) {
+async function completion(llm, { provider, model }, system, prompt, signal, limit, overflow = 'INCOMPLETE') {
   signal.throwIfAborted();
   const options = { provider, model, signal, system,
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] };
@@ -63,7 +63,7 @@ async function completion(llm, { provider, model }, system, prompt, signal, limi
       return;
     }
     size += value.length;
-    if (size > limit) throw incomplete();
+    if (size > limit) throw new AiError(overflow, overflow === 'OUTPUT_TOO_LARGE' ? '模型输出超过长度上限。' : '模型输出不完整或已截断，未使用任何部分结果。');
     block.text += value;
     block.seenDelta = !end;
   }
@@ -96,6 +96,12 @@ async function completion(llm, { provider, model }, system, prompt, signal, limi
   const body = [...blocks.values()].map(block => block.text).join('').trim();
   if (!body) throw incomplete();
   return body;
+}
+
+// Same stream assembly as the legacy text helpers, without tools, history or
+// credentials. Callers must already have authorized the concrete route.
+export function completeText(llm, route, { system, prompt, signal, limit = 16000, overflow = 'OUTPUT_TOO_LARGE' }) {
+  return completion(llm, route, system, prompt, signal, limit, overflow);
 }
 
 const designer = [

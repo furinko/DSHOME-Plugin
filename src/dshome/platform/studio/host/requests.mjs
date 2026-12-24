@@ -16,6 +16,11 @@ const allowed = {
   bind: 'id expectedRevision root consent bindings',
   amend: 'jobId revision definition',
   poll: 'jobId', renew: 'jobId', stop: 'jobId', confirm: 'jobId revision requestId confirm resolutions?',
+  operationStart: 'id expectedRevision operation rowId provider model consent',
+  operationBatch: 'id expectedRevision operation rowIds provider model consent',
+  operationPoll: 'runId', operationStop: 'runId', operationDiscard: 'runId',
+  operationConfirm: 'runId? runIds? expectedRevision requestId',
+  operationList: 'id?',
 };
 const messages = {
   INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
@@ -23,6 +28,13 @@ const messages = {
   NOT_FOUND: '找不到该任务或工作台。', CAPACITY: '超过制作或数据容量限制，请缩小范围。',
   UNAVAILABLE: '当前环境无法提供这项服务。', UNCERTAIN: '保存结果未确认，请核对回执，不要重复提交。',
   FAILED: '操作失败，请核对模型、资料和工作台设置。',
+  NO_MODEL: '没有可用模型。请先配置模型，或重新选择。',
+  ROUTE: '所选模型路线不可用，请重新选择。',
+  TIMEOUT: '本次作业超时，已停止且不会写回。',
+  OUTPUT_INVALID: '模型输出不符合声明的字段与约束，已拒绝且未写回。',
+  OUTPUT_TOO_LARGE: '模型输出超过长度上限，已拒绝且未写回。',
+  OVER_BUDGET: '已达到作业次数或输出预算上限，请稍后再试。',
+  UNSUPPORTED: '当前版本不支持该能力或选项。',
 };
 export function problem(code, message = messages[code]) {
   return Object.assign(Error(message), { code, publicMessage: message });
@@ -87,8 +99,29 @@ export function parse(input) {
   exact(r, `action ${allowed[r.action]}`);
   for (const key of ['consent', 'confirm']) if (key in r) check(r[key] === true, 'DENIED');
   for (const key of ['revision', 'expectedRevision']) if (key in r) revision(r[key]);
-  for (const key of ['id', 'jobId', 'boardId', 'model', 'name']) if (key in r) line(r[key], 256);
+  for (const key of ['id', 'jobId', 'boardId', 'model', 'name', 'runId', 'rowId']) if (key in r) line(r[key], 256);
   if ('provider' in r) line(r.provider, 192);
+  const operationRequest = ['operationStart', 'operationBatch'].includes(r.action);
+  if (operationRequest) {
+    line(r.operation, 48);
+    check(/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(r.operation) && !['true', 'false', 'prototype'].includes(r.operation));
+    for (const name of [r.provider, r.model]) {
+      check(name.trim() === name && !/(?:^[~/]|\\|:\/|(?:^|\/)\.{1,2}(?:\/|$)|[\s"'`(=]\/)/u.test(name));
+    }
+    if (r.action === 'operationBatch') {
+      check(Array.isArray(r.rowIds) && r.rowIds.length >= 1 && r.rowIds.length <= 32);
+      for (const rowId of r.rowIds) line(rowId, 256);
+      check(new Set(r.rowIds).size === r.rowIds.length);
+    }
+  }
+  if (r.action === 'operationConfirm') {
+    check(('runId' in r) !== ('runIds' in r), 'INVALID', '请提供 runId 或 runIds 之一。');
+    if ('runIds' in r) {
+      check(Array.isArray(r.runIds) && r.runIds.length >= 1 && r.runIds.length <= 32);
+      for (const runId of r.runIds) line(runId, 256);
+      check(new Set(r.runIds).size === r.runIds.length);
+    }
+  }
   if (r.action === 'saveScenario') {
     scenario(r.scenario);
     check(r.scenario.baselineRevision === r.expectedRevision, 'STALE');

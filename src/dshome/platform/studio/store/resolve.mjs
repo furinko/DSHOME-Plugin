@@ -6,6 +6,7 @@
 export const STUDIO_LIFECYCLE_ACTIONS = Object.freeze(['archive', 'purge']);
 export const STUDIO_WRITE_ACTIONS = Object.freeze([
   'confirm', 'edit', 'restore', 'saveScenario', 'deleteScenario',
+  'operationConfirm',
   ...STUDIO_LIFECYCLE_ACTIONS,
 ]);
 export function resolveRefresh({ data, conflicts, base }, resolutions = {}) {

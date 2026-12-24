@@ -1,0 +1,399 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createStudio, studioZh, studioEn } from '../../src/dshome/platform/studio/client/index.mjs';
+import { studioSession, disposeStudio } from '../../src/dshome/platform/studio/client/session.mjs';
+import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
+import { feedbackProbe } from './probes.mjs';
+
+const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+// Minimal stateful React harness matching the existing studio client tests.
+function createRuntime() {
+  const Fragment = Symbol('Fragment');
+  const h = (type, props, ...children) => ({ type, props: props || {}, children });
+  const instances = new Map(), typeIds = new WeakMap();
+  let nextTypeId = 1, active = null, seen = new Set(), root = null, rendered = null;
+  const typeId = type => {
+    if (!typeIds.has(type)) typeIds.set(type, nextTypeId++);
+    return typeIds.get(type);
+  };
+  function renderNode(node, path) {
+    if (node == null || typeof node === 'boolean') return null;
+    if (Array.isArray(node)) return node.map((child, index) => renderNode(child, `${path}/${index}`)).filter(Boolean);
+    if (typeof node !== 'object') return node;
+    if (node.type === Fragment) return renderNode(node.children, path);
+    if (typeof node.type === 'function') {
+      const key = `${path}:${typeId(node.type)}`;
+      let inst = instances.get(key);
+      if (!inst) { inst = { states: [], refs: [], hook: 0 }; instances.set(key, inst); }
+      inst.hook = 0;
+      seen.add(key);
+      const previous = active;
+      active = inst;
+      let output;
+      try { output = node.type({ ...node.props, children: node.children }); }
+      finally { active = previous; }
+      return renderNode(output, key);
+    }
+    return { type: node.type, props: node.props || {}, path, children: renderNode(node.children, `${path}/c`) };
+  }
+  const React = {
+    Fragment, createElement: h,
+    useState(initial) {
+      const inst = active, index = inst.hook++;
+      if (!(index in inst.states)) inst.states[index] = typeof initial === 'function' ? initial() : initial;
+      return [inst.states[index], value => {
+        const next = typeof value === 'function' ? value(inst.states[index]) : value;
+        if (!Object.is(next, inst.states[index])) inst.states[index] = next;
+      }];
+    },
+    useRef(initial) {
+      const inst = active, index = inst.hook++;
+      if (!(index in inst.refs)) inst.refs[index] = { current: initial };
+      return inst.refs[index];
+    },
+    useLayoutEffect() { active.hook++; },
+    useEffect() { active.hook++; },
+    useSyncExternalStore(_subscribe, read) { return read(); },
+    useCallback(fn) { return fn; },
+    useMemo(fn) { return fn(); },
+  };
+  const textOf = node => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join('');
+    if (typeof node !== 'object') return '';
+    return textOf(node.children);
+  };
+  const elements = () => {
+    const out = [];
+    (function walk(node) {
+      if (node == null || typeof node === 'boolean') return;
+      if (Array.isArray(node)) { node.forEach(walk); return; }
+      if (typeof node !== 'object') return;
+      out.push(node);
+      walk(node.children);
+    })(rendered);
+    return out;
+  };
+  return {
+    React, h,
+    mount(element) { root = element; rendered = renderNode(root, 'root'); return rendered; },
+    refresh() {
+      seen = new Set();
+      rendered = renderNode(root, 'root');
+      for (const key of [...instances.keys()]) if (!seen.has(key)) instances.delete(key);
+      return rendered;
+    },
+    all(predicate) { return elements().filter(predicate); },
+    find(predicate) { return elements().find(predicate); },
+    button(label) { return elements().find(node => node.type === 'button' && textOf(node).trim() === label); },
+    click(node) { if (!node || node.props.disabled) return false; node.props.onClick?.(); return true; },
+    change(node, checked) { node.props.onChange({ target: { checked } }); },
+    choose(node, value) { node.props.onChange({ target: { value } }); },
+    text: () => textOf(rendered),
+  };
+}
+
+const clone = value => structuredClone(value);
+
+function baseApi(boards, handler) {
+  const calls = [];
+  const api = {
+    t: undefined,
+    setDirty() {},
+    subscribe() { return () => {}; },
+    async ai(request) {
+      calls.push({ action: 'ai', ...request });
+      return { models: [{ provider: 'fake', model: 'model-a', name: 'Model A' }] };
+    },
+    async studio(input, signal) {
+      const request = parse(input);
+      calls.push(request);
+      const result = handler ? await handler(request, signal) : undefined;
+      if (result !== undefined) return result;
+      if (request.action === 'list') return { boards };
+      if (request.action === 'get') return boards.find(board => board.id === request.id);
+      throw Error(`Unexpected request: ${JSON.stringify(request)}`);
+    },
+  };
+  return { api, calls };
+}
+
+function feedbackBoard(probe, data = probe.data) {
+  return { id: 'board-1', name: '反馈分诊', project: '', revision: 1, updatedAt: 1, archived: false,
+    definition: probe.definition, data, base: probe.data, bindings: {}, evidence: [], assumptions: [], checks: [], warnings: [] };
+}
+
+function makeRun(probe, overrides = {}) {
+  return {
+    runId: 'run-1', boardId: 'board-1', operation: probe.operation, rowId: probe.inputRow,
+    baseRevision: 1, provider: 'fake', model: 'model-a', status: 'proposed',
+    createdAt: 1, updatedAt: 2, elapsedMs: 5,
+    events: [{ status: 'queued', at: 1, operation: probe.operation, rowId: probe.inputRow },
+      { status: 'running', at: 1, operation: probe.operation, rowId: probe.inputRow },
+      { status: 'proposed', at: 2, operation: probe.operation, rowId: probe.inputRow }],
+    diff: [
+      { table: 'tickets', id: probe.inputRow, field: 'category', old: 'other', new: 'account' },
+      { table: 'tickets', id: probe.inputRow, field: 'priority', old: 'low', new: 'high' },
+      { table: 'tickets', id: probe.inputRow, field: 'reply_draft', old: '', new: probe.output.reply_draft },
+    ],
+    ...overrides,
+  };
+}
+
+async function mountDesk(t, probe, board, handler) {
+  const runtime = createRuntime();
+  const { api, calls } = baseApi([board], handler);
+  const session = studioSession(api);
+  t.after(() => { session.dispose(); disposeStudio(api); });
+  session.open('desk', { id: board.id });
+  await tick();
+  const StudioComponent = createStudio(runtime.React);
+  runtime.mount(runtime.h(StudioComponent, { api, state: {}, active: true, locale: 'zh' }));
+  runtime.refresh();
+  return { runtime, api, calls, session };
+}
+
+async function chooseModelAndConsent(runtime) {
+  assert.equal(runtime.click(runtime.button('加载模型')), true);
+  await tick(); runtime.refresh();
+  const select = runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型');
+  assert.ok(select);
+  runtime.choose(select, '0');
+  runtime.refresh();
+  const consent = runtime.find(node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.ok(consent);
+  runtime.change(consent, true);
+  runtime.refresh();
+}
+
+test('declared view operation exposes disclosure, model choice, consent, status, diff review and confirm', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  const updated = clone(board);
+  updated.revision = 2;
+  updated.data.tickets[0] = { ...updated.data.tickets[0], ...probe.output };
+  const run = makeRun(probe);
+  const { runtime, calls } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [] };
+    if (request.action === 'operationStart') return run;
+    if (request.action === 'operationConfirm') return updated;
+  });
+
+  // View card has a native, keyboard-focusable operation button.
+  const entry = runtime.all(node => node.type === 'button' && node.props['data-operation'] === 'triage');
+  assert.equal(entry.length, 1);
+  assert.equal(entry[0].props.type, 'button');
+  assert.equal(runtime.text().includes('分诊起草'), true);
+  assert.equal(runtime.click(entry[0]), true);
+  runtime.refresh();
+
+  // Disclosure lists every field that will be sent and its current value, plus the model disclosure.
+  let text = runtime.text();
+  assert.match(text, /AI 作业/);
+  assert.match(text, /将发送给模型的字段/);
+  assert.match(text, /主题（subject）: 无法登录后台/);
+  assert.match(text, /正文（message）: 从今早开始提示密码错误/);
+  assert.match(text, /产品（product）: Console/);
+  assert.match(text, /不会发送整表/);
+  assert.equal(text.includes('SECRET-OTHER-ROW'), false);
+  assert.equal(runtime.button('开始运行').props.disabled, true);
+
+  await chooseModelAndConsent(runtime);
+  assert.equal(runtime.button('开始运行').props.disabled, false);
+  assert.equal(runtime.click(runtime.button('开始运行')), true);
+  await tick();
+  runtime.refresh();
+
+  const startCall = calls.find(call => call.action === 'operationStart');
+  assert.ok(startCall);
+  assert.equal(startCall.id, 'board-1');
+  assert.equal(startCall.expectedRevision, 1);
+  assert.equal(startCall.operation, 'triage');
+  assert.equal(startCall.rowId, 'T1');
+  assert.equal(startCall.consent, true);
+  assert.deepEqual([startCall.provider, startCall.model], ['fake', 'model-a']);
+  assert.equal('secret' in startCall, false);
+
+  text = runtime.text();
+  assert.match(text, /字段差异提案/);
+  assert.match(text, /回复草稿/);
+  assert.match(text, /other/);
+  assert.match(text, /account/);
+  assert.ok(runtime.button('确认写回'));
+  assert.ok(runtime.button('丢弃提案'));
+  assert.ok(runtime.button('停止'));
+  for (const label of ['确认写回', '丢弃提案', '停止']) assert.equal(runtime.button(label).props.type, 'button');
+
+  assert.equal(runtime.click(runtime.button('确认写回')), true);
+  await tick();
+  runtime.refresh();
+  const confirmCall = calls.find(call => call.action === 'operationConfirm');
+  assert.ok(confirmCall);
+  assert.equal(confirmCall.runId, 'run-1');
+  assert.equal(confirmCall.expectedRevision, 1);
+  assert.match(confirmCall.requestId, /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/);
+  text = runtime.text();
+  assert.match(text, /已确认写回/);
+  assert.match(text, / · v2/);
+  assert.equal(runtime.button('确认写回'), undefined);
+
+  // Discard works for a fresh proposal in a separate request handler.
+  const discarded = { ...run, runId: 'run-discard', status: 'discarded', diff: [] };
+  const second = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [] };
+    if (request.action === 'operationStart') return { ...run, runId: 'run-discard' };
+    if (request.action === 'operationDiscard') return discarded;
+  });
+  second.runtime.click(second.runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  second.runtime.refresh();
+  await chooseModelAndConsent(second.runtime);
+  second.runtime.click(second.runtime.button('开始运行'));
+  await tick(); second.runtime.refresh();
+  assert.equal(second.runtime.click(second.runtime.button('丢弃提案')), true);
+  await tick(); second.runtime.refresh();
+  const discardCall = second.calls.find(call => call.action === 'operationDiscard');
+  assert.ok(discardCall);
+  assert.match(second.runtime.text(), /已丢弃/);
+  assert.equal(second.runtime.button('确认写回'), undefined);
+});
+
+test('operation errors show fixed localized codes and never raw exception text', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  const run = makeRun(probe);
+  const { runtime } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [] };
+    if (request.action === 'operationStart') return run;
+    if (request.action === 'operationDiscard') {
+      throw Object.assign(Error('SECRET-RAW-FAILURE'), { code: 'STALE', publicMessage: 'SECRET-RAW-FAILURE' });
+    }
+  });
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh();
+  await chooseModelAndConsent(runtime);
+  runtime.click(runtime.button('开始运行'));
+  await tick(); runtime.refresh();
+  runtime.click(runtime.button('丢弃提案'));
+  await tick(); runtime.refresh();
+  const text = runtime.text();
+  assert.match(text, /STALE/);
+  assert.match(text, /版本或状态已变化/);
+  assert.equal(text.includes('SECRET-RAW-FAILURE'), false);
+});
+
+test('stop in UI marks a running proposal cancelled and never offers confirm', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  const running = makeRun(probe, { status: 'running', diff: [] });
+  const cancelled = { ...running, status: 'cancelled', error: { code: 'CANCELLED', message: 'x' } };
+  const { runtime, calls } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [] };
+    if (request.action === 'operationStart') return running;
+    if (request.action === 'operationStop') return cancelled;
+  });
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh();
+  await chooseModelAndConsent(runtime);
+  runtime.click(runtime.button('开始运行'));
+  await tick(); runtime.refresh();
+  assert.ok(runtime.button('停止'));
+  assert.equal(runtime.button('确认写回'), undefined);
+  assert.equal(runtime.click(runtime.button('停止')), true);
+  await tick(); runtime.refresh();
+  assert.equal(calls.filter(call => call.action === 'operationStop').length, 1);
+  assert.match(runtime.text(), /已取消/);
+  assert.match(runtime.text(), /CANCELLED/);
+  assert.equal(runtime.button('确认写回'), undefined);
+});
+
+test('XSS-looking proposal text renders as literal text nodes, never as HTML elements', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  const payload = '<img src=x onerror=alert(1)><script>alert(2)</script>';
+  const run = makeRun(probe, { diff: [{ table: 'tickets', id: 'T1', field: 'reply_draft', old: '', new: payload }] });
+  const { runtime } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [run] };
+  });
+  // Load the run list through the panel's explicit refresh button (effects are not run in the harness).
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(); runtime.refresh();
+  const text = runtime.text();
+  assert.equal(text.includes(payload), true);
+  assert.equal(runtime.all(node => node.type === 'img' || node.type === 'script' || node.type === 'iframe').length, 0);
+  assert.equal(runtime.all(node => node.props && Object.hasOwn(node.props, 'dangerouslySetInnerHTML')).length, 0);
+});
+
+test('pure v3 boards render no operations panel or entry buttons', async t => {
+  const runtime = createRuntime();
+  const { api } = baseApi([]);
+  const plain = { version: 3, name: '纯 v3', tables: [{ key: 'items', label: '项目', fields: [{ key: 'name', label: '名称', type: 'text' }] }],
+    views: [{ key: 'list', title: '列表', kind: 'table', table: 'items' }] };
+  const board = { id: 'plain-1', name: '纯 v3', project: '', revision: 1, updatedAt: 1, archived: false,
+    definition: plain, data: { items: [{ _id: 'a', name: 'x' }] }, base: { items: [{ _id: 'a', name: 'x' }] }, bindings: {}, evidence: [], assumptions: [], checks: [], warnings: [] };
+  const previousStudio = api.studio;
+  api.studio = async input => {
+    const request = parse(input);
+    if (request.action === 'get') return board;
+    if (request.action === 'list') return { boards: [board] };
+    return previousStudio(input);
+  };
+  const session = studioSession(api);
+  t.after(() => { session.dispose(); disposeStudio(api); });
+  session.open('desk', { id: board.id });
+  await tick();
+  const StudioComponent = createStudio(runtime.React);
+  runtime.mount(runtime.h(StudioComponent, { api, state: {}, active: true, locale: 'zh' }));
+  runtime.refresh();
+  assert.equal(runtime.all(node => node.props && ('data-operation' in node.props || 'data-operations' in node.props)).length, 0);
+  assert.equal(runtime.text().includes('AI 作业'), false);
+  assert.match(runtime.text(), /纯 v3/);
+});
+
+test('capability_gap question renders as an explicit gap list, not as an ordinary clarification', async t => {
+  const runtime = createRuntime();
+  const { api } = baseApi([], request => {
+    if (request.action === 'list') return { boards: [] };
+    if (request.action === 'start') return {
+      jobId: 'job-gap', status: 'question', revision: 1, events: [],
+      question: '当前版本不支持所需能力，不会用台账冒充执行。', questionKind: 'capability_gap',
+      questionGaps: ['定时或后台触发', '自动写回/自动提交'],
+    };
+  });
+  const session = studioSession(api);
+  t.after(() => { session.dispose(); disposeStudio(api); });
+  const tab = session.open('create', { prompt: '自动托管并定时运行' });
+  await tab.run({ action: 'start', provider: 'fake', model: 'model-a', prompt: '自动托管并定时运行', consent: true });
+  await tick();
+  const StudioComponent = createStudio(runtime.React);
+  runtime.mount(runtime.h(StudioComponent, { api, state: {}, active: true, locale: 'zh' }));
+  runtime.refresh();
+  const text = runtime.text();
+  assert.match(text, /当前能力不支持该需求/);
+  assert.match(text, /没有用表格、台账或手工步骤冒充自动执行/);
+  assert.match(text, /定时或后台触发/);
+  assert.match(text, /自动写回\/自动提交/);
+  assert.match(text, /当前版本不支持所需能力/);
+  assert.equal(text.includes('补充说明'), false);
+  assert.equal(runtime.button('提交并继续'), undefined);
+  assert.equal(text.includes('确认创建'), false);
+});
+
+test('locale has matching zh/en keys for every operations, status and error code label', () => {
+  assert.deepEqual(Object.keys(studioEn), Object.keys(studioZh));
+  const keys = ['OpsTitle', 'OpsHint', 'OpsWorking', 'OpsRefresh', 'OpsLoadModels', 'OpsReloadModels',
+    'OpsModelsNeeded', 'OpsNoModels', 'OpsModel', 'OpsConsent', 'OpsNoTools', 'OpsLocked', 'OpsSendFields',
+    'OpsDisclosure', 'OpsStatus', 'OpsRuns', 'OpsNoRuns', 'OpsDiff', 'OpsField', 'OpsOld', 'OpsNew', 'OpsNoDiff',
+    'OpsConfirm', 'OpsDiscard', 'OpsConfirmed', 'OpsUncertain', 'OpsStaleProposal',
+    'OpsStart', 'OpsStop',
+    'OpsStatus_queued', 'OpsStatus_running', 'OpsStatus_proposed', 'OpsStatus_confirmed', 'OpsStatus_discarded',
+    'OpsStatus_failed', 'OpsStatus_cancelled', 'OpsStatus_expired',
+    'CapabilityGap', 'CapabilityGapHint', 'CapabilityGapList', 'CapabilityGapNext',
+    'OpINVALID', 'OpDENIED', 'OpCANCELLED', 'OpSTALE', 'OpNOT_FOUND', 'OpCAPACITY', 'OpUNAVAILABLE', 'OpUNCERTAIN',
+    'OpFAILED', 'OpNO_MODEL', 'OpROUTE', 'OpTIMEOUT', 'OpOUTPUT_INVALID', 'OpOUTPUT_TOO_LARGE', 'OpOVER_BUDGET', 'OpUNSUPPORTED'];
+  for (const key of keys) {
+    assert.ok(studioZh['studio' + key], `missing zh ${key}`);
+    assert.ok(studioEn['studio' + key], `missing en ${key}`);
+  }
+});

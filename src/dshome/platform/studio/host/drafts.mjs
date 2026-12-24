@@ -1,4 +1,5 @@
 import { check, plain, problem, bytes } from './requests.mjs';
+import { CAPABILITIES } from '../engine/capabilities.mjs';
 
 // Draft metadata is constructed by local ports. Pass no Board, base snapshot,
 // authorization token or absolute root into the model tool protocol.
@@ -58,7 +59,7 @@ export function checkedDraft(ports, proposed, board) {
     check(plain(proposed) && plain(proposed.definition) && plain(proposed.data));
     const draft = board ? ports.prepareRevision(board, proposed, {withBase:true}) : proposed;
     const { definition, data } = draft;
-    check((definition.extensions ?? []).every(x => x.key === 'canvas' && x.version === 1),
+    check((definition.extensions ?? []).every(x => CAPABILITIES.extensions.some(e => e.key === x.key && e.version === x.version)),
       'INVALID', '缺少此工作台依赖的受信扩展，未采用该定义。');
     ports.evaluate(definition, data);
     check(bytes(draft) <= 32 * 1024 * 1024, 'CAPACITY');

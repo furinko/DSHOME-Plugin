@@ -132,6 +132,7 @@ export function createCard(React) {
     const units = result.units[table.key];
     const filter = result.ui.filters?.[table.key] || '';
     const actions = (view.actions || []).filter(key=>view.extension!=='canvas' || !view.config.marks.some(m=>m.action===key));
+    const operations = (view.operations || []).map(key => definition.operations?.find(item => item.key === key)).filter(Boolean);
     const canChangeRows = !shared.draft && !readOnly && mutableRows(table) && !['chart','metrics','extension'].includes(view.kind);
     function dispatch(action) {
       try {
@@ -164,6 +165,9 @@ export function createCard(React) {
           const a=definition.actions.find(a=>a.key===key);
           return button(a.label,()=>dispatch({type:'run',key,id:selected._id}),{key,disabled:!canRun(key,selected._id),title:a.when});
         })),
+        selected && operations.length>0 && h('div',{className:'wsv-inline',role:'group','aria-label':t('AI 作业','AI operations')},
+          operations.map(op=>button(op.label,()=>shared.onOperation?.(op.key,selected._id),{key:op.key,'data-operation':op.key,
+            disabled:!shared.onOperation || readOnly || !!shared.draft || !!shared.busy, title:op.instruction}))),
         selected && h(Evidence,{ctx}),
         adding ? h(AddRecord,{ctx}) : canChangeRows && h('div',{className:'wsv-inline'},
           (!table.singleton || !result.rows[table.key].length) && button(t('＋ 新增','＋ Add'),()=>openAdd(ctx),{className:'wsv-primary'}),
