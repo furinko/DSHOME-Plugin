@@ -19,17 +19,20 @@ export function normalizeUsage(raw) {
   return Object.freeze(result);
 }
 
-// Hard-budget accounting only. A provider-supplied total is authoritative;
-// otherwise DSH's input tokens are disjoint from cache read/write tokens.
-// Partial usage without both input and output is not silently treated as zero.
+// Hard-budget accounting only. A positive provider-supplied total is
+// authoritative (it may already include cached/reasoning tokens). Without a
+// positive total, every reported component counts as a known lower bound, so
+// an available partial usage (e.g. only inputTokens) never settles as zero.
+const COMPONENTS = Object.freeze(['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']);
 export function usageTokens(usage) {
   const value = normalizeUsage(usage);
   if (!value.available) return null;
-  if (count(value.totalTokens)) return value.totalTokens;
-  if (!count(value.inputTokens) || !count(value.outputTokens)) return null;
-  return value.inputTokens + value.outputTokens +
-    (count(value.cacheReadTokens) ? value.cacheReadTokens : 0) +
-    (count(value.cacheWriteTokens) ? value.cacheWriteTokens : 0);
+  if (count(value.totalTokens) && value.totalTokens > 0) return value.totalTokens;
+  let sum = 0;
+  for (const key of COMPONENTS) if (count(value[key])) sum += value[key];
+  // A provider-reported total of 0 next to non-zero components is contradictory;
+  // keep the reported lower bound instead of silently settling as zero.
+  return count(value.totalTokens) ? Math.max(value.totalTokens, sum) : sum;
 }
 
 export function aggregateUsage(entries = []) {

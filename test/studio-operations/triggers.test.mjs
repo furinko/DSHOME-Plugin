@@ -34,11 +34,11 @@ async function armedStatus(host, id, peer, owner = () => true) {
   return host.run({ action: 'triggerStatus', id }, undefined, peer, owner);
 }
 
-async function waitTriggerRun(host, boardId, predicate = () => true, timeout = 3000) {
+async function waitTriggerRun(host, boardId, predicate = () => true, timeout = 3000, peer = undefined) {
   const deadline = Date.now() + timeout;
   let run;
   while (Date.now() < deadline) {
-    const list = await host.run({ action: 'operationList', id: boardId });
+    const list = await host.run({ action: 'operationList', id: boardId }, undefined, peer);
     run = list.runs.find(item => item.source === 'trigger' && predicate(item));
     if (run && run.status !== 'queued' && run.status !== 'running') return run;
     await delay(5);
@@ -306,6 +306,120 @@ test('trigger budget caps calls/tokens, interval tick uses fake clock with min 6
   assert.equal(capStatus.armed[0].lastSkip.code, 'CAPACITY');
   assert.equal(capped.calls.length, 1);
   assert.equal((await capped.host.run({ action: 'operationList', id: capBoard.id })).runs.length, 1);
+});
+
+test('edit trigger ignores an idempotent replay of an edit published before arming, then fires once on a new commit', async t => {
+  const probe = feedbackProbe();
+  const definition = withTriggers(probe, [triggersFor(probe)[0]]).definition;
+  const { host, calls } = hostFor(t, { answer: probe.output });
+  const board = await createBoard(host, definition, probe.data);
+  const oldEdit = {
+    action: 'edit', id: board.id, expectedRevision: 1, requestId: 't81-old-edit',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: '需要分诊' }],
+  };
+  let current = await host.run(oldEdit);
+  assert.equal(current.revision, 2);
+  await delay(20);
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.length, 0);
+  assert.equal(calls.length, 0);
+  await host.run(triggerArm(current, 'after_subject', { maxCalls: 5, maxTokens: 10000 }));
+  // Replaying the old requestId returns the prior Board revision; nothing was published.
+  const replay = await host.run(oldEdit);
+  assert.equal(replay.revision, 2);
+  await delay(20);
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.length, 0, 'replay after arming must not trigger');
+  assert.equal(calls.length, 0);
+  // A genuinely new matching commit still fires exactly one proposal.
+  const freshEdit = {
+    action: 'edit', id: board.id, expectedRevision: 2, requestId: 't81-new-edit',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: '需要分诊' }],
+  };
+  current = await host.run(freshEdit);
+  assert.equal(current.revision, 3);
+  const run = await waitTriggerRun(host, board.id);
+  assert.equal(run.status, 'proposed', JSON.stringify(run));
+  assert.equal(run.baseRevision, 3);
+  assert.equal(calls.length, 1);
+  // Replaying the post-arm commit is also deduplicated.
+  assert.equal((await host.run(freshEdit)).revision, 3);
+  await delay(20);
+  assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.length, 1);
+  assert.equal(calls.length, 1);
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, 3);
+});
+
+test('two peers arming the same trigger yield at most one triggered run per published commit', async t => {
+  const probe = feedbackProbe();
+  const definition = withTriggers(probe, [triggersFor(probe)[0]]).definition;
+  const { host, calls } = hostFor(t, { answer: probe.output });
+  const board = await createBoard(host, definition, probe.data);
+  const peer1 = new AbortController(), peer2 = new AbortController();
+  const first = await host.run(triggerArm(board, 'after_subject', { maxCalls: 5, maxTokens: 10000 }), undefined, peer1.signal, () => true);
+  const second = await host.run(triggerArm(board, 'after_subject', { maxCalls: 5, maxTokens: 10000 }), undefined, peer2.signal, () => true);
+  assert.notEqual(first.trigger.triggerId, second.trigger.triggerId);
+  assert.equal((await armedStatus(host, board.id, peer1.signal)).armed.length, 1);
+  assert.equal((await armedStatus(host, board.id, peer2.signal)).armed.length, 1);
+  const edited = await host.run({ action: 'edit', id: board.id, expectedRevision: 1, requestId: 'multi-peer-edit',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: '需要分诊' }] });
+  assert.equal(edited.revision, 2);
+  const run = await waitTriggerRun(host, board.id, () => true, 3000, peer1.signal);
+  assert.equal(run.status, 'proposed', JSON.stringify(run));
+  await delay(30);
+  const peer1Runs = (await host.run({ action: 'operationList', id: board.id }, undefined, peer1.signal)).runs;
+  const peer2Runs = (await host.run({ action: 'operationList', id: board.id }, undefined, peer2.signal)).runs;
+  const triggered = [...peer1Runs, ...peer2Runs].filter(item => item.source === 'trigger');
+  assert.equal(triggered.length, 1, 'one commit, one trigger run across all armed peers');
+  assert.equal(calls.length, 1);
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, 2, 'the trigger proposal never writes the Board');
+});
+
+test('arm token budget below maxTokensPerCall stays usable across calls and stops with OVER_BUDGET', async t => {
+  const probe = feedbackProbe();
+  const definition = withTriggers(probe, [
+    { key: 'any_subject', label: '主题变化', operation: probe.operation, on: { type: 'edit', field: 'subject' } },
+  ]).definition;
+  let clock = 5_000_000;
+  const { host, calls } = hostFor(t, {
+    answer: probe.output,
+    usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+    options: {
+      operations: { now: () => clock, maxConcurrent: 2, maxPerBoard: 2, maxPendingPerBoard: 8, maxRunsPerHour: 20 },
+      budget: { maxCallsPerHour: 10, maxTokensPerHour: 100000, maxTokensPerCall: 16384 },
+    },
+  });
+  const board = await createBoard(host, definition, probe.data, 'small-arm-budget');
+  await host.run(triggerArm(board, 'any_subject', { maxCalls: 5, maxTokens: 40 }));
+  const edit = (expectedRevision, requestId, value) => host.run({
+    action: 'edit', id: board.id, expectedRevision, requestId,
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value }],
+  });
+  await edit(1, 'small-arm-1', '甲');
+  let run = await waitTriggerRun(host, board.id);
+  assert.equal(run.status, 'proposed', JSON.stringify(run));
+  let status = await armedStatus(host, board.id);
+  assert.deepEqual([status.armed[0].budget.callsUsed, status.armed[0].budget.tokensUsed, status.armed[0].budget.remainingTokens], [1, 15, 25]);
+  // The second call fits the remaining arm budget even though maxTokensPerCall is much larger.
+  await edit(2, 'small-arm-2', '乙');
+  run = await waitTriggerRun(host, board.id, item => item.baseRevision === 3);
+  assert.equal(run.status, 'proposed', JSON.stringify(run));
+  status = await armedStatus(host, board.id);
+  assert.deepEqual([status.armed[0].budget.callsUsed, status.armed[0].budget.tokensUsed, status.armed[0].budget.remainingTokens], [2, 30, 10]);
+  // The third call reserves the remaining 10 tokens; actual usage 15 overshoots the arm cap.
+  await edit(3, 'small-arm-3', '丙');
+  run = await waitTriggerRun(host, board.id, item => item.baseRevision === 4);
+  assert.equal(run.status, 'failed', JSON.stringify(run));
+  assert.equal(run.error.code, 'OVER_BUDGET');
+  assert.deepEqual(run.usage, { available: true, inputTokens: 10, outputTokens: 5, totalTokens: 15 });
+  // Once exhausted the next matching commit is skipped with a fixed code and no model call.
+  await edit(4, 'small-arm-4', '丁');
+  await delay(20);
+  status = await armedStatus(host, board.id);
+  assert.equal(status.armed[0].lastSkip.code, 'OVER_BUDGET');
+  assert.deepEqual([status.armed[0].budget.callsUsed, status.armed[0].budget.tokensUsed, status.armed[0].budget.remainingTokens], [3, 45, 0]);
+  assert.equal(calls.length, 3, 'the exhausted arm never dispatches another model call');
+  const list = await host.run({ action: 'operationList', id: board.id });
+  assert.equal(list.runs.filter(item => item.source === 'trigger').length, 3);
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, 5, 'only the human edits changed the Board');
 });
 
 test('owner demotion, archive/purge, peer disconnect, dispose and reload disarm without auto-resume', async t => {

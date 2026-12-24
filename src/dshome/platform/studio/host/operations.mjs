@@ -140,6 +140,9 @@ export function createOperations(ports, options = {}, sharedBudget) {
   const budget = sharedBudget ?? createModelBudget(undefined, now);
   const runs = new Map(), queue = [], hour = [];
   const arms = new Map();
+  // Host-wide (across arms and peers) record of which trigger already claimed a
+  // published Board revision. Bounded FIFO; only a real new commit is recorded.
+  const committed = new Set();
   let running = 0, disposed = false;
   const ownerOk = owner => { try { return owner() === true; } catch { return false; } };
   function alive(run) {
@@ -722,7 +725,7 @@ export function createOperations(ports, options = {}, sharedBudget) {
       table: trigger.table, on: { ...trigger.on }, provider: r.provider, model: r.model,
       peer: access.peer, owner: access.owner ?? (() => true), armedAt: at,
       budget: { maxCalls: r.budget.maxCalls, maxTokens: r.budget.maxTokens },
-      counters: newArmCounters(), commitKeys: new Set(), commitOrder: [],
+      counters: newArmCounters(), armedRevision: board.revision,
       ...(trigger.on.type === 'interval' ? { nextAt: at + trigger.on.seconds * 1000 } : {}),
     };
     if (arm.peer?.addEventListener) {
@@ -800,10 +803,13 @@ export function createOperations(ports, options = {}, sharedBudget) {
   }
   function notifyCommit(board, actions, source) {
     if (disposed || !board || typeof board.id !== 'string') return;
-    const commitKey = `${board.id}:${board.revision}`;
     for (const arm of [...arms.values()]) {
       if (arm.boardId !== board.id) continue;
       if (!aliveArm(arm)) { disarmArm(arm, false); continue; }
+      // Only a revision published after this arm was created can fire it. A
+      // store replay of an older requestId returns a prior revision (it never
+      // publishes a new one), so it is excluded without trusting caller input.
+      if (!Number.isSafeInteger(board.revision) || board.revision <= arm.armedRevision) continue;
       let declared;
       try { declared = triggerOf(board, arm.triggerKey); }
       catch { disarmArm(arm, false); continue; }
@@ -813,10 +819,10 @@ export function createOperations(ports, options = {}, sharedBudget) {
         continue;
       }
       if (arm.on.type !== 'edit') continue;
-      if (arm.commitKeys.has(commitKey)) continue;
-      arm.commitKeys.add(commitKey);
-      arm.commitOrder.push(commitKey);
-      while (arm.commitOrder.length > 64) arm.commitKeys.delete(arm.commitOrder.shift());
+      // At most one trigger run per (board, published revision, trigger),
+      // even when several peers armed the same trigger.
+      const commitKey = `${board.id}:${board.revision}:${arm.triggerKey}`;
+      if (committed.has(commitKey)) continue;
       const touched = touchedFields(board, actions, arm.table);
       if (!touched.size) continue;
       const rows = board.data?.[arm.table] ?? [];
@@ -830,6 +836,8 @@ export function createOperations(ports, options = {}, sharedBudget) {
         break;
       }
       if (!rowId) continue;
+      committed.add(commitKey);
+      while (committed.size > 256) committed.delete(committed.values().next().value);
       try {
         const { definition, operation, table, rawRow } = operationOf(board, arm.operation, rowId);
         const evaluated = ports.evaluate(definition, board.data);

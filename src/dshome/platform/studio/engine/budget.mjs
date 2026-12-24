@@ -85,10 +85,12 @@ export function createModelBudget(options, now = Date.now) {
       if (arm.budget.maxCalls <= 0 || counters.callsUsed + counters.callsReserved + 1 > arm.budget.maxCalls) {
         throw budgetError('OVER_BUDGET');
       }
-      if (arm.budget.maxTokens <= 0) throw budgetError('OVER_BUDGET');
-      const unit = Math.min(reserveTokens, arm.budget.maxTokens);
       const armRemaining = arm.budget.maxTokens - counters.tokensUsed - counters.tokensReserved;
-      if (armRemaining < unit) throw budgetError('OVER_BUDGET');
+      if (arm.budget.maxTokens <= 0 || armRemaining <= 0) throw budgetError('OVER_BUDGET');
+      // Never pre-deduct more than this arm still allows. A small arm budget
+      // below maxTokensPerCall stays usable across calls; actual settled usage
+      // (which may overshoot like the host hourly cap) flags overBudget.
+      const unit = Math.min(reserveTokens, armRemaining);
       armReserve = unit;
       counters.callsReserved++;
       counters.tokensReserved += armReserve;

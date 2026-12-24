@@ -47,7 +47,7 @@ function mergeRun(runs, run) {
 export function createOperations(React, ui) {
   const { h, box, row, stack, note, btn, select, check, heading, progress, input } = ui;
   return function OperationsPanel({ x, board, request, locked = false }) {
-    const { t, api, tab, s, session } = x;
+    const { t, api, tab, s, session, snap } = x;
     const [models, setModels] = React.useState(null);
     const [modelsIssue, setModelsIssue] = React.useState(null);
     const [selectedIndex, setSelectedIndex] = React.useState(null);
@@ -61,6 +61,16 @@ export function createOperations(React, ui) {
     const [pending, setPending] = React.useState({});
     const [armConsentFor, setArmConsentFor] = React.useState(null);
     const [armBudgets, setArmBudgets] = React.useState({});
+    // The Host revokes every arm with the peer connection. Once the studio
+    // session reports a disconnect, never keep showing a stale armed badge.
+    const linkLost = snap?.issue?.code === 'DISCONNECTED';
+    React.useEffect(() => {
+      if (!linkLost) return;
+      setArmed([]); setPending({}); setTriggerKnown(false); setArmConsentFor(null);
+    }, [linkLost]);
+    const shownArmed = linkLost ? [] : armed;
+    const shownPending = linkLost ? {} : pending;
+    const shownKnown = linkLost ? false : triggerKnown;
     // One in-flight write identity per run. A retry after UNCERTAIN must check
     // the receipt of the original write, not submit a fresh confirmation.
     const confirmRequests = React.useRef(null);
@@ -366,12 +376,12 @@ export function createOperations(React, ui) {
       hasTriggers && h('div', { className: 'wsc-card', 'data-triggers': 'panel' },
         row(h('strong', null, t('OpsTriggerTitle')), box('grow'),
           btn(t('OpsTriggerDisarmAll'), () => disarmTriggers(null, true),
-            !!busy || !armed.some(item => item.boardId === board.id), 'plain')),
+            !!busy || !shownArmed.some(item => item.boardId === board.id), 'plain')),
         note(t('OpsTriggerHint')),
-        note(`${t('OpsTriggerPending')} · ${Number.isSafeInteger(pending[board.id]) ? pending[board.id] : runs.filter(run => run.boardId === board.id && run.status === 'proposed').length}`),
-        !triggerKnown && note(t('OpsTriggerNoStatus')),
+        note(`${t('OpsTriggerPending')} · ${Number.isSafeInteger(shownPending[board.id]) ? shownPending[board.id] : runs.filter(run => run.boardId === board.id && run.status === 'proposed').length}`),
+        !shownKnown && note(t('OpsTriggerNoStatus')),
         declaredTriggers.map(trigger => {
-          const current = armed.find(item => item.boardId === board.id && item.trigger === trigger.key &&
+          const current = shownArmed.find(item => item.boardId === board.id && item.trigger === trigger.key &&
             JSON.stringify(item.condition ?? {}) === JSON.stringify(trigger.on ?? {}));
           const triggerOp = operations.find(item => item.key === trigger.operation);
           const triggerTable = triggerOp ? board.definition.tables.find(item => item.key === triggerOp.table) : null;

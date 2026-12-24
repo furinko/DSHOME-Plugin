@@ -93,11 +93,12 @@ async function completion(llm, { provider, model }, system, prompt, signal, limi
     }
   } catch (error) {
     // Provider failures may contain request headers, endpoint URLs or prompt text.
-    if (error instanceof AiError) {
-      if (usageSeen) error.usage = normalizeUsage(rawUsage);
-      throw error;
-    }
-    throw failed();
+    // Keep usage already reported by the provider on every failure path, even
+    // when the provider throws a raw (non-AiError) error or aborts mid-stream:
+    // the call was billed and started, so callers must settle it, not refund.
+    const wrapped = error instanceof AiError ? error : failed();
+    if (usageSeen) wrapped.usage = normalizeUsage(rawUsage);
+    throw wrapped;
   }
   signal.throwIfAborted();
   if (!finished || [...blocks.values()].some(block => !block.ended)) throw incomplete();

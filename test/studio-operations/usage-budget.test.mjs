@@ -38,11 +38,98 @@ test('provider usage is captured verbatim; missing or malformed usage is explici
   assert.deepEqual(normalizeUsage({ inputTokens: -1, outputTokens: 'x', totalTokens: null }), { available: false });
   assert.deepEqual(normalizeUsage({ inputTokens: 7, outputTokens: 0 }), { available: true, inputTokens: 7, outputTokens: 0 });
   assert.equal(usageTokens({ available: true, inputTokens: 7, outputTokens: 0 }), 7);
-  assert.equal(usageTokens({ available: true, inputTokens: 7 }), null, 'partial provider usage is not promoted to a total');
+  assert.equal(usageTokens({ available: true, inputTokens: 7 }), 7, 'available partial usage counts every reported component');
+  assert.equal(usageTokens({ available: true, reasoningTokens: 5 }), 5);
+  assert.equal(usageTokens({ available: true, cacheReadTokens: 2, cacheWriteTokens: 3 }), 5);
+  assert.equal(usageTokens({ available: true, totalTokens: 0, inputTokens: 4 }), 4);
+  assert.equal(usageTokens({ available: true, totalTokens: 19, inputTokens: 12, outputTokens: 4, cacheReadTokens: 2, cacheWriteTokens: 1, reasoningTokens: 1 }), 19,
+    'a positive provider total stays authoritative');
+  assert.equal(usageTokens({ available: false }), null);
   const aggregate = aggregateUsage([{ step: 1, usage: { inputTokens: 2, outputTokens: 1 } }, { step: 2, attempt: true, usage: null }]);
   assert.equal(aggregate.available, true);
   assert.equal(aggregate.unavailableCalls, 1);
   assert.deepEqual(aggregate.totals, { inputTokens: 2, outputTokens: 1 });
+});
+
+function rawErrorAfterUsageLlm({ usage, code = 'RAW', mode = 'throw' } = {}) {
+  let calls = 0;
+  const llm = {
+    listProviders() { return [{ id: 'fake' }]; },
+    async listModels(provider) { return [{ id: 'model-a', name: 'Model A', provider }]; },
+    async *stream(options) {
+      calls++;
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text: 'SECRET-PARTIAL-OUTPUT' };
+      yield { type: 'usage', usage };
+      if (mode === 'abort') throw Object.assign(Error('SECRET-RAW-ABORT'), { name: 'AbortError' });
+      throw Object.assign(Error('SECRET-RAW-NETWORK-FAILURE'), { code });
+    },
+  };
+  return { llm, calls: () => calls };
+}
+
+test('LLM keeps provider-reported usage when the stream later throws a raw error or aborts', async () => {
+  const signal = new AbortController().signal;
+  for (const mode of ['throw', 'abort']) {
+    const raw = rawErrorAfterUsageLlm({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, mode });
+    await assert.rejects(completeTextDetailed(raw.llm, { provider: 'fake', model: 'model-a' },
+      { system: 's', prompt: 'p', signal, limit: 100 }), error => {
+      assert.equal(error.code, 'AI_MODEL', mode);
+      assert.deepEqual(error.usage, { available: true, inputTokens: 10, outputTokens: 5, totalTokens: 15 }, mode);
+      assert.equal(JSON.stringify(error.message).includes('SECRET'), false, mode);
+      assert.equal(JSON.stringify(error).includes('SECRET'), false, mode);
+      return true;
+    });
+    assert.equal(raw.calls(), 1);
+  }
+  // Without a usage chunk the raw error still collapses to the fixed safe code.
+  const silent = { async *stream() { throw Error('SECRET-NO-USAGE'); } };
+  await assert.rejects(completeTextDetailed(silent, { provider: 'fake', model: 'model-a' },
+    { system: 's', prompt: 'p', signal, limit: 100 }), error => {
+    assert.equal(error.code, 'AI_MODEL');
+    assert.equal(error.usage, undefined);
+    assert.equal(JSON.stringify(error).includes('SECRET'), false);
+    return true;
+  });
+});
+
+test('Host settles actual tokens and call count when a provider reports usage then throws a raw error', async t => {
+  const probe = feedbackProbe();
+  const raw = rawErrorAfterUsageLlm({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
+  const { host } = hostFor(t, { llm: raw.llm, options: { budget: { maxCallsPerHour: 1, maxTokensPerHour: 100, maxTokensPerCall: 100 } } });
+  const board = await createBoard(host, probe.definition, probe.data, 'raw-error-usage');
+  const started = await host.run(operationStart(probe, board));
+  const failed = await waitRun(host, started.runId);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error.code, 'FAILED');
+  assert.deepEqual(failed.usage, { available: true, inputTokens: 10, outputTokens: 5, totalTokens: 15 });
+  assert.ok(failed.events.some(item => item.status === 'usage' && item.usage.totalTokens === 15));
+  assert.equal(JSON.stringify(failed).includes('SECRET'), false);
+  assert.deepEqual(failed.diff, []);
+  const list = await host.run({ action: 'operationList', id: board.id });
+  assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, tokens: 15 });
+  assert.deepEqual(list.budget.reserved, { tokens: 0 });
+  // The failed call consumed both its call allowance and its tokens.
+  await assert.rejects(host.run(operationStart(probe, board)), error => error.code === 'OVER_BUDGET');
+  assert.equal(raw.calls(), 1, 'the over-budget retry never reached the provider');
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, 1);
+});
+
+test('available partial usage is never settled as zero tokens by the host budget', async t => {
+  const probe = feedbackProbe();
+  const { host, calls } = hostFor(t, { answer: probe.output, usage: { inputTokens: 1000 },
+    options: { budget: { maxCallsPerHour: 10, maxTokensPerHour: 1500, maxTokensPerCall: 1000 } } });
+  const board = await createBoard(host, probe.definition, probe.data, 'partial-usage');
+  const first = await host.run(operationStart(probe, board));
+  const proposed = await waitRun(host, first.runId);
+  assert.equal(proposed.status, 'proposed');
+  assert.deepEqual(proposed.usage, { available: true, inputTokens: 1000 });
+  const list = await host.run({ action: 'operationList', id: board.id });
+  assert.equal(list.budget.used.tokens, 1000);
+  assert.equal(list.budget.remaining.tokens, 500);
+  assert.equal(list.budget.reserved.tokens, 0);
+  await assert.rejects(host.run(operationStart({ ...probe, inputRow: 'T2' }, board)), error => error.code === 'OVER_BUDGET');
+  assert.equal(calls.length, 1);
 });
 
 test('operations record usage in the run snapshot, usage event, bounded list and budget snapshot', async t => {
@@ -268,6 +355,31 @@ test('real isolated agent reserves each maker step, records usage, and refuses t
   await assert.rejects(runAgent(second.ctx, { ...second.route, prompt: 'create', tools: [], budget }),
     error => error.code === 'AGENT_OVER_BUDGET' && error.stage === 'WH-A-BUDGET');
   assert.equal(second.state.calls, 0, 'denied maker step never dispatches a provider call');
+});
+
+test('maker capacity rejection releases its pre-reserved slot, tokens and call count', async () => {
+  const budget = createModelBudget({ maxActiveCalls: 1, maxCallsPerHour: 5, maxMakerStepsPerHour: 5, maxTokensPerHour: 100000, maxTokensPerCall: 1000 });
+  const held = budget.reserve('operation');
+  held.start();
+  const before = budget.snapshot();
+  assert.deepEqual([before.used.calls, before.used.makerSteps, before.reserved.tokens, before.activeCalls], [1, 0, 1000, 1]);
+  const host = agentHost();
+  await assert.rejects(runAgent(host.ctx, { ...host.route, prompt: 'create', tools: [], budget }),
+    error => error.code === 'AGENT_CAPACITY' && error.stage === 'WH-A-CAPACITY');
+  assert.equal(host.state.calls, 0, 'the capacity-rejected maker step never reached the provider');
+  const mid = budget.snapshot();
+  assert.deepEqual([mid.used.calls, mid.used.makerSteps, mid.reserved.tokens, mid.activeCalls], [1, 0, 1000, 1],
+    'the rejected attempt must not change budget state');
+  held.release();
+  const after = budget.snapshot();
+  assert.deepEqual(after.used, { calls: 0, makerSteps: 0, tokens: 0 });
+  assert.deepEqual(after.reserved, { tokens: 0 });
+  assert.equal(after.activeCalls, 0);
+  assert.equal(after.remaining.calls, 5);
+  // The released slot is usable again.
+  const retry = agentHost({ usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 } });
+  assert.equal(await runAgent(retry.ctx, { ...retry.route, prompt: 'create', tools: [], budget }), 'ok');
+  assert.deepEqual([budget.snapshot().used.calls, budget.snapshot().used.makerSteps, budget.snapshot().used.tokens], [1, 1, 4]);
 });
 
 test('provider retry inside a maker step reserves another call and records attempt usage', async () => {

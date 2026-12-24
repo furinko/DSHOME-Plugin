@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStudio, studioZh, studioEn } from '../../src/dshome/platform/studio/client/index.mjs';
+import { failureReason } from '../../src/dshome/platform/studio/client/locale.mjs';
 import { studioSession, disposeStudio } from '../../src/dshome/platform/studio/client/session.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
 import { createEngine } from '../../src/dshome/platform/studio/engine/index.mjs';
@@ -702,6 +703,53 @@ test('Operations UI shows budget, usage/unavailable/OVER_BUDGET, and explicit tr
   await tick(); runtime.refresh();
   assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
   assert.match(runtime.text(), /未武装/);
+});
+
+test('capacity failures localize in English and Chinese with their fixed stage code', () => {
+  const en = key => studioEn['studio' + key] ?? key;
+  const zh = key => studioZh['studio' + key] ?? key;
+  const raw = '当前模型调用并发已达上限，已停止且不会自动重试。 [WH-A-CAPACITY]';
+  assert.equal(failureReason(en, raw), 'Model-call concurrency limit reached. [WH-A-CAPACITY]');
+  assert.equal(failureReason(zh, raw), '模型调用并发已达上限 [WH-A-CAPACITY]');
+  assert.equal(failureReason(en, raw).includes('并发已达上限'), false);
+  assert.equal(studioEn['studioWH-A-CAPACITY'], 'Model-call concurrency limit reached.');
+});
+
+test('operations UI drops stale armed badges and consent as soon as the session reports a disconnect', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  board.definition.triggers = [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ];
+  const armedTrigger = {
+    triggerId: 'trig-1', boardId: 'board-1', trigger: 'after_subject', operation: 'triage', table: 'tickets',
+    provider: 'fake', model: 'model-a', armedAt: 1, condition: { type: 'edit', field: 'subject', to: '需要分诊' },
+    budget: { maxCalls: 10, maxTokens: 50000, callsUsed: 0, callsReserved: 0, tokensUsed: 0, tokensReserved: 0,
+      remainingCalls: 10, remainingTokens: 50000 },
+  };
+  const { runtime, api, session } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [], budget: budgetSnapshot() };
+    if (request.action === 'triggerStatus') return { armed: [armedTrigger], budget: budgetSnapshot(), pending: { 'board-1': 0 } };
+    return undefined;
+  });
+  runtime.click(runtime.button('刷新运行'));
+  await tick(); runtime.refresh();
+  assert.equal(runtime.find(node => node.props && node.props['data-trigger'] === 'after_subject').props['data-armed'], 'true');
+  assert.match(runtime.text(), /已武装/);
+  // Wire the studio session's connection-changed callback, then report a disconnect.
+  let disconnected;
+  api.subscribe = fn => { disconnected = fn; return () => {}; };
+  session.connect();
+  await tick();
+  assert.equal(typeof disconnected, 'function');
+  disconnected();
+  runtime.refresh();
+  const text = runtime.text();
+  assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
+  assert.match(text, /尚未读取触发器状态/);
+  assert.match(text, /未武装/);
+  assert.equal(text.includes('已武装'), false);
+  assert.equal(runtime.find(node => node.props && node.props['data-trigger'] === 'after_subject').props['data-armed'], 'false');
 });
 
 test('maker progress and review pages render per-step usage, unavailable attempts, budget remaining and tool failure codes', async t => {

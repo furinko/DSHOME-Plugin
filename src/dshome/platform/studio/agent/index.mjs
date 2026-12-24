@@ -17,7 +17,7 @@ const failures = {
 const defaultStages = {
   AGENT_UNAVAILABLE:'SERVICE', AGENT_INPUT:'INPUT', AGENT_ABORTED:'STOP', AGENT_TIMEOUT:'STOP',
   AGENT_LIMIT:'LIMIT', AGENT_FAILED:'REPLY', AGENT_SCOPE:'MESSAGES',
-  AGENT_OVER_BUDGET:'BUDGET', AGENT_CAPACITY:'BUDGET',
+  AGENT_OVER_BUDGET:'BUDGET', AGENT_CAPACITY:'CAPACITY',
 };
 class StudioError extends Error {
   constructor(code, point = defaultStages[code]) {
@@ -173,11 +173,15 @@ function monitor(scope, agent, catalog, run, input, route, maxSteps) {
   }
   function reserveAttempt() {
     if (!run.modelBudget) return undefined;
+    let reservation;
     try {
-      const reservation = run.modelBudget.reserve('maker');
+      reservation = run.modelBudget.reserve('maker');
       reservation.start();
       return reservation;
     } catch (error) {
+      // start() can throw CAPACITY after reserve() already took a slot. A
+      // rejected attempt must leave the budget exactly as it was before.
+      reservation?.release();
       if (error?.code === 'OVER_BUDGET') run.stop(new StudioError('AGENT_OVER_BUDGET'));
       else if (error?.code === 'CAPACITY') run.stop(new StudioError('AGENT_CAPACITY'));
       else run.stop(new StudioError('AGENT_FAILED'));

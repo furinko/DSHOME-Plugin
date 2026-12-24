@@ -30,6 +30,7 @@ const agentStageEn = {
   'WH-A-TOOL': 'Unexpected tool call or result.',
   'WH-A-REPLY': 'Incomplete model response.',
   'WH-A-BUDGET': 'Model-call budget or concurrency limit reached.',
+  'WH-A-CAPACITY': 'Model-call concurrency limit reached.',
   'WH-A-STOP': 'Cancelled or timed out.',
   'WH-A-DISPOSE': 'Could not release the isolated session.',
 };
@@ -275,6 +276,7 @@ export function failureReason(t, error) {
   if (stage === 'WH-A-LIMIT') return `${t('LimitReason')} [${stage}]`;
   if (stage === 'WH-A-STEP') return `${t('StepReason')} [${stage}]`;
   if (stage === 'WH-A-BUDGET') return `${t('WH-A-BUDGET')} [${stage}]`;
+  if (stage === 'WH-A-CAPACITY') return `${t('WH-A-CAPACITY')} [${stage}]`;
   if (stage === 'WH-A-TOOL-INCOMPLETE') return `${t('WH-A-TOOL-INCOMPLETE')} [${stage}]`;
   return error;
 }
