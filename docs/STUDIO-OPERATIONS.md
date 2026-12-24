@@ -77,3 +77,53 @@ $env:DSH_SDK_ROOT=$env:DSH_INSTALL_DIR; & 'C:\Users\kuro\.dsh\dsh-runtimes\dsh-p
 - 旧宿主（whale.7/旧打包）未实际加载执行；新定义依赖 `operations@1`，旧宿主按既有 schema 未知扩展 `EXTENSION` fail-closed；本仓只验证 schema 拒绝未知扩展/版本。
 - 未做自动审批/自动提交/持久化运行台账或武装/后台常驻进程/工具调用/新建或跨表写回/真实费用计算；这些仍明确不支持且能力清单为 false。
 - 未做真实 DSH 多连接/断网/桌面进程重启的端到端测试；peer/owner 断开、降权、归档、dispose、重载撤防为确定性测试。
+
+## t-83 返工：真机冒烟 D1/D2 修复与 Studio UX 收口（2026-12-24）
+
+状态：独立工作树/分支 `feat/studio-operations-s4-ux`（基于 `feat/studio-operations-s4@fb7e951`，不改写旧提交 `16c3ee3/01862f5/f62e577/fb7e951`）。本轮未安装/切换桌面、未重启、未推送、未调用真实模型；桌面保持已安装的 s4-r3。对 s4-r3 真机冒烟报告 `d_dca114be_969b6c8b` 中 D1/D2 的真机复验，需先另行授权安装候选并重启/重载宿主。
+
+### D1 顶部预算/武装/待审自动刷新
+
+- 单一只读聚合读取 `fetchOperationStatus`（`operationList`；声明了 triggers 时再 `triggerStatus`）。手动「刷新运行」按钮与自动刷新共用同一实现；自动刷新不设 `busy` 状态，不清空/不打断用户操作。
+- 自动刷新仅在真实状态变化时合并调度：
+  - 动作结果：`operationStart/operationConfirm/operationDiscard/operationStop/triggerArm/triggerDisarm` 成功或失败（STALE/UNCERTAIN 等）后各调度一次；开始运行后 Host 预留/并发、确认/丢弃/停止后的待审数与预算同步更新。
+  - Board 修订变化：`tab.replaceBoard`/写入/确认导致修订变化时读取一次；edit 触发器产生的新 run、`lastSkip`（OVER_BUDGET/CAPACITY）无需手点刷新即出现。
+  - 既有 700ms poll：只有运行快照的 `status/error.code/uncertain/resultRevision/usage/events.length` 签名变化才调度一次聚合读取；仅 `elapsedMs/updatedAt` 变化不触发；无 `queued/running` 运行即清除 poll 定时器。
+  - 已武装 interval：由 `ArmedSnapshot.nextAt` 在最早到期时刻 +350ms 仅安排一次读取（Host monitor 为 250ms）；若返回的 `nextAt` 未推进或提案仍未到期，下次读取至少间隔 1s；撤防后 `nextAt` 清空即清除定时器。不是周期性轮询。
+  - 待审提案 TTL：由 `Run.expiresAt` 在最早到期时刻 +350ms 仅安排一次读取；Host 过期后 run 显示「已过期 [TIMEOUT]」且待审数下降；确认/丢弃/过期后清除定时器。
+- 微任务合批 + 单在途 + 至多一次 pending follow-up；卸载/断连（`DISCONNECTED`）abort 在途读取并清定时器与签名，迟到响应不更新界面；断连立即清已武装/待审徽标/触发 consent（保留既有行为）。所有自动刷新只读，不发起 Host 写或模型调用。
+- 确定性测试（`test/studio-operations/refresh.test.mjs`，9 项，mock timers + fake clock）：不变 poll 零额外请求；running→proposed/failed、开始/确认/丢弃/停止自动更新且不写回；edit 触发新 run 与 OVER_BUDGET 跳过随修订自动显示；interval nextAt 每 tick 一次读取、CAPACITY 跳过、撤防停定时器；TTL 过期；卸载/断连清理在途与定时器；无 render/effect 循环。
+
+### D2 撤防取消提示与本地化原因
+
+- 触发器区新增常驻提示与两个撤防按钮的 `title`/`aria-description`：撤防（含一键撤防全部）会立即取消尚未确认的触发运行提案且不会写回；手动提案不受影响，也不会自动提交或重试（`OpsTriggerDisarmHint` / `OpsTriggerDisarmCaveat`，中英文成套）。
+- Host 显式 `triggerDisarm`（单个/全部）只取消绑定同一 `triggerId` 的活跃触发 run：固定为 `status:'cancelled'`、`error:{code:'DISARMED',message:'触发器已撤防，尚未确认的触发提案已取消，未写回。'}`、`diff:[]`；`requests.mjs` 增加该安全消息。手动 run 无 `triggerId`，仍保持 `proposed` 与原有 diff，可继续人工确认/丢弃。撤防不写 Board、不调用模型、不自动重试；显式撤防后的触发 run 展示 `OpDISARMED`「已随触发器撤防取消，未写回。」/「Cancelled because its trigger was disarmed. Nothing was written back.」，不再显示笼统的 CANCELLED 连接/授权文案。撤销（revoke）/停止（stop）等其他路径仍为 CANCELLED。
+- 测试：`triggers.test.mjs` 新增 1 项宿主单撤/全撤（DISARMED、pending、手动提案保留、预算不变、不写回、不重试）；`refresh.test.mjs` 覆盖提示/按钮 title、一键撤防全部、两处取消、手动提案仍可操作、无写回/模型调用/自动重试。
+
+### Studio UX 收口
+
+- Archive/Purge 生命周期入口纳入 tab `opConfirm` 在途锁：Library 卡片与 Desk 头部的归档/恢复/彻底删除按钮在 `opConfirm` 期间禁用；`session.checkLifecycle`/`lifecycleAction` 对 `opConfirm` 显式返回 `LOCKED` 并拒绝入口（不再落到 `UNSAVED`），确认落定后解锁；`askLifecycle` 由 `checkLifecycle` 统一拒绝。
+- `tab.verify()` 旧 receipt 重读路径改为 `showBoard(result.board, 'Saved', true)`，保留 `s.ui` 筛选/选中（`replaceBoard` 既有保留不变）。
+- 模型目录重新加载失败与初次加载失败/无效目录都清空 `selectedIndex`、操作 consent 与触发器 consent，并要求重新选择/授权；错误提示只显示本地化固定码，不显示原始异常文本。
+- 导入定义：`ImportHint`、文件/文本标签、`Large` 与 `importPackage` 的超限/JSON 语法/外壳不符错误统一说明分享包三键外壳 `{"format":"whale-app","version":3,"definition":{…}}`，明确不接受裸定义，且导入不自动武装触发器；`portable/CONTRACT.md` 与 `host/CONTRACT.md` 同步。
+- 测试：`lifecycle.test.mjs` 新增 2 项（opConfirm 锁 UI+入口拒绝；`tab.verify` 保留 s.ui）；`refresh.test.mjs` 覆盖模型重载失败清 consent 与导入提示/报错（中英文 locale、渲染页面与 `importPackage` 三类错误）；`ui.test.mjs` locale 键清单与状态化 mock handler 同步。
+
+### 涉及文件（相对 fb7e951）
+
+- 修改 src：`src/dshome/platform/studio/client/{operations,session,index,preview,locale}.mjs`、`src/dshome/platform/studio/host/{operations,requests}.mjs`、`src/dshome/platform/studio/portable/index.mjs`、`src/dshome/platform/studio/host/CONTRACT.md`、`src/dshome/platform/studio/portable/CONTRACT.md`、`docs/STUDIO-OPERATIONS.md`。
+- 测试：新增 `test/studio-operations/refresh.test.mjs`；修改 `test/studio-operations/{triggers,ui}.test.mjs`、`test/studio-client/lifecycle.test.mjs`。
+
+### 验证结果（2026-12-24，Worktree `%TEMP%\dshome-plugin-s4-ux`）
+
+- Studio operations：**103 项：103 通过、0 失败、0 跳过**（基线 93 + refresh 9 + host triggers 1）。日志 `%TEMP%\dshome-plugin-s4-ux\ops-final2.log`。
+- Studio 全量：**407 项：406 通过、0 失败、1 跳过**（既有 SDK/Electron 条件跳过）。日志 `%TEMP%\dshome-plugin-s4-ux\studio-all-final2.log`。
+- Platform：**131 项：131 通过、0 失败、0 跳过**。日志 `%TEMP%\dshome-plugin-s4-ux\platform-final2.log`。
+- Package：**7 项全部通过、`identical:true`**。日志 `%TEMP%\dshome-plugin-s4-ux\package-final2.log`。
+- 负控：暂存 src 修改、保留新测试对基线 fb7e951 运行 refresh（9 项）+ 新增 triggers/lifecycle 用例，共 12 项新增用例失败；随后恢复全部 src 修改（工作树无 stash 遗留）。
+- 独立候选（构建但不安装/不切换/未推送）：`C:\Users\kuro\DSHOME\Whale-Platform-Candidate-35-whale8-s4-r4`，版本沿用 `0.5.0-preview.33-whale.8`；`index.js` SHA-256 `32c8d103b4024b75b02ff88bec091eb6cefcd21cb2256a2fa148cfd935120064`，`client.js` SHA-256 `1206f3d19beddf7216f7d287ad8107e2f630c643b9ab4a91f684688847dc7981`（与 `package.mjs` 隔离试用包一致）。已安装 s4-r3（index `82ecc86d…`/client `71f099d2…`）未改动。
+
+### 未验证 / 明确未做
+
+- 未在真机/真实桌面验证 D1 自动刷新与 D2 新文案/`DISARMED` 展示；未安装 s4-r4、未重启、未推送、未调用真实模型。真机复验需另行授权安装候选并重启/重载宿主。
+- 真机真实断连/重载后撤防仍为未验证（本轮确定性覆盖 `DISCONNECTED` 后停止刷新/清除 armed 与卸载清理，不把 fake 当真实断连）。
+- 未做自动提交/自动审批、持久运行台账、后台常驻；这些仍不支持且未实现。

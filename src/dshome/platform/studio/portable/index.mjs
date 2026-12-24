@@ -73,20 +73,20 @@ function countMembers(text) {
 
 export function importPackage(text) {
   if (typeof text !== 'string' || text.length > PORTABLE_LIMIT || new TextEncoder().encode(text).length > PORTABLE_LIMIT) {
-    throw Error('请提供不超过 1 MiB 的工作台分享包');
+    throw Error('请提供不超过 1 MiB 的工作台分享包（JSON 外壳：{"format":"whale-app","version":3,"definition":{…}}）');
   }
   let pkg, count;
   try {
     count = countMembers(text);
     pkg = JSON.parse(text);
   } catch (error) {
-    if (error instanceof SyntaxError) throw Error('工作台分享包 JSON 格式错误');
+    if (error instanceof SyntaxError) throw Error('工作台分享包 JSON 格式错误；外壳须为 {"format":"whale-app","version":3,"definition":{…}}');
     throw error;
   }
   assertData(pkg, PORTABLE_LIMIT);
   if (count !== countMembers(JSON.stringify(pkg))) throw Error('工作台分享包含重复键');
   if (!pkg || pkg.format !== 'whale-app' || pkg.version !== 3 || !Object.hasOwn(pkg, 'definition') || Object.keys(pkg).length !== 3) {
-    throw Error('需要鲸鱼 v3 纯定义分享包；旧版请先从旧工作台升级副本');
+    throw Error('需要鲸鱼 v3 纯定义分享包（JSON 外壳：{"format":"whale-app","version":3,"definition":{…}}，不接受裸定义）；旧版请先从旧工作台升级副本');
   }
   return portable(pkg.definition);
 }

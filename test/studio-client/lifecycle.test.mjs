@@ -589,3 +589,76 @@ test('static UI contract and shared write sets cover archive/purge', () => {
   assert.ok(wire.includes('STUDIO_WRITE_ACTIONS'));
   assert.ok(controller.includes('STUDIO_WRITE_ACTIONS'));
 });
+
+test('an in-flight operation confirmation disables Archive/Restore/Purge entries and refuses every lifecycle entry', async t => {
+  const { api, calls } = makeApi({
+    list: () => ({ boards: [baseBoard] }),
+    get: () => ({ ...baseBoard }),
+    archive: r => ({ ...baseBoard, archived: r.value === true, revision: 2 }),
+    purge: r => ({ purged: { id: r.id, revision: r.expectedRevision, updatedAt: 9 } }),
+  });
+  const session = studioSession(api);
+  t.after(() => { session.dispose(); });
+  await session.reload();
+  const tab = session.open('desk', { id: baseBoard.id });
+  await tick();
+  assert.equal(session.checkLifecycle(baseBoard.id), true);
+  assert.equal(tab.lockOperation('confirm:run-1'), true);
+  const ui = createRuntime();
+  const Studio = createStudio(ui.React);
+  ui.mount(ui.h(Studio, { api, state: { boards: [] }, active: true, locale: 'zh', onCatalog: () => {} }));
+  ui.refresh();
+  // Library card entries and Desk header entries are all disabled while the
+  // confirmation write is in flight.
+  const archiveCard = ui.button('归档');
+  const purgeCard = ui.button('彻底删除');
+  const archiveDesk = ui.button('归档工作台');
+  assert.ok(archiveCard, 'library archive button missing');
+  assert.ok(purgeCard, 'library purge button missing');
+  assert.ok(archiveDesk, 'desk archive button missing');
+  assert.equal(archiveCard.props.disabled, true);
+  assert.equal(purgeCard.props.disabled, true);
+  assert.equal(archiveDesk.props.disabled, true);
+  assert.equal(ui.click(archiveCard), false);
+  assert.equal(ui.click(purgeCard), false);
+  assert.equal(ui.click(archiveDesk), false);
+  // Direct session/lifecycle entry also refuses with LOCKED, not UNSAVED.
+  assert.equal(session.checkLifecycle(baseBoard.id), false);
+  assert.equal(session.read().lifecycle.issue.code, 'LOCKED');
+  assert.equal(await session.archive(baseBoard.id, true), false);
+  assert.equal(await session.restore(baseBoard.id), false);
+  assert.equal(await session.purge(baseBoard.id), false);
+  assert.equal(session.read().lifecycle.issue.code, 'LOCKED');
+  assert.equal(calls.some(r => ['archive', 'purge'].includes(r.action)), false);
+  // Once the confirmation settles the lock clears and lifecycle proceeds.
+  tab.unlockOperation('confirm:run-1');
+  ui.refresh();
+  assert.equal(ui.button('归档').props.disabled, false);
+  assert.equal(ui.button('彻底删除').props.disabled, false);
+  assert.equal(ui.button('归档工作台').props.disabled, false);
+  assert.equal(await session.archive(baseBoard.id, true), true);
+  assert.equal(calls.filter(r => r.action === 'archive').length, 1);
+  assert.equal(calls.filter(r => r.action === 'purge').length, 0);
+});
+
+test('tab.verify re-reading an older write receipt keeps s.ui filters and selection', async t => {
+  const verified = { ...baseBoard, revision: 2 };
+  const { session, calls } = setup(t, {
+    list: () => ({ boards: [baseBoard] }),
+    get: () => ({ ...baseBoard }),
+    receipt: () => ({ board: verified }),
+  });
+  await session.reload();
+  const tab = session.open('desk', { id: baseBoard.id });
+  await tick();
+  const viewState = { selected: { [table]: 'A' }, filters: { [table]: 'test' } };
+  tab.set({ ui: viewState, pending: 'older-write', busy: 'edit' });
+  await tab.verify();
+  await tick();
+  assert.equal(calls.some(r => r.action === 'receipt' && r.requestId === 'older-write'), true);
+  const after = tab.read();
+  assert.equal(after.board.revision, 2);
+  assert.equal(after.pending, null);
+  assert.equal(after.busy, '');
+  assert.deepEqual(after.ui, viewState, 'receipt refresh is not a new view and must keep filters/selection');
+});

@@ -725,3 +725,68 @@ test('replaying an old hit commit after more than 256 later commits never create
   assert.equal((await host.run({ action: 'operationList', id: board.id })).runs.filter(item => item.source === 'trigger').length, 1);
   assert.equal((await host.run({ action: 'get', id: board.id })).revision, revision + 1, 'the trigger proposal never writes the Board');
 });
+
+test('explicit single/all disarm cancels only unconfirmed triggered runs with DISARMED and never touches manual proposals', async t => {
+  const probe = feedbackProbe();
+  const definition = withTriggers(probe, triggersFor(probe)).definition;
+  const { host, calls } = hostFor(t, { answer: probe.output, options: { budget: { maxCallsPerHour: 6, maxTokensPerHour: 100000 } } });
+  const board = await createBoard(host, definition, probe.data);
+  const armed = await host.run(triggerArm(board, 'after_subject', { maxCalls: 3, maxTokens: 5000 }));
+  assert.equal(calls.length, 0);
+  // A manual proposal and an explicit edit-triggered proposal coexist.
+  const manual = await host.run(operationStart(probe, board));
+  assert.equal((await waitRun(host, manual.runId)).status, 'proposed');
+  const current = await host.run({ action: 'edit', id: board.id, expectedRevision: 1, requestId: 'disarm-edit-1',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: '需要分诊' }] });
+  assert.equal(current.revision, 2);
+  const triggerRun = await waitTriggerRun(host, board.id);
+  assert.equal(triggerRun.status, 'proposed');
+  assert.equal(calls.length, 2);
+  const beforeDisarm = await host.run({ action: 'operationList', id: board.id });
+  const pendingBefore = await host.run({ action: 'triggerStatus', id: board.id });
+  assert.equal(pendingBefore.pending[board.id], 2);
+  assert.equal(beforeDisarm.runs.find(run => run.runId === triggerRun.runId).error, undefined);
+
+  // Single-trigger disarm: its unconfirmed run is cancelled with the explicit
+  // localized reason, while the manual proposal and Host budget are untouched.
+  const disarmed = await host.run({ action: 'triggerDisarm', triggerId: armed.trigger.triggerId });
+  assert.deepEqual(disarmed.armed, []);
+  assert.equal(disarmed.pending[board.id], 1, 'only the manual proposal remains pending');
+  const afterDisarm = await host.run({ action: 'operationList', id: board.id });
+  const cancelled = afterDisarm.runs.find(run => run.runId === triggerRun.runId);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.error.code, 'DISARMED');
+  assert.equal(cancelled.error.message, '触发器已撤防，尚未确认的触发提案已取消，未写回。');
+  assert.deepEqual(cancelled.diff, []);
+  const stillManual = afterDisarm.runs.find(run => run.runId === manual.runId);
+  assert.equal(stillManual.status, 'proposed');
+  assert.equal(stillManual.error, undefined);
+  assert.deepEqual(afterDisarm.budget, beforeDisarm.budget, 'disarm is not a budget change');
+  assert.equal(calls.length, 2, 'disarm never reaches the provider');
+
+  // Re-arm, fire a second triggered proposal, then disarm all: same reason,
+  // once more manual proposal survives, no retries or automatic submission.
+  await host.run(triggerArm(current, 'after_subject', { maxCalls: 3, maxTokens: 5000 }));
+  const nonMatch = await host.run({ action: 'edit', id: board.id, expectedRevision: 2, requestId: 'disarm-edit-2',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: '其他主题' }] });
+  const hit2 = await host.run({ action: 'edit', id: board.id, expectedRevision: nonMatch.revision, requestId: 'disarm-edit-3',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T2', field: 'subject', value: '需要分诊' }] });
+  assert.equal(hit2.revision, 4);
+  const trigger2 = await waitTriggerRun(host, board.id, run => run.runId !== triggerRun.runId && run.status === 'proposed');
+  assert.equal(trigger2.status, 'proposed');
+  assert.equal(calls.length, 3);
+  const beforeAll = await host.run({ action: 'operationList', id: board.id });
+  const all = await host.run({ action: 'triggerDisarm', id: board.id, all: true });
+  assert.deepEqual(all.armed, []);
+  assert.equal(all.pending[board.id], 1);
+  const final = await host.run({ action: 'operationList', id: board.id });
+  const cancelled2 = final.runs.find(run => run.runId === trigger2.runId);
+  assert.equal(cancelled2.status, 'cancelled');
+  assert.equal(cancelled2.error.code, 'DISARMED');
+  assert.deepEqual(cancelled2.diff, []);
+  const manualFinal = final.runs.find(run => run.runId === manual.runId);
+  assert.equal(manualFinal.status, 'proposed');
+  assert.deepEqual(final.budget, beforeAll.budget);
+  assert.equal(calls.length, 3);
+  assert.equal((await host.run({ action: 'get', id: board.id })).revision, 4, 'no disarm path wrote the Board');
+});

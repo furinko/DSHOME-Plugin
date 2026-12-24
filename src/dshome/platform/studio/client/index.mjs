@@ -149,17 +149,21 @@ export function createStudio(React) {
     const scoped = filter === 'archived' ? archivedBoards : activeBoards;
     const found = scoped.filter(b => `${b.name} ${b.project || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
     const locked = !!snap.lifecycle?.busy || !!snap.lifecycle?.pending;
+    // Archive/restore/purge are whole-Board lifecycle writes; a tab holding an
+    // in-flight operation confirmation must settle before any of them can start.
+    const confirming = id => snap.tabs.some(tab => (tab.read().board?.id === id || tab.id() === id) && !!tab.read().opConfirm);
     const card = b => {
       const archived = b.archived === true;
+      const lifecycleLocked = locked || confirming(b.id);
       return h('div', { className: 'wsc-card wsc-item', key: b.id },
         btn(h(React.Fragment, null, h('b', null, b.name),
           h('small', null, `${b.project || t('Unbound')} · v${b.revision}${archived ? ` · ${t('ArchivedLabel')}` : ''}`)),
           () => session.open('desk', { id: b.id }), false, 'cover',
           { 'aria-label': `${t(archived ? 'OpenArchived' : 'OpenWorkbench')} · ${b.name}` }),
         row(archived
-          ? btn(t('RestoreAction'), () => { if (session.checkLifecycle(b.id)) void session.restore(b.id); }, locked)
-          : btn(t('ArchiveAction'), () => askLifecycle({ kind: 'archive', id: b.id, name: b.name, archived: false }), locked),
-        btn(t('PurgeAction'), () => askLifecycle({ kind: 'purge', id: b.id, name: b.name }), locked, 'danger')));
+          ? btn(t('RestoreAction'), () => { if (session.checkLifecycle(b.id)) void session.restore(b.id); }, lifecycleLocked)
+          : btn(t('ArchiveAction'), () => askLifecycle({ kind: 'archive', id: b.id, name: b.name, archived: false }), lifecycleLocked),
+        btn(t('PurgeAction'), () => askLifecycle({ kind: 'purge', id: b.id, name: b.name }), lifecycleLocked, 'danger')));
     };
     return h('section', { className: 'wsc-library', hidden: !!snap.active, 'aria-label': t('Library') },
       stack(box('hero', h('h2', { className: 'wsc-title', tabIndex: -1, ref: headingRef }, t(boards.length ? 'Library' : 'Empty')),

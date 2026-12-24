@@ -182,10 +182,14 @@ test('declared view operation exposes disclosure, model choice, consent, status,
   updated.revision = 2;
   updated.data.tickets[0] = { ...updated.data.tickets[0], ...probe.output };
   const run = makeRun(probe);
+  let listed = [];
   const { runtime, calls } = await mountDesk(t, probe, board, request => {
-    if (request.action === 'operationList') return { runs: [] };
-    if (request.action === 'operationStart') return run;
-    if (request.action === 'operationConfirm') return updated;
+    if (request.action === 'operationList') return { runs: listed };
+    if (request.action === 'operationStart') { listed = [run]; return run; }
+    if (request.action === 'operationConfirm') {
+      listed = [{ ...run, status: 'confirmed', error: null, uncertain: false, resultRevision: updated.revision }];
+      return updated;
+    }
   });
 
   // View card has a native, keyboard-focusable operation button.
@@ -248,10 +252,11 @@ test('declared view operation exposes disclosure, model choice, consent, status,
 
   // Discard works for a fresh proposal in a separate request handler.
   const discarded = { ...run, runId: 'run-discard', status: 'discarded', diff: [] };
+  let discardedList = [];
   const second = await mountDesk(t, probe, board, request => {
-    if (request.action === 'operationList') return { runs: [] };
-    if (request.action === 'operationStart') return { ...run, runId: 'run-discard' };
-    if (request.action === 'operationDiscard') return discarded;
+    if (request.action === 'operationList') return { runs: discardedList };
+    if (request.action === 'operationStart') { discardedList = [{ ...run, runId: 'run-discard' }]; return discardedList[0]; }
+    if (request.action === 'operationDiscard') { discardedList = [discarded]; return discarded; }
   });
   second.runtime.click(second.runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
   second.runtime.refresh();
@@ -270,9 +275,10 @@ test('operation errors show fixed localized codes and never raw exception text',
   const probe = feedbackProbe();
   const board = feedbackBoard(probe);
   const run = makeRun(probe);
+  let listed = [];
   const { runtime } = await mountDesk(t, probe, board, request => {
-    if (request.action === 'operationList') return { runs: [] };
-    if (request.action === 'operationStart') return run;
+    if (request.action === 'operationList') return { runs: listed };
+    if (request.action === 'operationStart') { listed = [run]; return run; }
     if (request.action === 'operationDiscard') {
       throw Object.assign(Error('SECRET-RAW-FAILURE'), { code: 'STALE', publicMessage: 'SECRET-RAW-FAILURE' });
     }
@@ -295,10 +301,11 @@ test('stop in UI marks a running proposal cancelled and never offers confirm', a
   const board = feedbackBoard(probe);
   const running = makeRun(probe, { status: 'running', diff: [] });
   const cancelled = { ...running, status: 'cancelled', error: { code: 'CANCELLED', message: 'x' } };
+  let listed = [];
   const { runtime, calls } = await mountDesk(t, probe, board, request => {
-    if (request.action === 'operationList') return { runs: [] };
-    if (request.action === 'operationStart') return running;
-    if (request.action === 'operationStop') return cancelled;
+    if (request.action === 'operationList') return { runs: listed };
+    if (request.action === 'operationStart') { listed = [running]; return running; }
+    if (request.action === 'operationStop') { listed = [cancelled]; return cancelled; }
   });
   runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
   runtime.refresh();
@@ -340,12 +347,14 @@ test('UNCERTAIN confirmation retries with the original requestId and resolves th
   updated.data.tickets[0] = { ...updated.data.tickets[0], ...probe.output };
   const run = makeRun(probe);
   let confirms = 0;
+  let listed = [];
   const { runtime, calls } = await mountDesk(t, probe, board, request => {
-    if (request.action === 'operationList') return { runs: [] };
-    if (request.action === 'operationStart') return run;
+    if (request.action === 'operationList') return { runs: listed };
+    if (request.action === 'operationStart') { listed = [run]; return run; }
     if (request.action === 'operationConfirm') {
       confirms++;
       if (confirms === 1) throw Object.assign(Error('write result unknown'), { code: 'UNCERTAIN' });
+      listed = [{ ...run, status: 'confirmed', error: null, uncertain: false, resultRevision: updated.revision }];
       return updated;
     }
   });
@@ -380,9 +389,13 @@ test('dirty Desk blocks confirmation; an in-flight confirmation locks every edit
   updated.data.tickets[0] = { ...updated.data.tickets[0], ...probe.output };
   const run = makeRun(probe);
   const gate = deferred();
+  let listed = [run];
   const { runtime, calls, session } = await mountDesk(t, probe, board, request => {
-    if (request.action === 'operationList') return { runs: [run] };
-    if (request.action === 'operationConfirm') return gate.promise;
+    if (request.action === 'operationList') return { runs: listed };
+    if (request.action === 'operationConfirm') return gate.promise.then(result => {
+      listed = [{ ...run, status: 'confirmed', error: null, uncertain: false, resultRevision: updated.revision }];
+      return result;
+    });
   });
   // The initial operationList effect is not executed by this harness; load the
   // pending proposal through the explicit refresh button.
@@ -457,9 +470,13 @@ test('a stale receipt never rolls back a newer Board; the client reloads the cur
   staleReceipt.revision = 2;
   staleReceipt.data.tickets[0] = { ...staleReceipt.data.tickets[0], ...probe.output };
   const run = makeRun(probe, { baseRevision: 1 });
+  let listed = [run];
   const { runtime, calls, session } = await mountDesk(t, probe, board, request => {
-    if (request.action === 'operationList') return { runs: [run] };
-    if (request.action === 'operationConfirm') return staleReceipt;
+    if (request.action === 'operationList') return { runs: listed };
+    if (request.action === 'operationConfirm') {
+      listed = [{ ...run, status: 'confirmed', error: null, uncertain: false, resultRevision: 2 }];
+      return staleReceipt;
+    }
   });
   assert.equal(runtime.click(runtime.button('刷新运行')), true);
   await tick(); runtime.refresh();
@@ -583,8 +600,13 @@ test('locale has matching zh/en keys for every operations, status and error code
     'OpsStatus_queued', 'OpsStatus_running', 'OpsStatus_proposed', 'OpsStatus_confirmed', 'OpsStatus_discarded',
     'OpsStatus_failed', 'OpsStatus_cancelled', 'OpsStatus_expired',
     'CapabilityGap', 'CapabilityGapHint', 'CapabilityGapList', 'CapabilityGapNext',
-    'OpINVALID', 'OpDENIED', 'OpCANCELLED', 'OpSTALE', 'OpNOT_FOUND', 'OpCAPACITY', 'OpUNAVAILABLE', 'OpUNCERTAIN',
+    'OpINVALID', 'OpDENIED', 'OpCANCELLED', 'OpDISARMED', 'OpSTALE', 'OpNOT_FOUND', 'OpCAPACITY', 'OpUNAVAILABLE', 'OpUNCERTAIN',
     'OpFAILED', 'OpNO_MODEL', 'OpROUTE', 'OpTIMEOUT', 'OpOUTPUT_INVALID', 'OpOUTPUT_TOO_LARGE', 'OpOVER_BUDGET', 'OpUNSUPPORTED'];
+  for (const key of ['OpsTriggerHint', 'OpsTriggerDisarmHint', 'OpsTriggerDisarmCaveat', 'OpsTriggerPending',
+    'OpsTriggerLastSkip', 'OpsTriggerNoStatus', 'OpsTriggerFields', 'OpsTriggered', 'ImportHint', 'Large']) {
+    assert.ok(studioZh['studio' + key], `missing zh ${key}`);
+    assert.ok(studioEn['studio' + key], `missing en ${key}`);
+  }
   for (const key of keys) {
     assert.ok(studioZh['studio' + key], `missing zh ${key}`);
     assert.ok(studioEn['studio' + key], `missing en ${key}`);

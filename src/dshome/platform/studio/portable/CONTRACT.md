@@ -4,7 +4,7 @@
 
 ## 分享
 
-- `exportPackage(definition)` → `{format:'whale-app',version:3,definition}` 的 JSON 文本。只传定义，不能传整个 Board。`importPackage(text)` → 经校验的定义。旧台需先升级副本再导出。`PORTABLE_LIMIT` 是 UTF-8 文件上限 1 MiB，定义另受引擎限额约束。
+- `exportPackage(definition)` → `{format:'whale-app',version:3,definition}` 的 JSON 文本。只传定义，不能传整个 Board。`importPackage(text)` → 经校验的定义；导入只接受该三键外壳（`format:'whale-app'`、`version:3`、`definition`），裸定义或其它外壳均拒绝。超限、JSON 语法错误与外壳不符的错误消息都写明外壳形态，导入页提示与中英文 locale 同口径（不接受裸定义；导入不自动武装触发器）。旧台需先升级副本再导出。`PORTABLE_LIMIT` 是 UTF-8 文件上限 1 MiB，定义另受引擎限额约束。
 - 导入检查深度、重复 JSON 成员（含转义别名）、版本字面量、非法原型键、类型和结构；进出均经 v3 引擎校验，受信扩展按本机支持版本检查，不从包内取可执行代码。
 - 不传记录、绑定、授权、来源定位、历史或项目。**标题、字段、说明、公式字面量、枚举、画布文字和所有默认值仍是公开内容**，默认值不代表项目原始数据。路径、脚本或凭据的常见模式会被拒绝，但无法据内容自动识别任意业务秘密或抄入的原值。发送前须人工审阅，检查无私有信息。
 

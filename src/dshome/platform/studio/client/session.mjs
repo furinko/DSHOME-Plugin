@@ -50,6 +50,13 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       setLife({ issue: { code: 'LOCKED', message: '' }, notice: '' });
       return false;
     }
+    // An operation confirmation is an in-flight Board write held on the tab.
+    // Archive/restore/purge must refuse to start against that Board until the
+    // write settles, even when the Library/Desk buttons were bypassed.
+    if (tabsFor(id).some(tab => !!tab.read().opConfirm)) {
+      setLife({ issue: { code: 'LOCKED', message: '' }, notice: '' });
+      return false;
+    }
     if (tabsFor(id).some(tab => isDirty(tab.read()))) {
       setLife({ issue: { code: 'UNSAVED', message: '' }, notice: '' });
       return false;
@@ -536,7 +543,9 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       verify() {
         if (!s.pending) return;
         return call({ action: 'receipt', requestId: s.pending }, result => {
-          if (result?.board) showBoard(result.board, 'Saved');
+          // Re-reading an older write receipt is a full Board refresh, not a
+          // new view: keep the user's active filters/selection (s.ui).
+          if (result?.board) showBoard(result.board, 'Saved', true);
           else if (result?.purged) {
             // The pending write was this purge; clear its local markers before
             // closing the clean tab so deletion can never be mistaken for a

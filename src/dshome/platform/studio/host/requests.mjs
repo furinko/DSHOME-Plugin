@@ -28,6 +28,7 @@ const allowed = {
 const messages = {
   INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
   CANCELLED: '任务已停止或连接已失效。', STALE: '草案、项目资料或工作台版本已变动，请核对后重新预览。',
+  DISARMED: '触发器已撤防，尚未确认的触发提案已取消，未写回。',
   NOT_FOUND: '找不到该任务或工作台。', CAPACITY: '超过制作或数据容量限制，请缩小范围。',
   UNAVAILABLE: '当前环境无法提供这项服务。', UNCERTAIN: '保存结果未确认，请核对回执，不要重复提交。',
   FAILED: '操作失败，请核对模型、资料和工作台设置。',

@@ -679,7 +679,10 @@ export function createOperations(ports, options = {}, sharedBudget) {
     }
     if (cancelActive) {
       for (const run of [...runs.values()]) {
-        if (run.triggerId === arm.triggerId && ACTIVE.has(run.status)) cancelRun(run, 'cancelled', 'CANCELLED');
+        // Explicit disarm cancels only this arm's unconfirmed runs and reports
+        // a distinct localized reason. Manual runs have no triggerId and are
+        // never touched; nothing is auto-submitted or retried.
+        if (run.triggerId === arm.triggerId && ACTIVE.has(run.status)) cancelRun(run, 'cancelled', 'DISARMED');
       }
     }
   }

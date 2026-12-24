@@ -153,9 +153,9 @@ export function preview(React, ui) {
     const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
       parts: [{ id: board.id, revision: board.revision, views: board.definition.views, keys: board.definition.views.map(v => v.key) }] });
     return stack(row(heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
-      archived && btn(t('RestoreAction'), () => { if (session.checkLifecycle(board.id)) void session.restore(board.id); }, !!s.busy || !!s.pending, 'primary'),
-      !archived && btn(t('ArchiveWorkbench'), () => x.askLifecycle({ kind: 'archive', id: board.id, name: board.name, archived: false }), !!s.busy || !!s.pending),
-      btn(t('PurgeAction'), () => x.askLifecycle({ kind: 'purge', id: board.id, name: board.name }), !!s.busy || !!s.pending, 'danger'),
+      archived && btn(t('RestoreAction'), () => { if (session.checkLifecycle(board.id)) void session.restore(board.id); }, !!s.busy || !!s.pending || !!s.opConfirm, 'primary'),
+      !archived && btn(t('ArchiveWorkbench'), () => x.askLifecycle({ kind: 'archive', id: board.id, name: board.name, archived: false }), !!s.busy || !!s.pending || !!s.opConfirm),
+      btn(t('PurgeAction'), () => x.askLifecycle({ kind: 'purge', id: board.id, name: board.name }), !!s.busy || !!s.pending || !!s.opConfirm, 'danger'),
       !archived && dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset)),
       !archived && btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'primary')),
     archived && note(t('ArchivedReadOnly')),
