@@ -1120,7 +1120,7 @@ test('D1: disconnect during an in-flight manual refresh clears busy and recovers
   connection.notify();
   await flush(runtime);
   assert.equal(runtime.text().includes('正在处理作业'), false, 'busy cleared on disconnect');
-  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  assert.equal(runtime.button('刷新运行').props.disabled, true, 'a disconnected panel refuses new actions');
   gate.resolve();
   await flush(runtime);
   assert.equal(listCalls, 2, 'late response after disconnect causes no new read');
@@ -1182,7 +1182,7 @@ test('D1: disconnect during an in-flight action clears busy and its late respons
   connection.notify();
   await flush(runtime);
   assert.equal(runtime.text().includes('正在处理作业'), false, 'busy cleared on disconnect');
-  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  assert.equal(runtime.button('刷新运行').props.disabled, true, 'a disconnected panel refuses new actions');
 
   // Reconnect before the old start resolves: the automatic reconcile sees an
   // empty Host run list, then the stale start response arrives.
@@ -1418,5 +1418,304 @@ test('D1: a mixed two-read snapshot triggers one bounded follow-up reconcile unt
   const after = listOf(calls).length;
   t.mock.timers.tick(60_000); await flush(runtime, 2);
   assert.equal(listOf(calls).length, after, 'consistent snapshot ends reconciliation');
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1 B2b: while DISCONNECTED every action control is disabled and its entry refuses without RPC, busy or lock', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(15_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+    { key: 'periodic', label: '周期检查', operation: 'triage', on: { type: 'interval', seconds: 60 } },
+  ]);
+  const proposed = makeRun(probe, { runId: 'run-prop', status: 'proposed',
+    usage: { available: true, inputTokens: 4, outputTokens: 2, totalTokens: 6 } });
+  const running = makeRun(probe, { runId: 'run-run', status: 'running', diff: [], usage: null,
+    events: [{ status: 'queued', at: 1, operation: probe.operation, rowId: probe.inputRow }] });
+  const host = createFakeHost({
+    board, runs: [proposed, running], budget: budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 6 }, { tokens: 500 }, 1),
+    armed: [armedEdit()], pending: { 'board-1': 1 }, pollTime: true,
+  });
+  const { runtime, calls, session, connection } = await mountOperations(t, { board, handler: host.handler });
+  await flush(runtime);
+  // Open an operation request and grant the model/operation/trigger consents
+  // so every action control is rendered enabled while connected.
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh(); await tick(4); runtime.refresh();
+  runtime.choose(runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型'), '0');
+  runtime.refresh();
+  const opConsent = () => runtime.all(node => node.type === 'input' && node.props.type === 'checkbox' && !('data-trigger-consent' in node.props))[0];
+  const triggerConsent = () => runtime.find(node => node.type === 'input' && node.props['data-trigger-consent'] === 'periodic');
+  runtime.change(opConsent(), true); runtime.refresh();
+  runtime.change(triggerConsent(), true); runtime.refresh();
+  const armButton = () => runtime.find(node => node.type === 'button' && node.props['data-trigger-arm'] === 'periodic');
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  assert.equal(runtime.button('确认写回').props.disabled, false);
+  assert.equal(runtime.button('丢弃提案').props.disabled, false);
+  assert.equal(runtime.button('停止').props.disabled, false);
+  assert.equal(runtime.button('开始运行').props.disabled, false);
+  assert.equal(runtime.button('重新加载模型').props.disabled, false);
+  assert.equal(armButton().props.disabled, false);
+
+  const guarded = ['operationStart', 'operationConfirm', 'operationDiscard', 'operationStop',
+    'triggerArm', 'triggerDisarm', 'operationList', 'triggerStatus'];
+  const before = Object.fromEntries([...guarded, 'ai'].map(action => [action, count(calls, action)]));
+  connection.notify();
+  await flush(runtime);
+  // Every Host-facing control is disabled while DISCONNECTED.
+  for (const label of ['刷新运行', '确认写回', '丢弃提案', '停止', '开始运行', '重新加载模型', '一键撤防全部']) {
+    assert.equal(runtime.button(label).props.disabled, true, `${label} is disabled while disconnected`);
+  }
+  assert.equal(armButton().props.disabled, true);
+  assert.equal(opConsent().props.disabled, true);
+  assert.equal(triggerConsent().props.disabled, true);
+  // The running run keeps its own progress line; the panel-level busy line
+  // (the only other wsc-status element) must not appear for refused actions.
+  const statusNodes = () => runtime.all(node => node.props && node.props.className === 'wsc-status').length;
+  const statusBefore = statusNodes();
+  // The normal click path refuses disabled buttons...
+  for (const label of ['刷新运行', '确认写回', '丢弃提案', '停止', '开始运行', '重新加载模型', '一键撤防全部']) {
+    assert.equal(runtime.click(runtime.button(label)), false, `${label} click is refused while disconnected`);
+  }
+  // ...and even a direct handler invocation is rejected at the entry: no RPC,
+  // no busy state and no tab confirm lock are taken.
+  for (const label of ['刷新运行', '确认写回', '丢弃提案', '停止', '开始运行', '重新加载模型', '一键撤防全部']) {
+    runtime.button(label).props.onClick();
+  }
+  armButton().props.onClick();
+  await tick(8); runtime.refresh();
+  for (const action of guarded) {
+    assert.equal(count(calls, action), before[action], `${action} is not called while disconnected`);
+  }
+  assert.equal(count(calls, 'ai'), before.ai, 'no catalog reload was triggered either');
+  assert.equal(statusNodes(), statusBefore, 'no refused action entered busy');
+  assert.equal(session.read().tabs[0].read().opConfirm, '');
+
+  // Reconnecting restores the controls and the ordinary auto reconcile.
+  await session.reload();
+  await flush(runtime);
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  assert.equal(runtime.button('确认写回').props.disabled, false);
+  assert.equal(count(calls, 'operationList') > before.operationList, true, 'reconnect reconciles once');
+  const readsAfterReconnect = count(calls, 'operationList');
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await flush(runtime);
+  assert.equal(count(calls, 'operationList'), readsAfterReconnect + 1);
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1 B2b: a confirm in flight during a disconnect releases busy and tab lock; a late settle cannot clear a newer busy', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(15_500_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const proposed = makeRun(probe, { runId: 'run-1', status: 'proposed',
+    usage: { available: true, inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
+  const confirmGate = Promise.withResolvers();
+  const listGate = Promise.withResolvers();
+  let holdList = false;
+  const host = createFakeHost({
+    board, runs: [proposed], budget: budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 15 }, { tokens: 0 }, 0),
+    armed: [], pending: { 'board-1': 1 }, pollTime: true,
+    extra: async request => (request.action === 'operationConfirm' ? confirmGate.promise : undefined),
+  });
+  const handler = async (request, signal) => {
+    if (request.action === 'operationList' && holdList) {
+      await listGate.promise;
+      return { runs: clone(host.state.runs), budget: clone(host.state.budget) };
+    }
+    return host.handler(request, signal);
+  };
+  const { runtime, calls, session, connection } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  assert.equal(runtime.button('确认写回').props.disabled, false);
+  assert.equal(runtime.click(runtime.button('确认写回')), true);
+  await tick(6); runtime.refresh();
+  assert.equal(count(calls, 'operationConfirm'), 1);
+  assert.equal(session.read().tabs[0].read().opConfirm, 'confirm:run-1');
+  assert.match(runtime.text(), /正在处理作业/);
+  assert.equal(runtime.button('确认写回').props.disabled, true);
+
+  // Disconnect while the confirmation is still in flight.
+  connection.notify();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('正在处理作业'), false, 'busy released on disconnect');
+  assert.equal(session.read().tabs[0].read().opConfirm, '', 'tab confirm lock released on disconnect');
+
+  // Reconnect: the proposal is still pending on the Host and can be acted on.
+  await session.reload();
+  await flush(runtime);
+  assert.equal(runtime.button('确认写回').props.disabled, false, 'confirm is usable again after reconnect');
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+
+  // Start a newer read-only refresh that stays in flight...
+  holdList = true;
+  const beforeList = count(calls, 'operationList');
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(6); runtime.refresh();
+  assert.equal(count(calls, 'operationList'), beforeList + 1);
+  assert.match(runtime.text(), /正在处理作业/);
+  assert.equal(runtime.button('刷新运行').props.disabled, true);
+
+  // ...then let the old confirmation settle. It must neither apply its
+  // response, retry itself, nor clear the newer refresh's busy state.
+  confirmGate.resolve(clone(board));
+  await tick(12); runtime.refresh();
+  assert.equal(count(calls, 'operationConfirm'), 1, 'no automatic retry of the confirmation');
+  assert.equal(session.read().tabs[0].read().board.revision, 1, 'late confirmation response ignored');
+  assert.match(runtime.text(), /正在处理作业/, 'newer refresh still owns busy');
+  assert.equal(runtime.button('刷新运行').props.disabled, true);
+  listGate.resolve();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('正在处理作业'), false);
+  assert.equal(runtime.button('刷新运行').props.disabled, false);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1 B2b: a manual model reload left hanging by a disconnect is discarded and the catalog reloads on reconnect', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(16_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const host = createFakeHost({
+    board, runs: [], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0),
+    armed: [], pending: {}, pollTime: true,
+  });
+  const modelGate = Promise.withResolvers();
+  let aiCalls = 0, holdModels = false;
+  const ai = async () => {
+    aiCalls += 1;
+    if (holdModels) { await modelGate.promise; return { models: [{ provider: 'late', model: 'late', name: 'Late' }] }; }
+    return { models: [{ provider: 'fake', model: 'model-a', name: 'Model A' }] };
+  };
+  const { runtime, session, connection } = await mountOperations(t, { board, handler: host.handler, ai });
+  await flush(runtime);
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh(); await tick(4); runtime.refresh();
+  const modelSelect = () => runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型');
+  runtime.choose(modelSelect(), '0'); runtime.refresh();
+  const opConsent = () => runtime.all(node => node.type === 'input' && node.props.type === 'checkbox' && !('data-trigger-consent' in node.props))[0];
+  runtime.change(opConsent(), true); runtime.refresh();
+  assert.equal(modelSelect().props.value, '0');
+  assert.equal(opConsent().props.checked, true);
+  assert.equal(aiCalls, 1);
+
+  // Manual catalog reload hangs; busy 'models' locks the panel.
+  holdModels = true;
+  assert.equal(runtime.click(runtime.button('重新加载模型')), true);
+  await tick(4); runtime.refresh();
+  assert.equal(aiCalls, 2);
+  assert.match(runtime.text(), /正在处理作业/);
+  assert.equal(runtime.button('重新加载模型').props.disabled, true);
+
+  // Disconnect: local busy, route choice and consent are cleared; the
+  // in-flight reload cannot keep the panel locked.
+  connection.notify();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('正在处理作业'), false, 'busy cleared on disconnect');
+  assert.equal(modelSelect().props.value, '');
+  assert.equal(opConsent().props.checked, false);
+
+  // Reconnect reloads the catalog through the initial-effect epoch path.
+  holdModels = false;
+  await session.reload();
+  await flush(runtime);
+  assert.equal(aiCalls, 3, 'catalog reloaded once on reconnect');
+  assert.equal(runtime.button('重新加载模型').props.disabled, false);
+  assert.ok(runtime.text().includes('Model A'));
+  // The old hanging reload settles after reconnect: ignored entirely.
+  modelGate.resolve();
+  await flush(runtime);
+  assert.equal(runtime.text().includes('Late'), false, 'late catalog response ignored');
+  assert.ok(runtime.text().includes('Model A'));
+  assert.equal(modelSelect().props.value, '');
+  assert.equal(opConsent().props.checked, false);
+  assert.equal(runtime.button('重新加载模型').props.disabled, false);
+  assert.equal(runtime.text().includes('正在处理作业'), false);
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: an old Host pending mismatch gets one bounded follow-up per independent signal and never loops', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(16_500_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const oldBudget = budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0);
+  const currentArmed = armedEdit({ lastRun: { runId: 'run-hidden', status: 'proposed' },
+    budget: { maxCalls: 5, maxTokens: 5000, callsUsed: 1, callsReserved: 0, tokensUsed: 12, tokensReserved: 0, remainingCalls: 4, remainingTokens: 4988 } });
+  let listCalls = 0;
+  const handler = async request => {
+    if (request.action === 'operationList') { listCalls += 1; return { runs: [], budget: clone(oldBudget) }; }
+    if (request.action === 'triggerStatus') return { armed: [clone(currentArmed)], budget: clone(oldBudget), pending: { 'board-1': 1 } };
+    if (request.action === 'get') return clone(board);
+    if (request.action === 'list') return { boards: [clone(board)] };
+    throw Error(`Unexpected request: ${JSON.stringify(request)}`);
+  };
+  const { runtime, calls } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  assert.equal(listCalls, 2, 'initial read plus one follow-up only');
+  assert.equal(count(calls, 'triggerStatus'), 2);
+  assert.match(runtime.text(), /待审提案 · 1/);
+  // A sticky mismatch does not keep scheduling follow-ups in the background.
+  const settled = listOf(calls).length;
+  t.mock.timers.tick(60_000); await flush(runtime, 2);
+  assert.equal(listOf(calls).length, settled);
+  // A new independent signal (manual refresh) may retry once more, bounded.
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await flush(runtime);
+  assert.equal(listCalls, 4, 'the new signal gets its own single follow-up');
+  assert.equal(count(calls, 'triggerStatus'), 4);
+  assert.equal(runtime.button('刷新运行').props.disabled, false, 'manual busy is released');
+  t.mock.timers.tick(60_000); await flush(runtime, 2);
+  assert.equal(listCalls, 4, 'still no background loop');
+  assert.equal(runtime.stats().loopDetected, false);
+});
+
+test('D1: a catalog response started before a disconnect is discarded across reconnect (initial effect epoch)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(17_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, [
+    { key: 'after_subject', label: '主题命中', operation: 'triage', on: { type: 'edit', field: 'subject', to: '需要分诊' } },
+  ]);
+  const host = createFakeHost({
+    board, runs: [], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }, { tokens: 0 }, 0),
+    armed: [], pending: {}, pollTime: true,
+  });
+  const staleGate = Promise.withResolvers();
+  let aiCalls = 0;
+  const ai = async () => {
+    aiCalls += 1;
+    if (aiCalls === 1) { await staleGate.promise; return { models: [{ provider: 'stale', model: 'stale', name: 'Stale Catalog' }] }; }
+    return { models: [{ provider: 'fake', model: 'model-a', name: 'Model A' }] };
+  };
+  const { runtime, session, connection } = await mountOperations(t, { board, handler: host.handler, ai });
+  await tick(4); runtime.refresh();
+  assert.equal(aiCalls, 1, 'initial catalog request is in flight');
+  runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
+  runtime.refresh(); await tick(4); runtime.refresh();
+  assert.equal(runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型'), undefined);
+  connection.notify();
+  await flush(runtime);
+  await session.reload();
+  await flush(runtime);
+  assert.equal(aiCalls, 2, 'reconnect reloads the catalog once');
+  assert.ok(runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型'));
+  assert.match(runtime.text(), /Model A/);
+  assert.equal(runtime.text().includes('Stale Catalog'), false);
+  // The pre-disconnect response arrives late and must not replace the fresh catalog.
+  staleGate.resolve();
+  await flush(runtime);
+  assert.match(runtime.text(), /Model A/);
+  assert.equal(runtime.text().includes('Stale Catalog'), false, 'late pre-disconnect catalog ignored');
+  assert.equal(aiCalls, 2);
   assert.equal(runtime.stats().loopDetected, false);
 });

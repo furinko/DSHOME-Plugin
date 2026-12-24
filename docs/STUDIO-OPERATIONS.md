@@ -80,11 +80,11 @@ $env:DSH_SDK_ROOT=$env:DSH_INSTALL_DIR; & 'C:\Users\kuro\.dsh\dsh-runtimes\dsh-p
 
 ## t-83 返工：真机冒烟 D1/D2 修复与 Studio UX 收口（2026-12-24）
 
-状态：独立工作树/分支 `feat/studio-operations-s4-ux`（基于 `feat/studio-operations-s4@fb7e951`，不改写旧提交 `16c3ee3/01862f5/f62e577/fb7e951`，也不改写上一版提交 `1271350`）。本轮未安装/切换桌面、未重启、未推送、未调用真实模型；桌面保持已安装的 s4-r3。对 s4-r3 真机冒烟报告 `d_dca114be_969b6c8b` 中 D1/D2 的真机复验，需先另行授权安装候选并重启/重载宿主。独立复核（attempt 1）REJECT 的 3 项边界缺陷（B1 旧手动响应覆盖较新自动对账、B2 断连时在途 busy 永久锁死、B3 UNCERTAIN 提案过期后 1Hz 循环）已在同一分支追加提交修复，并补 10 项确定性回归与 Host 契约同步。
+状态：独立工作树/分支 `feat/studio-operations-s4-ux`（基于 `feat/studio-operations-s4@fb7e951`，不改写旧提交 `16c3ee3/01862f5/f62e577/fb7e951`，也不改写上一版提交 `1271350`/`d8de7c4`）。本轮未安装/切换桌面、未重启、未推送、未调用真实模型；桌面保持已安装的 s4-r3。对 s4-r3 真机冒烟报告 `d_dca114be_969b6c8b` 中 D1/D2 的真机复验，需先另行授权安装候选并重启/重载宿主。独立复核（attempt 1）REJECT 的 3 项边界缺陷（B1 旧手动响应覆盖较新自动对账、B2 断连时在途 busy 永久锁死、B3 UNCERTAIN 提案过期后 1Hz 循环）已在同一分支追加提交修复，并补 10 项确定性回归与 Host 契约同步。第二轮独立复核（attempt 2）确认 B1/B2 在途场景/B3 与 D2/UX 通过，仅剩 B2b：已 `DISCONNECTED` 时界面仍可发起动作，且这些动作的回调提前 return 后 busy 永不清除。第三轮在同一分支追加修复 B2b，并顺带收口初始目录的断连 epoch 与旧 Host 不一致 follow-up 上限。
 
 ### D1 顶部预算/武装/待审自动刷新
 
-- 单一只读聚合读取 `fetchOperationStatus`（`operationList`；声明了 triggers 时再 `triggerStatus`）。新 Host 的 `triggerStatus` 原子返回 `armed/budget/pending/runs`，客户端优先采用这份同一同步快照的 `runs/budget`，丢弃较早 `operationList` 的 runs，避免两次读取拼出“待审 1 但运行列表为空”的混合状态；对不含 `runs` 的旧 Host/测试夹具回退 `operationList` runs，并在 `pending[board.id]` 与可见 proposed 数不一致时只做一次有界 follow-up（同一不一致键不重复重排，consistent 后复位）。
+- 单一只读聚合读取 `fetchOperationStatus`（`operationList`；声明了 triggers 时再 `triggerStatus`）。新 Host 的 `triggerStatus` 原子返回 `armed/budget/pending/runs`，客户端优先采用这份同一同步快照的 `runs/budget`，丢弃较早 `operationList` 的 runs，避免两次读取拼出“待审 1 但运行列表为空”的混合状态；对不含 `runs` 的旧 Host/测试夹具回退 `operationList` runs，并在 `pending[board.id]` 与可见 proposed 数不一致时只做一次有界 follow-up。follow-up 请求自身带 `followUp` 标记，永不再武装下一次 follow-up，因此粘滞不一致不会循环；每个独立信号（手动刷新、动作、poll 状态变化、Board 修订、nextAt/到期定时器、重连）各自最多再尝试一次 follow-up。
 - 手动「刷新运行」与自动刷新共用同一 `startStatus` 单在途请求：手动设置 `busy='list'`，自动不设 `busy`、不清空/不打断用户操作。任何更新信号都会 abort 并取代在途旧读取；旧请求的响应（无论手动还是自动）因 abort/`statusFlight` 身份校验被丢弃，永远不能覆盖已应用的新快照；被取代的手动读取同时释放本地 `busy`。`scheduleReconcile` 仍用微任务合批。
 - 自动刷新仅在真实状态变化时合并调度：
   - 动作结果：`operationStart/operationConfirm/operationDiscard/operationStop/triggerArm/triggerDisarm` 成功或失败（STALE/UNCERTAIN 等）后各调度一次；开始运行后 Host 预留/并发、确认/丢弃/停止后的待审数与预算同步更新。
@@ -93,9 +93,9 @@ $env:DSH_SDK_ROOT=$env:DSH_INSTALL_DIR; & 'C:\Users\kuro\.dsh\dsh-runtimes\dsh-p
   - 已武装 interval：由 `ArmedSnapshot.nextAt` 在最早到期时刻 +350ms 仅安排一次读取（Host monitor 为 250ms）；若返回的 `nextAt` 未推进或提案仍未到期，最多做 3 次到期尝试（间隔 1s），之后等待真实状态变化，不再永久 1Hz 循环；撤防后 `nextAt` 清空即清除定时器。不是周期性轮询。
   - 待审提案 TTL：由 `Run.expiresAt` 在最早到期时刻 +350ms 安排读取，但 `uncertain === true` 的提案不进入 TTL 定时器（Host K2 保护其不被过期，只有原 requestId receipt/丢弃/卸载终止）；普通过期键 `runId:expiresAt` 最多尝试一次（同一键不重排），Host 过期后 run 显示「已过期 [TIMEOUT]」且待审数下降；确认/丢弃/过期后清除定时器。
 - 定时器硬化：`nextAt/expiresAt` 超过 32-bit `setTimeout` 上限的延迟 clamp 到 `2147483647ms`；到期前被 clamp 唤醒只重排、不读状态，因此远未来时间或时钟偏移不会变成 1ms 紧循环。
-- 断连/卸载清理：`DISCONNECTED` 立即清本地 `busy`（在途手动刷新或 start/confirm/runAction/arm/disarm 不再锁死面板）、自增链路 epoch 使断连前的在途动作迟到响应在重连后也不应用、abort 在途读取并清定时器与签名；同时清已武装/待审徽标/触发 consent（保留既有行为）。重连后刷新与操作可用并自动对账一次。所有自动刷新只读，不发起 Host 写或模型调用；自动对账成功只清「状态读取失败」自身残留的 issue，不清动作错误（如 OVER_BUDGET/STALE）。
-- 模型目录 effect 因 operations 集合变化而重载成功时也清空旧 `selectedIndex`、操作 consent 与触发器 consent（与手动重载/失败路径一致）。
-- 确定性测试（`test/studio-operations/refresh.test.mjs`，19 项，mock timers + fake clock）：原有 9 项继续覆盖不变 poll 零额外请求、自动更新与停 poll、touch 触发/跳过、interval/CAPACITY/撤防、TTL、卸载/断连清理、无循环；新增 10 项覆盖 B1 手动旧响应不覆盖新自动对账、`triggerStatus.runs` 原子快照优先、混合快照一次有界 follow-up、B2 断连在途手动刷新/动作清 busy 且重连恢复/迟到响应不应用、B3 UNCERTAIN 过期零定时读取、普通 TTL 只尝试一次、远未来定时器 clamp 不紧循环、sticky nextAt 最多 3 次尝试、目录重载清陈旧选择/consent。
+- 断连/卸载清理：`DISCONNECTED` 立即清本地 `busy` 与 tab 的 `opConfirm` 确认锁（在途手动刷新或 start/confirm/runAction/arm/disarm/手动目录重载不再锁死面板），自增链路 epoch 且推进本地动作 flight 身份，使断连前的在途动作迟到响应在重连后也不应用、迟到结算也不能清掉重连后新动作的 busy；abort 在途读取并清定时器与签名；同时清 `selectedIndex`、操作/触发 consent 与已武装/待审徽标。已断连期间刷新运行、加载/重载模型、选择模型、两类 consent、开始运行、武装、单撤防/一键撤防全部、停止、确认写回、丢弃提案按钮均禁用，且 `refreshRuns/startRun/confirmRun/runAction/armTrigger/disarmTriggers/loadModels` 入口都直接拒绝（不进入 busy、不取 tab 锁、不发任何 RPC）。每个动作请求在 `.finally` 中按自身 flight 身份释放 busy（只有仍是当前 flight 才清），confirm 同样按自身 flight 释放 tab 锁。重连后刷新与操作可用并自动对账一次。所有自动刷新只读，不发起 Host 写或模型调用；自动对账成功只清「状态读取失败」自身残留的 issue，不清动作错误（如 OVER_BUDGET/STALE）。
+- 模型目录 effect 依赖 `[api, operations.length, linkLost]`，带链路 epoch 校验：断连时 cleanup abort 在途目录请求、忽略其迟到响应，重连后自动重载一次；因 operations 集合变化或重连而重载成功时清空旧 `selectedIndex`、操作 consent 与触发器 consent，失败/无效目录同样清空并只显示固定错误码（与手动重载路径一致）。
+- 确定性测试（`test/studio-operations/refresh.test.mjs`，24 项，mock timers + fake clock）：原有覆盖不变 poll 零额外请求、自动更新与停 poll、touch 触发/跳过、interval/CAPACITY/撤防、TTL、卸载/断连清理、无循环；B1/B2/B3 的 10 项继续覆盖手动旧响应不覆盖新自动对账、`triggerStatus.runs` 原子快照优先、混合快照一次有界 follow-up、断连在途手动刷新/动作清 busy 且重连恢复/迟到响应不应用、UNCERTAIN 过期零定时读取、普通 TTL 只尝试一次、远未来定时器 clamp 不紧循环、sticky nextAt 最多 3 次尝试、目录重载清陈旧选择/consent（其中两项断连在途用例同步改为断言断连期间刷新按钮禁用）。第三轮新增 5 项：① 已 `DISCONNECTED` 时所有 Host 动作控件禁用，普通点击被拒，绕过 disabled 直接调用入口也不发 RPC/不进 busy/不取 tab 锁，重连恢复刷新与自动对账；② confirm 在途断连立即释放 busy 与 tab 锁，重连可再次确认，旧 confirm 迟到结算不应用、不重试、也不清掉更新一轮手动刷新的 busy；③ 手动模型重载断连悬挂后 busy/选择/consent 清理，重连自动重载目录，旧目录迟到响应被丢弃；④ 旧 Host 粘滞 pending 不一致每个独立信号最多一次 follow-up（初始 2 读、手动刷新再 2 读）且无后台循环；⑤ 断连前发出的初始目录请求在重连后迟到也不覆盖新目录。
 
 ### D2 撤防取消提示与本地化原因
 
@@ -116,17 +116,17 @@ $env:DSH_SDK_ROOT=$env:DSH_INSTALL_DIR; & 'C:\Users\kuro\.dsh\dsh-runtimes\dsh-p
 - 修改 src：`src/dshome/platform/studio/client/{operations,session,index,preview,locale}.mjs`、`src/dshome/platform/studio/host/{operations,requests}.mjs`、`src/dshome/platform/studio/portable/index.mjs`、`src/dshome/platform/studio/host/CONTRACT.md`、`src/dshome/platform/studio/portable/CONTRACT.md`、`docs/STUDIO-OPERATIONS.md`。
 - 测试：新增 `test/studio-operations/refresh.test.mjs`；修改 `test/studio-operations/{triggers,ui}.test.mjs`、`test/studio-client/lifecycle.test.mjs`。
 
-### 验证结果（2026-12-24 第二轮返工，Worktree `%TEMP%\dshome-plugin-s4-ux`）
+### 验证结果（2026-12-24 第三轮返工，Worktree `%TEMP%\dshome-plugin-s4-ux`）
 
-- Studio operations：**113 项：113 通过、0 失败、0 跳过**（上一版 103 + 10 项新增回归；refresh 文件 19 项）。日志 `%TEMP%\t83-rework-r4-ops.log`。
-- Studio 全量：**417 项：416 通过、0 失败、1 跳过**（35 个文件；既有 SDK/Electron 条件跳过）。日志 `%TEMP%\t83-rework-r4-studio-all.log`。
-- Platform：**131 项：131 通过、0 失败、0 跳过**。日志 `%TEMP%\t83-rework-r4-platform.log`。
-- Package：**7 项全部通过、`identical:true`**。日志 `%TEMP%\t83-rework-r4-package.log`。
-- 负控：把 `client/operations.mjs` 临时换回基线 1271350 的版本、保留新测试运行 `refresh.test.mjs`：**19 项中 9 通过、10 失败**（新增 10 项全部失败，旧 9 项通过）；随后按字节恢复修改版并校验 SHA-256 一致（`restored=True`）。首轮返工对 fb7e951 的负控记录仍为 12 项新增失败。
-- 独立候选（构建但不安装/不切换/未推送）：`C:\Users\kuro\DSHOME\Whale-Platform-Candidate-35-whale8-s4-r5`，版本沿用 `0.5.0-preview.33-whale.8`；`index.js` SHA-256 `33cd45a6510af62583ede457d8fda7db3e51cd39e848972c8b7ac75e7d17940a`，`client.js` SHA-256 `a9013dae3d81ce57477f8f85ba813769aee8c4d694089476978b5a3b90a0c9c4`（与 `package.mjs` 隔离试用包一致）。已安装 s4-r3（index `82ecc86d…`/client `71f099d2…`）未改动；历史 s4-r4 也未改动。
+- Studio operations：**118 项：118 通过、0 失败、0 跳过**（上一版 113 + 5 项新增回归；refresh 文件 24 项）。日志 `%TEMP%\t83-rework-r6-ops.log`。
+- Studio 全量：**422 项：421 通过、0 失败、1 跳过**（35 个文件；既有 SDK/Electron 条件跳过）。日志 `%TEMP%\t83-rework-r6-studio-all.log`。
+- Platform：**131 项：131 通过、0 失败、0 跳过**。日志 `%TEMP%\t83-rework-r6-platform.log`。
+- Package：**7 项全部通过、`identical:true`**。日志 `%TEMP%\t83-rework-r6-package.log`。
+- 负控：把 `client/operations.mjs` 临时换回上一轮提交 d8de7c4 的版本、保留本轮 `refresh.test.mjs` 运行：**24 项中 17 通过、7 失败**（本轮新增 5 项全部失败；两项既有断连在途用例因新增“断连期间禁用”断言也失败）；随后按字节恢复修改版并校验 SHA-256 一致（`restored=True`，SHA-256 `96A7B7596CE44394CF1EEFD374C243A7BB68A87A9125A65BC217241083694B44`）。日志 `%TEMP%\t83-rework-r6-refresh-negative.log`。
+- 独立候选（构建但不安装/不切换/未推送）：`C:\Users\kuro\DSHOME\Whale-Platform-Candidate-35-whale8-s4-r6`，版本沿用 `0.5.0-preview.33-whale.8`；`index.js` SHA-256 `33cd45a6510af62583ede457d8fda7db3e51cd39e848972c8b7ac75e7d17940a`，`client.js` SHA-256 `c9174898527a09a2bc51bfec9c96d5ec6e07d72d26853faa192d50bce87be4e6`（与 `package.mjs` 隔离试用包一致）。已安装 s4-r3（index `82ecc86d…`/client `71f099d2…`）未改动；历史 s4-r4/r5 也未改动。
 
 ### 未验证 / 明确未做
 
-- 未在真机/真实桌面验证 D1 自动刷新与 D2 新文案/`DISARMED` 展示；未安装 s4-r5、未重启、未推送、未调用真实模型。真机复验需另行授权安装候选并重启/重载宿主。
-- 真机真实断连/重载后撤防仍为未验证（本轮确定性覆盖 `DISCONNECTED` 后停止刷新/清除 armed 与卸载清理，不把 fake 当真实断连）。
+- 未在真机/真实桌面验证 D1 自动刷新、B2b 断连时控件禁用与重连恢复、D2 新文案/`DISARMED` 展示；未安装 s4-r6、未重启、未推送、未调用真实模型。真机复验需另行授权安装候选并重启/重载宿主。
+- 真机真实断连/重载后撤防仍为未验证（本轮确定性覆盖 `DISCONNECTED` 后停止刷新、禁用动作、清除 armed/选择/consent、释放 busy/tab 锁、重连恢复与卸载清理，不把 fake 当真实断连/真实传输悬挂）。
 - 未做自动提交/自动审批、持久运行台账、后台常驻；这些仍不支持且未实现。

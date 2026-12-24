@@ -104,13 +104,17 @@ export function createOperations(React, ui) {
     const confirmRequests = React.useRef(null);
     if (confirmRequests.current === null) confirmRequests.current = new Map();
     const mounted = React.useRef(true);
+    // Every local action gets its own flight identity. A request that settles
+    // after a disconnect (or after a reconnect started a newer action) may only
+    // release busy when it is still the current flight.
+    const actionFlight = React.useRef(0);
+    const confirmLock = React.useRef(null);
     const linkEpoch = React.useRef(0);
     const runSignatures = React.useRef(null);
     if (runSignatures.current === null) runSignatures.current = new Map();
     const statusFlight = React.useRef(null);
     const reconcileQueued = React.useRef(false);
     const statusIssue = React.useRef(null);
-    const statusMismatch = React.useRef('');
     const expiryTried = React.useRef(new Set());
     const nextAtTried = React.useRef(new Map());
     // The Host revokes every arm with the peer connection. Once the studio
@@ -118,6 +122,22 @@ export function createOperations(React, ui) {
     const linkLost = snap?.issue?.code === 'DISCONNECTED';
     const linkLostRef = React.useRef(linkLost);
     linkLostRef.current = linkLost;
+    const releaseAction = flight => {
+      if (!mounted.current || actionFlight.current !== flight) return;
+      setBusy('');
+    };
+    const beginAction = label => {
+      actionFlight.current += 1;
+      const flight = actionFlight.current;
+      setBusy(label); setIssue(null);
+      return flight;
+    };
+    const releaseConfirmLock = flight => {
+      const held = confirmLock.current;
+      if (!held || held.flight !== flight) return;
+      confirmLock.current = null;
+      tab.unlockOperation(held.token);
+    };
     React.useEffect(() => {
       mounted.current = true;
       return () => {
@@ -131,9 +151,15 @@ export function createOperations(React, ui) {
       // Every response started before the disconnect belongs to an old link
       // epoch and must never be applied after a later reconnect.
       linkEpoch.current += 1;
-      // Local in-flight busy state dies with the connection; otherwise the
-      // panel would stay disabled forever after reconnecting.
+      // Local in-flight busy state and the confirm lock die with the link;
+      // the flight identity moves on so a late settlement of an old request
+      // can never clear the busy of an action started after reconnecting.
+      actionFlight.current += 1;
+      if (confirmLock.current) releaseConfirmLock(confirmLock.current.flight);
       setBusy('');
+      // A route choice or consent given before the disconnect must not be
+      // reused after reconnecting; the catalog is reloaded as well.
+      setSelectedIndex(null); setConsentFor(null);
       setArmed([]); setPending({}); setTriggerKnown(false); setArmConsentFor(null);
       // Stop every automatic read/poll path; late responses must not update UI.
       statusFlight.current?.ctrl.abort();
@@ -179,7 +205,7 @@ export function createOperations(React, ui) {
     const recordSignature = run => {
       if (run && typeof run.runId === 'string') runSignatures.current.set(run.runId, runSignature(run));
     };
-    const applyFetched = fetched => {
+    const applyFetched = (fetched, flight) => {
       if (statusIssue.current) {
         const staleIssue = statusIssue.current;
         statusIssue.current = null;
@@ -196,19 +222,16 @@ export function createOperations(React, ui) {
         if (!fetched.atomic && Array.isArray(fetched.runs) && fetched.status.pending && typeof fetched.status.pending === 'object') {
           // Fallback for Hosts whose triggerStatus lacks runs: operationList
           // and triggerStatus were two separate reads. If the pending count
-          // disagrees with the visible proposals, take one bounded follow-up
-          // read; repeating the same mismatch forever is never allowed.
+          // disagrees with the visible proposals, take at most one follow-up
+          // read for this signal. A follow-up never arms another read, so a
+          // sticky mismatch can never loop; the next independent signal
+          // (manual refresh, action, poll transition, Board revision, timer or
+          // reconnect) may try its own single follow-up again.
           const id = boardIdRef.current;
           const pendingCount = Number.isSafeInteger(fetched.status.pending[id]) ? fetched.status.pending[id] : 0;
           const listed = fetched.runs.filter(run => run.boardId === id && run.status === 'proposed');
-          if (pendingCount !== listed.length) {
-            const mismatchKey = `${pendingCount}:${listed.map(run => run.runId).sort().join(',')}`;
-            if (statusMismatch.current !== mismatchKey) {
-              statusMismatch.current = mismatchKey;
-              scheduleReconcile();
-            }
-          } else statusMismatch.current = '';
-        } else statusMismatch.current = '';
+          if (pendingCount !== listed.length && !flight.followUp) scheduleReconcile({ followUp: true });
+        }
       }
       else if (fetched.statusError) {
         setArmed([]); setPending({}); setTriggerKnown(true);
@@ -221,7 +244,7 @@ export function createOperations(React, ui) {
     // and pending proposal count. Manual refresh and automatic signals share
     // this single flight: a newer read supersedes (aborts) an older one so a
     // late manual response can never overwrite fresher automatic results.
-    const startStatus = ({ manual = false } = {}) => {
+    const startStatus = ({ manual = false, followUp = false } = {}) => {
       if (!mounted.current || linkLostRef.current) return;
       const previous = statusFlight.current;
       if (previous) {
@@ -230,14 +253,14 @@ export function createOperations(React, ui) {
         if (previous.manual) setBusy(current => current === 'list' ? '' : current);
       }
       const ctrl = new AbortController();
-      const flight = { ctrl, manual };
+      const flight = { ctrl, manual, followUp };
       statusFlight.current = flight;
       const id = boardIdRef.current;
       if (manual) { setBusy('list'); setIssue(null); }
       Promise.resolve().then(async () => {
         const fetched = await fetchOperationStatus(api, id, hasTriggersRef.current, ctrl.signal);
         if (!mounted.current || ctrl.signal.aborted || linkLostRef.current || statusFlight.current !== flight) return;
-        applyFetched(fetched);
+        applyFetched(fetched, flight);
         if (flight.manual) setBusy(current => current === 'list' ? '' : current);
       }).catch(error => {
         if (!mounted.current || ctrl.signal.aborted || linkLostRef.current || statusFlight.current !== flight) return;
@@ -251,28 +274,29 @@ export function createOperations(React, ui) {
         if (flight.manual) setBusy(current => current === 'list' ? '' : current);
       });
     };
-    const reconcile = () => startStatus();
-    const scheduleReconcile = () => {
+    const reconcile = options => startStatus(options);
+    const scheduleReconcile = (options = {}) => {
       if (reconcileQueued.current) return;
       reconcileQueued.current = true;
       Promise.resolve().then(() => {
         reconcileQueued.current = false;
-        if (mounted.current && !linkLostRef.current) reconcile();
+        if (mounted.current && !linkLostRef.current) reconcile(options);
       });
     };
     const refreshRuns = () => {
-      if (busyRef.current) return;
+      if (busyRef.current || linkLostRef.current) return;
       startStatus({ manual: true });
     };
     const loadModels = () => {
-      if (busy) return;
+      if (busy || linkLostRef.current) return;
       const epoch = linkEpoch.current;
-      setBusy('models'); setIssue(null); setModelsIssue(null);
+      setModelsIssue(null);
+      const flight = beginAction('models');
       let call;
       try { call = api.ai ? api.ai({ action: 'models' }) : Promise.reject(Object.assign(Error('NO_MODEL'), { code: 'NO_MODEL' })); }
       catch (error) { call = Promise.reject(error); }
       Promise.resolve(call).then(({ models: list } = {}) => {
-        if (!mounted.current || epoch !== linkEpoch.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         if (!Array.isArray(list)) throw Object.assign(Error('INVALID'), { code: 'INVALID' });
         setModels(list);
         // A refreshed catalog can reorder or replace routes; never carry a
@@ -280,15 +304,13 @@ export function createOperations(React, ui) {
         setSelectedIndex(null);
         setConsentFor(null);
         setArmConsentFor(null);
-        setBusy(current => current === 'models' ? '' : current);
       }).catch(error => {
-        if (!mounted.current || epoch !== linkEpoch.current) return;
+        if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         // A failed reload is an unknown catalog: never keep a prior model
         // choice or either consent bound to a route we can no longer verify.
         setModels([]); setModelsIssue(issueOf(t, error));
-        setBusy(current => current === 'models' ? '' : current);
         setSelectedIndex(null); setConsentFor(null); setArmConsentFor(null);
-      });
+      }).finally(() => releaseAction(flight));
     };
     // Any published Board revision can fire an edit trigger (or change the
     // declared trigger set), so re-read live status once for that revision.
@@ -391,8 +413,9 @@ export function createOperations(React, ui) {
       return () => clearTimeout(timer);
     }, [expiryKey, linkLost, scheduleTick]);
     React.useEffect(() => {
-      if (!operations.length) return undefined;
+      if (!operations.length || linkLost) return undefined;
       let live = true;
+      const epoch = linkEpoch.current;
       const ctrl = new AbortController();
       if (!api.ai) {
         setModels([]); setSelectedIndex(null); setConsentFor(null); setArmConsentFor(null);
@@ -400,7 +423,7 @@ export function createOperations(React, ui) {
         return undefined;
       }
       Promise.resolve().then(() => api.ai({ action: 'models' }, ctrl.signal)).then(result => {
-        if (!live || ctrl.signal.aborted) return;
+        if (!live || ctrl.signal.aborted || linkLostRef.current || epoch !== linkEpoch.current) return;
         if (Array.isArray(result?.models)) {
           setModels(result.models);
           // A changed operations set reloads the catalog; a previous route
@@ -413,20 +436,24 @@ export function createOperations(React, ui) {
           setModelsIssue(issueOf(t, { code: 'INVALID' }));
         }
       }).catch(error => {
-        if (!live || ctrl.signal.aborted) return;
+        if (!live || ctrl.signal.aborted || linkLostRef.current || epoch !== linkEpoch.current) return;
         setModels([]); setSelectedIndex(null); setConsentFor(null); setArmConsentFor(null);
         setModelsIssue(issueOf(t, error));
       });
       return () => { live = false; ctrl.abort(); };
-    }, [api, operations.length]);
+    }, [api, operations.length, linkLost]);
     if (!operations.length) return null;
+    // No Host write, read or catalog request may be started while busy or
+    // disconnected; every action entry below repeats this guard for callers
+    // that bypass a disabled button.
+    const frozen = !!busy || linkLost;
     const chosen = models && selectedIndex !== null ? models[selectedIndex] : null;
     const consent = !!request && consentFor === request.serial;
-    const canStart = !!operation && !!rawRow && !!chosen && consent && !busy && !locked && !board.archived;
+    const canStart = !!operation && !!rawRow && !!chosen && consent && !frozen && !locked && !board.archived;
     const startRun = () => {
-      if (!canStart) return;
+      if (!canStart || linkLostRef.current) return;
       const epoch = linkEpoch.current;
-      setBusy('start'); setIssue(null);
+      const flight = beginAction('start');
       Promise.resolve().then(() => api.studio({
         action: 'operationStart', id: board.id, expectedRevision: board.revision,
         operation: operation.key, rowId: request.rowId,
@@ -435,25 +462,26 @@ export function createOperations(React, ui) {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setRuns(current => mergeRun(current, run));
         recordSignature(run);
-        setBusy(''); setSelectedIndex(null); setConsentFor(null);
+        setSelectedIndex(null); setConsentFor(null);
         // A new run reserves Host budget immediately; reconcile the budget bar
         // and run list with the Host instead of waiting for a manual refresh.
         scheduleReconcile();
       }).catch(error => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
-        setIssue(issueOf(t, error)); setBusy('');
+        setIssue(issueOf(t, error));
         scheduleReconcile();
-      });
+      }).finally(() => releaseAction(flight));
     };
     const confirmRun = run => {
-      if (busy || locked) return;
+      if (busy || locked || linkLostRef.current) return;
       const epoch = linkEpoch.current;
       const token = `confirm:${run.runId}`;
       // Synchronous tab-level lock: Canvas/forms/scenarios/save/close refuse
       // edits until this write settles, and the lock lives on the tab rather
       // than on this component mount.
       if (!tab.lockOperation(token)) return;
-      setBusy(`confirm:${run.runId}`); setIssue(null);
+      const flight = beginAction(token);
+      confirmLock.current = { flight, token };
       const requests = confirmRequests.current;
       let requestIdValue = requests.get(run.runId);
       if (!requestIdValue) {
@@ -476,10 +504,9 @@ export function createOperations(React, ui) {
         const confirmedRun = { ...run, status: 'confirmed', error: null, uncertain: false, resultRevision: next.revision };
         setRuns(current => current.map(item => item.runId === run.runId ? { ...item, ...confirmedRun } : item));
         recordSignature(confirmedRun);
-        setBusy('');
         if (session?.reload) void session.reload();
         if (staleReceipt) {
-          tab.unlockOperation(token);
+          releaseConfirmLock(flight);
           void tab.load();
         }
         // Write-back settles the pending proposal; reconcile its count, the
@@ -488,38 +515,40 @@ export function createOperations(React, ui) {
       }).catch(error => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         if (error?.code !== 'UNCERTAIN') requests.delete(run.runId);
-        setIssue(issueOf(t, error)); setBusy('');
+        setIssue(issueOf(t, error));
         // A rejected confirmation (STALE/expired/UNCERTAIN) means Host state
         // may have moved on; read the authoritative status without retrying.
         scheduleReconcile();
-      }).finally(() => tab.unlockOperation(token));
+      }).finally(() => {
+        releaseConfirmLock(flight);
+        releaseAction(flight);
+      });
     };
     const runAction = (run, action) => {
-      if (busy) return;
+      if (busy || linkLostRef.current) return;
       const epoch = linkEpoch.current;
-      setBusy(`${action}:${run.runId}`); setIssue(null);
+      const flight = beginAction(`${action}:${run.runId}`);
       Promise.resolve().then(() => api.studio({ action, runId: run.runId })).then(updated => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         setRuns(current => mergeRun(current, updated));
         recordSignature(updated);
-        setBusy('');
         // Stopping/discarding releases budget reservations and removes a
         // pending proposal; refresh the Host counters and run list together.
         scheduleReconcile();
       }).catch(error => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
-        setIssue(issueOf(t, error)); setBusy('');
+        setIssue(issueOf(t, error));
         scheduleReconcile();
-      });
+      }).finally(() => releaseAction(flight));
     };
     const triggerBudget = key => armBudgets[key] ?? { maxCalls: '10', maxTokens: '50000' };
     const armTrigger = trigger => {
-      if (busy || locked || !chosen || armConsentFor !== trigger.key || board.archived) return;
+      if (busy || locked || !chosen || armConsentFor !== trigger.key || board.archived || linkLostRef.current) return;
       const epoch = linkEpoch.current;
       const raw = triggerBudget(trigger.key);
       const maxCalls = Number(raw.maxCalls), maxTokens = Number(raw.maxTokens);
       if (!Number.isSafeInteger(maxCalls) || maxCalls < 1 || !Number.isSafeInteger(maxTokens) || maxTokens < 1) return;
-      setBusy(`arm:${trigger.key}`); setIssue(null);
+      const flight = beginAction(`arm:${trigger.key}`);
       Promise.resolve().then(() => api.studio({
         action: 'triggerArm', id: board.id, expectedRevision: board.revision,
         trigger: trigger.key, provider: chosen.provider, model: chosen.model,
@@ -535,18 +564,17 @@ export function createOperations(React, ui) {
         if (result?.budget) setBudget(result.budget);
         setTriggerKnown(true);
         setArmConsentFor(null);
-        setBusy('');
         scheduleReconcile();
       }).catch(error => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
-        setIssue(issueOf(t, error)); setBusy('');
+        setIssue(issueOf(t, error));
         scheduleReconcile();
-      });
+      }).finally(() => releaseAction(flight));
     };
     const disarmTriggers = (triggerId, all = false) => {
-      if (busy) return;
+      if (busy || linkLostRef.current) return;
       const epoch = linkEpoch.current;
-      setBusy('triggerDisarm'); setIssue(null);
+      const flight = beginAction('triggerDisarm');
       const request = all
         ? { action: 'triggerDisarm', id: board.id, all: true }
         : { action: 'triggerDisarm', triggerId };
@@ -554,15 +582,14 @@ export function createOperations(React, ui) {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
         applyTriggerStatus(result);
         setArmConsentFor(null);
-        setBusy('');
         // Disarming cancels unconfirmed triggered-run proposals on the Host;
         // reload the run list so their localized cancelled reason is visible.
         scheduleReconcile();
       }).catch(error => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
-        setIssue(issueOf(t, error)); setBusy('');
+        setIssue(issueOf(t, error));
         scheduleReconcile();
-      });
+      }).finally(() => releaseAction(flight));
     };
     const opLabel = key => operations.find(item => item.key === key)?.label || key;
     const fieldLabel = (tableKey, fieldKey) => {
@@ -581,7 +608,7 @@ export function createOperations(React, ui) {
           h('td', null, h('span', { className: 'wsc-text' }, displayValue(item.new)))))));
     };
     return h('div', { className: 'wsc-card', 'data-operations': 'panel', 'aria-label': t('OpsTitle') },
-      row(heading(t('OpsTitle')), box('grow'), btn(t('OpsRefresh'), refreshRuns, !!busy, 'plain')),
+      row(heading(t('OpsTitle')), box('grow'), btn(t('OpsRefresh'), refreshRuns, frozen, 'plain')),
       note(t('OpsHint')),
       busy && h('div', { role: 'status', className: 'wsc-status' }, progress(t('OpsWorking')), t('OpsWorking')),
       issue && h('div', { role: 'alert', className: 'wsc-alert' }, `${issue.message} [${issue.code}]`),
@@ -595,7 +622,7 @@ export function createOperations(React, ui) {
         })),
         note(t('OpsDisclosure')),
         models === null
-          ? stack(note(t('OpsModelsNeeded')), btn(t('OpsLoadModels'), loadModels, !!busy))
+          ? stack(note(t('OpsModelsNeeded')), btn(t('OpsLoadModels'), loadModels, frozen))
           : row(
             h('label', { className: 'wsc-field' }, h('span', null, t('OpsModel')),
               select(selectedIndex === null ? '' : String(selectedIndex),
@@ -607,12 +634,12 @@ export function createOperations(React, ui) {
                   setConsentFor(null);
                   setArmConsentFor(null);
                 },
-                { 'aria-label': t('OpsModel'), disabled: !!busy || !models.length })),
-            btn(t('OpsReloadModels'), loadModels, !!busy, 'plain'),
+                { 'aria-label': t('OpsModel'), disabled: frozen || !models.length })),
+            btn(t('OpsReloadModels'), loadModels, frozen, 'plain'),
           ),
         modelsIssue && h('div', { role: 'alert', className: 'wsc-alert' }, `${modelsIssue.message} [${modelsIssue.code}]`),
         models !== null && !models.length && note(t('OpsNoModels')),
-        check(t('OpsConsent'), consent, value => setConsentFor(value ? request.serial : null), { disabled: !!busy }),
+        check(t('OpsConsent'), consent, value => setConsentFor(value ? request.serial : null), { disabled: frozen }),
         note(t('OpsNoTools')),
         row(btn(t('OpsStart'), startRun, !canStart, 'primary')),
         locked && note(t('OpsLocked')),
@@ -620,7 +647,7 @@ export function createOperations(React, ui) {
       hasTriggers && h('div', { className: 'wsc-card', 'data-triggers': 'panel' },
         row(h('strong', null, t('OpsTriggerTitle')), box('grow'),
           btn(t('OpsTriggerDisarmAll'), () => disarmTriggers(null, true),
-            !!busy || !shownArmed.some(item => item.boardId === board.id), 'plain',
+            frozen || !shownArmed.some(item => item.boardId === board.id), 'plain',
             { title: t('OpsTriggerDisarmCaveat'), 'aria-description': t('OpsTriggerDisarmCaveat') })),
         note(t('OpsTriggerHint')),
         note(t('OpsTriggerDisarmHint')),
@@ -644,7 +671,7 @@ export function createOperations(React, ui) {
           const maxCalls = Number(rawBudget.maxCalls), maxTokens = Number(rawBudget.maxTokens);
           const canArm = !!chosen && armConsentFor === trigger.key &&
             Number.isSafeInteger(maxCalls) && maxCalls >= 1 && Number.isSafeInteger(maxTokens) && maxTokens >= 1 &&
-            !busy && !locked && !board.archived;
+            !frozen && !locked && !board.archived;
           return h('div', { className: 'wsc-card', key: trigger.key, 'data-trigger': trigger.key,
             'data-armed': current ? 'true' : 'false' },
           row(h('strong', null, trigger.label || trigger.key),
@@ -657,7 +684,7 @@ export function createOperations(React, ui) {
               note(`${t('OpsBudgetCalls')} ${current.budget?.callsUsed ?? 0}/${current.budget?.maxCalls ?? '—'} · ${t('OpsBudgetRemaining')} ${current.budget?.remainingCalls ?? '—'} · ${t('OpsBudgetTokens')} ${current.budget?.tokensUsed ?? 0}/${current.budget?.maxTokens ?? '—'} · ${t('OpsBudgetRemaining')} ${current.budget?.remainingTokens ?? '—'}`),
               current.lastSkip && note(`${t('OpsTriggerLastSkip')} ${codeText(t, current.lastSkip.code)} [${current.lastSkip.code}]`),
               current.lastRun && note(`${t('OpsStatus')} ${t('OpsStatus_' + current.lastRun.status) || current.lastRun.status}`),
-              row(btn(t('OpsTriggerDisarm'), () => disarmTriggers(current.triggerId), !!busy, 'plain',
+              row(btn(t('OpsTriggerDisarm'), () => disarmTriggers(current.triggerId), frozen, 'plain',
                 { 'data-trigger-disarm': trigger.key, title: t('OpsTriggerDisarmCaveat'), 'aria-description': t('OpsTriggerDisarmCaveat') })))
             : stack(
               note(t('OpsTriggerUnarmed')),
@@ -665,13 +692,13 @@ export function createOperations(React, ui) {
                 h('label', { className: 'wsc-field' }, h('span', null, t('OpsTriggerBudgetCalls')),
                   input(rawBudget.maxCalls, value => setArmBudgets(state => ({
                     ...state, [trigger.key]: { ...(state[trigger.key] ?? { maxCalls: '10', maxTokens: '50000' }), maxCalls: value },
-                  })), { type: 'number', min: 1, disabled: !!busy, 'aria-label': `${t('OpsTriggerBudgetCalls')} · ${trigger.label || trigger.key}` })),
+                  })), { type: 'number', min: 1, disabled: frozen, 'aria-label': `${t('OpsTriggerBudgetCalls')} · ${trigger.label || trigger.key}` })),
                 h('label', { className: 'wsc-field' }, h('span', null, t('OpsTriggerBudgetTokens')),
                   input(rawBudget.maxTokens, value => setArmBudgets(state => ({
                     ...state, [trigger.key]: { ...(state[trigger.key] ?? { maxCalls: '10', maxTokens: '50000' }), maxTokens: value },
-                  })), { type: 'number', min: 1, disabled: !!busy, 'aria-label': `${t('OpsTriggerBudgetTokens')} · ${trigger.label || trigger.key}` }))),
+                  })), { type: 'number', min: 1, disabled: frozen, 'aria-label': `${t('OpsTriggerBudgetTokens')} · ${trigger.label || trigger.key}` }))),
               check(t('OpsTriggerConsent'), armConsentFor === trigger.key, value => setArmConsentFor(value ? trigger.key : null),
-                { disabled: !!busy, 'data-trigger-consent': trigger.key }),
+                { disabled: frozen, 'data-trigger-consent': trigger.key }),
               row(btn(t('OpsTriggerArm'), () => armTrigger(trigger), !canArm, 'primary', { 'data-trigger-arm': trigger.key }))));
         })),
       runs.length === 0
@@ -687,7 +714,7 @@ export function createOperations(React, ui) {
                 note(`${t('OpsStatus')} ${t('OpsStatus_' + run.status) || run.status} · ${run.provider} / ${run.model}`),
                 run.source === 'trigger' && note(`${t('OpsTriggered')} · ${run.trigger || ''}`),
                 box('grow'),
-                active && btn(t('OpsStop'), () => runAction(run, 'operationStop'), !!busy, 'danger')),
+                active && btn(t('OpsStop'), () => runAction(run, 'operationStop'), frozen, 'danger')),
               ['queued', 'running'].includes(run.status) && h('div', { role: 'status', className: 'wsc-status' }, progress(t('OpsWorking')), t('OpsWorking')),
               run.error && h('div', { role: 'alert', className: 'wsc-alert' }, `${codeText(t, run.error.code)} [${run.error.code}]`),
               h('p', { className: 'wsc-note', 'data-run-usage': run.runId }, usageText(t, run.usage)),
@@ -696,8 +723,8 @@ export function createOperations(React, ui) {
               diffTable(run),
               run.status === 'confirmed' && note(t('OpsConfirmed')),
               proposed && row(
-                btn(t('OpsConfirm'), () => confirmRun(run), !!busy || locked, 'primary'),
-                btn(t('OpsDiscard'), () => runAction(run, 'operationDiscard'), !!busy),
+                btn(t('OpsConfirm'), () => confirmRun(run), frozen || locked, 'primary'),
+                btn(t('OpsDiscard'), () => runAction(run, 'operationDiscard'), frozen),
               ));
           })));
   };
