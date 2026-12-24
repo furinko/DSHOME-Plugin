@@ -1,6 +1,6 @@
 {
   "name": "dshome-plugin",
-  "version": "0.5.0-preview.33-whale.6",
+  "version": "0.5.0-preview.33-whale.7",
   "description": "Create and use independent Whale workbenches in Studio. Includes classic boards, session desk, theme and minimap.",
   "private": true,
   "type": "module",

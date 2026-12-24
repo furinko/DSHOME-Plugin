@@ -30,7 +30,7 @@ for (const file of ['dshome/data/sdk.mjs', 'fixtures/gateway-carrier.mjs']) {
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
-assert.equal(pkg.version, '0.5.0-preview.33-whale.6');
+assert.equal(pkg.version, '0.5.0-preview.33-whale.7');
 assert.match(files['client.js'], /dshome-whale-platform/);
 assert.doesNotMatch(files['client.js'], /sidebar\.panellist/);
 for (const marker of ['sidebar.workspaces', 'sidebar.footer.action', 'dh-legacy-entry', 'dh-make-board', 'selectPanel'])
