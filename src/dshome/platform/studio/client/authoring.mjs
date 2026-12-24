@@ -1,5 +1,6 @@
 import { createEditor, emptyDefinition } from '../editor/index.mjs';
 import { createBinding } from '../binding/client.mjs';
+import { isArchived } from '../../core/model.mjs';
 import { suggestFolder, review, request, caption } from './forms.mjs';
 
 export function authoring(React, ui) {
@@ -104,7 +105,8 @@ export function authoring(React, ui) {
       project(x), btn(t('Check'), () => submit(x), !s.form.text.trim(), 'primary'));
   }
   function Compose({ x }) {
-    const { s, tab, t, boards } = x, { parts, name } = s.form;
+    const { s, tab, t } = x, { parts, name } = s.form;
+    const boards = (x.activeBoards ?? x.boards).filter(board => board.archived !== true);
     return box('form', heading(t('Compose')), note(t('ComposeHint')),
       field(t('Name'), input(name, name => tab.amend({ name }), { maxLength: 160 })), project(x),
       !boards.length && note(t('NoMatch')), boards.map(board => {
@@ -133,7 +135,7 @@ export function authoring(React, ui) {
   }
   function Upgrade({ x }) {
     const { s, tab, t, state } = x;
-    const legacy = state?.boards.filter(board => !board.archived) ?? [];
+    const legacy = state?.boards.filter(board => !isArchived(state, board)) ?? [];
     return box('form', heading(t('Upgrade')), note(t('UpgradeHint')),
       field(t('Legacy'), select(s.form.boardId, [['', t('Choose')], ...legacy.map(b => [b.id, `${b.name} · ${b.id}`])], boardId => tab.amend({ boardId }))),
       project(x), btn(t('Check'), () => submit(x), !legacy.some(b => b.id === s.form.boardId), 'primary'));
@@ -145,13 +147,14 @@ export function authoring(React, ui) {
       btn(t('Compare'), () => submit(x), !s.form.root.trim(), 'primary'));
   }
   function NewMenu({ x }) {
-    const { session, locale, t, state, boards } = x;
+    const { session, locale, t, state } = x;
+    const boards = (x.activeBoards ?? x.boards).filter(board => board.archived !== true);
     const page = x.s?.page;
     return row(page !== 'create' && btn('＋ ' + t('Create'), () => session.open('create'), false, page ? '' : 'primary'),
       page !== 'manual' && btn(t('Blank'), () => session.open('manual', { definition: emptyDefinition(locale), data: {} })),
       page !== 'import' && btn(t('Import'), () => session.open('import')),
       page !== 'compose' && btn(t('Compose'), () => session.open('compose'), !boards.length),
-      page !== 'upgrade' && state?.boards?.some(b => !b.archived) && btn(t('Upgrade'), () => session.open('upgrade')));
+      page !== 'upgrade' && state?.boards?.some(b => !isArchived(state, b)) && btn(t('Upgrade'), () => session.open('upgrade')));
   }
   return { NewMenu, pages: { create: Start, manual: Designer, import: Import, upgrade: Upgrade, compose: Compose, share: Share, refresh: Refresh, bind: Bind } };
 }

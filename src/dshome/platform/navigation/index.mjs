@@ -1,4 +1,5 @@
 import { createRail } from './rail.mjs';
+import { isArchived } from '../core/index.mjs';
 export { navigationZh, navigationEn } from './rail.mjs';
 
 const slot = 'sidebar.workspaces';
@@ -10,7 +11,7 @@ const empty = { active: false, ready: false, disabled: true, home: false, items:
 function project(state, home) {
   const open = new Set(state.open);
   const roots = new Set(state.spaces?.map(space => space.boardId));
-  return state.boards.filter(board => !board.archived).map(board => ({
+  return state.boards.filter(board => !isArchived(state, board)).map(board => ({
     id: board.id, name: board.name, space: roots.has(board.id), favorite: !!board.favorite,
     open: open.has(board.id), current: !home && state.active === board.id,
   }));

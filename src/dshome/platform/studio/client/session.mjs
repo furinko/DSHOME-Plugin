@@ -18,6 +18,7 @@ const idle = () => ({ form: blank(), job: null, replies: [], lastFailure: null, 
   valid: true, pending: null, checked: false, busy: '', notice: '', stale: false, expired: false, changes: [], ui: {}, checking: false, readiness: null });
 const failure = e => ({ code: String(e?.code || 'FAILED'), message: String(e?.publicMessage || e?.message || '').slice(0, 800) });
 const live = job => ['running', 'ready', 'question'].includes(job?.status);
+const freshLifecycle = () => ({ busy: '', kind: '', pending: null, checked: false, issue: null, notice: '', noticeSeq: 0 });
 export const scenarioBusy = s => Boolean(s.scenario?.pending || s.scenario?.dirty);
 export const isDirty = s => Boolean(s.pending || live(s.job) || !s.valid || s.changes.length || s.form.modified || s.busy || scenarioBusy(s));
 const tabStatus = s => ({ name: s.board?.name || s.job?.draft?.definition?.name || '', dirty: isDirty(s),
@@ -27,13 +28,143 @@ const saved = board => ({ ...idle(), page: 'desk', board, data: board.data });
 
 export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId = () => crypto.randomUUID() } = {}) {
   const listeners = new Set();
-  let snap = { tabs: [], active: null, beside: null, boards: [], loading: false, issue: null };
+  let snap = { tabs: [], active: null, beside: null, boards: [], loading: false, issue: null, lifecycle: freshLifecycle() };
   let disposed = false, counter = 0, catalog, unsubscribe, lastKey, connected = false;
+  let life = snap.lifecycle, lifeFlight;
   function publish(patch) {
     if (disposed) return;
     snap = { ...snap, ...patch };
     api.setDirty?.('studio:tabs', snap.tabs.some(t => isDirty(t.read())));
     for (const listener of listeners) listener();
+  }
+  function setLife(patch) {
+    if (disposed) return;
+    life = { ...life, ...patch };
+    if (typeof patch.notice === 'string' && patch.notice) life.noticeSeq = (life.noticeSeq ?? 0) + 1;
+    publish({ lifecycle: { ...life } });
+  }
+  const tabTargets = (tab, id) => tab.read().board?.id === id || tab.id() === id;
+  const tabsFor = id => snap.tabs.filter(tab => tabTargets(tab, id));
+  function checkLifecycle(id) {
+    if (life.busy || life.pending) {
+      setLife({ issue: { code: 'LOCKED', message: '' }, notice: '' });
+      return false;
+    }
+    if (tabsFor(id).some(tab => isDirty(tab.read()))) {
+      setLife({ issue: { code: 'UNSAVED', message: '' }, notice: '' });
+      return false;
+    }
+    return true;
+  }
+  function latestRevision(id) {
+    const fromTabs = tabsFor(id).map(tab => tab.read().board).find(board => board && board.id === id);
+    const fromCatalog = snap.boards.find(board => board.id === id);
+    return Math.max(fromTabs?.revision ?? 0, fromCatalog?.revision ?? 0) || undefined;
+  }
+  function closeTargetTabs(id) {
+    const targets = snap.tabs.filter(tab => tabTargets(tab, id));
+    if (!targets.length) return;
+    const clean = targets.filter(tab => !isDirty(tab.read()) && !tab.read().pending && !tab.read().scenario?.pending);
+    for (const tab of targets) if (!clean.includes(tab)) tab.set({ stale: true, issue: { code: 'STALE', message: '' } });
+    if (!clean.length) return;
+    const closed = new Set(clean.map(tab => tab.key));
+    const index = snap.tabs.findIndex(tab => tab.key === snap.active);
+    const tabs = snap.tabs.filter(tab => !closed.has(tab.key));
+    let active = snap.active;
+    if (closed.has(active)) {
+      const beside = tabs.find(tab => tab.key === snap.beside);
+      active = beside?.key ?? tabs[Math.min(index, tabs.length - 1)]?.key ?? null;
+    }
+    let beside = snap.beside;
+    if (closed.has(beside) || beside === active) beside = null;
+    publish({ tabs, active, beside });
+    for (const tab of clean) tab.dispose();
+  }
+  function finishArchive(board) {
+    const archived = board.archived === true;
+    const item = { id: board.id, name: board.name, project: board.project, revision: board.revision,
+      updatedAt: board.updatedAt, archived };
+    const boards = snap.boards.some(b => b.id === board.id)
+      ? snap.boards.map(b => b.id === board.id ? item : b) : [...snap.boards, item];
+    closeTargetTabs(board.id);
+    publish({ boards });
+    setLife({ busy: '', kind: '', pending: null, checked: false, issue: null,
+      notice: archived ? 'ArchivedNotice' : 'RestoredNotice' });
+    void reload();
+  }
+  function finishPurge(purged) {
+    if (!purged || typeof purged.id !== 'string') return;
+    closeTargetTabs(purged.id);
+    publish({ boards: snap.boards.filter(board => board.id !== purged.id) });
+    setLife({ busy: '', kind: '', pending: null, checked: false, issue: null, notice: 'DeletedNotice' });
+    void reload();
+  }
+  async function lifecycleAction(kind, id, value) {
+    if (disposed || !checkLifecycle(id)) return false;
+    const revision = latestRevision(id);
+    if (!revision) { setLife({ issue: { code: 'NOT_FOUND', message: '' }, notice: '' }); return false; }
+    const requestId = newId();
+    const request = kind === 'purge'
+      ? { action: 'purge', id, expectedRevision: revision, requestId, confirm: true }
+      : { action: 'archive', id, expectedRevision: revision, requestId, value: value === true };
+    const ctrl = lifeFlight = new AbortController();
+    setLife({ busy: kind === 'purge' ? 'purge' : 'archive', kind: kind === 'purge' ? 'purge' : (value === true ? 'archive' : 'restore'),
+      pending: requestId, checked: false, issue: null, notice: '' });
+    let success = false;
+    try {
+      const result = await api.studio(request, ctrl.signal);
+      if (ctrl.signal.aborted) return false;
+      if (kind === 'purge') {
+        if (!result?.purged || typeof result.purged.id !== 'string') {
+          throw Object.assign(Error('保存结果不明，请核对回执。'), { code: 'UNCERTAIN' });
+        }
+        finishPurge(result.purged);
+      } else {
+        if (!result || result.id !== id) throw Object.assign(Error('保存结果不明，请核对回执。'), { code: 'UNCERTAIN' });
+        finishArchive(result);
+      }
+      success = true;
+      return true;
+    } catch (e) {
+      if (ctrl.signal.aborted) return false;
+      const known = ['INVALID', 'CAPACITY', 'DENIED', 'NOT_FOUND', 'STALE', 'CANCELLED'].includes(e?.code);
+      setLife({ busy: '', issue: failure(e), ...(known ? { pending: null, checked: false } : { pending: requestId, checked: false }) });
+      if (known) {
+        if (['STALE', 'NOT_FOUND', 'DENIED', 'CANCELLED'].includes(e?.code)) {
+          for (const tab of tabsFor(id)) tab.set({ stale: true });
+        }
+        void reload();
+      }
+      return false;
+    } finally {
+      if (lifeFlight === ctrl) lifeFlight = null;
+      if (!success && life.busy) setLife({ busy: '' });
+    }
+  }
+  async function verifyLifecycle() {
+    if (disposed || !life.pending || life.busy) return;
+    const requestId = life.pending;
+    const ctrl = lifeFlight = new AbortController();
+    setLife({ busy: 'verify', issue: null });
+    let settled = false;
+    try {
+      const result = await api.studio({ action: 'receipt', requestId }, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      if (result?.board) { finishArchive(result.board); settled = true; }
+      else if (result?.purged) { finishPurge(result.purged); settled = true; }
+      else setLife({ busy: '', checked: true, issue: { code: 'NO_RECEIPT', message: '' } });
+      void reload();
+    } catch (e) {
+      if (!ctrl.signal.aborted) setLife({ busy: '', issue: failure(e), checked: true });
+    } finally {
+      if (lifeFlight === ctrl) lifeFlight = null;
+      if (!settled && life.busy) setLife({ busy: '' });
+    }
+  }
+  function abandonLifecycle() {
+    if (disposed || !life.pending || !life.checked || life.busy) return;
+    setLife({ pending: null, checked: false, issue: { code: 'STALE', message: '' }, notice: '' });
+    void reload();
   }
   const select = tab => publish({ active: tab?.key ?? null,
     beside: !tab ? null : tab.key === snap.beside ? snap.active : snap.beside });
@@ -61,6 +192,8 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
     unsubscribe = api.subscribe?.(() => {
       catalog?.abort();
       for (const tab of snap.tabs) tab.interrupt();
+      lifeFlight?.abort(); lifeFlight = null;
+      if (life.busy || life.pending) setLife({ busy: '', issue: { code: 'DISCONNECTED', message: '' }, notice: '' });
       publish({ loading: false, issue: { code: 'DISCONNECTED' } });
     });
     void reload();
@@ -211,7 +344,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       }
     }
     function write(request) {
-      if (flight || s.pending || s.stale || scenarioBusy(s) || !s.valid || closed || disposed) return;
+      if (flight || s.pending || s.stale || scenarioBusy(s) || !s.valid || closed || disposed || s.board?.archived === true) return;
       return call({ ...request, requestId: newId() }, board => {
         showBoard(board, 'Saved', request.action === 'edit');
         void reload();
@@ -336,7 +469,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         if (instance === s.instance && s.page === 'desk') set({ scenario: state });
       },
       applyScenario(instance, actions) {
-        if (!s.board || s.page !== 'desk' || instance !== s.instance || s.stale || isDirty(s)) throw Error('STALE');
+        if (!s.board || s.page !== 'desk' || instance !== s.instance || s.stale || isDirty(s) || s.board.archived === true) throw Error('STALE');
         if (!Array.isArray(actions) || actions.length < 1 || actions.length > 100 || actions.some(a => a.type !== 'edit')) throw Error('INVALID');
         const engine = createEngine(s.board.definition);
         let next = { data: s.data, ui: s.ui };
@@ -349,6 +482,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       },
       action(instance, action, next) {
         if (instance !== s.instance || s.busy || s.pending || s.stale || scenarioBusy(s)) throw Error('STALE');
+        if (s.board?.archived === true) throw Error('STALE');
         if (s.job?.status === 'ready') set({ trial: next.data });
         else if (s.page === 'desk' && s.board) {
           const last = s.changes.at(-1);
@@ -365,16 +499,23 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       resolve(id, option) { fresh({ resolutions: { ...s.resolutions, [id]: option }, trial: null }); },
       untrial() { fresh({ trial: null }); },
       edit() {
-        if (s.page === 'desk' && s.changes.length) return write({ action: 'edit', id: s.board.id, expectedRevision: s.board.revision, actions: s.changes });
+        if (s.page === 'desk' && s.changes.length && s.board.archived !== true) return write({ action: 'edit', id: s.board.id, expectedRevision: s.board.revision, actions: s.changes });
       },
       restore(revision) {
-        if (s.page === 'history' && s.form.snapshot?.revision === revision) return write({ action: 'restore', id: s.board.id,
+        if (s.page === 'history' && s.form.snapshot?.revision === revision && s.board.archived !== true && s.form.snapshot.archived !== true) return write({ action: 'restore', id: s.board.id,
           expectedRevision: s.board.revision, revision, confirm: true });
       },
       verify() {
         if (!s.pending) return;
-        return call({ action: 'receipt', requestId: s.pending }, ({ board }) => {
-          if (board) showBoard(board, 'Saved');
+        return call({ action: 'receipt', requestId: s.pending }, result => {
+          if (result?.board) showBoard(result.board, 'Saved');
+          else if (result?.purged) {
+            // The pending write was this purge; clear its local markers before
+            // closing the clean tab so deletion can never be mistaken for a
+            // dirty tab that must be kept open.
+            set({ pending: null, checked: false, busy: '' });
+            finishPurge(result.purged);
+          }
           else set({ issue: { code: 'NO_RECEIPT' }, checked: true });
           void reload();
         });
@@ -411,9 +552,13 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
   }
   return {
     connect, navigate, open, reload, select, compare, close, read: () => snap,
+    archive: (id, value = true) => lifecycleAction('archive', id, value),
+    restore: id => lifecycleAction('archive', id, false),
+    purge: id => lifecycleAction('purge', id),
+    verifyLifecycle, abandonLifecycle, checkLifecycle,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     dispose() {
-      disposed = true; catalog?.abort(); unsubscribe?.();
+      disposed = true; catalog?.abort(); lifeFlight?.abort(); unsubscribe?.();
       for (const tab of snap.tabs) tab.dispose();
       listeners.clear(); api.setDirty?.('studio:tabs', false);
     },

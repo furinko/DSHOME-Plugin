@@ -1,8 +1,10 @@
-import { previewRevision, readModule, readSource } from '../core/index.mjs';
+import { isArchived, previewRevision, readModule, readSource } from '../core/index.mjs';
+import { moduleArchiveBlock, modulePurgeBlock, purgeImpact } from '../core/lifecycle.mjs';
 import { templates } from '../apps/index.mjs';
 import { collectionTemplate } from '../apps/collection.mjs';
 import { collectionCommand, createCollection, rawValues } from './collection.mjs';
 import { canRetry, createQueue, exportDraft, sameStamp, session } from './drafts.mjs';
+import { createDialogs } from './dialogs.mjs';
 import { initial, location, move, newModule, projects, readable, sourceFor, split } from './model.mjs';
 import { createViews } from './views.mjs';
 import { translate, moduleZh, moduleEn } from './locale.mjs';
@@ -18,6 +20,7 @@ export function createDesk(React) {
     'aria-label': label, title: label, onClick, ...props }, icon && h('span', { 'aria-hidden': true }, icon), text && label);
   const View = createViews(React, button);
   const { Records, Form } = createCollection(React, button);
+  const { Dialog, PurgeConfirm } = createDialogs(React, button);
 
   function Recovery({ draft, t }) {
     const anchor = useRef(null);
@@ -30,22 +33,6 @@ export function createDesk(React) {
     return h(React.Fragment, null, h('small', null, t(draft.localLimit ? 'reduceHint' : 'recoverHint')),
       h('textarea', { rows: 9, 'aria-label': t('recover'), readOnly: true, value: text, onFocus: e => e.target.select() }),
       h('a', { ref: anchor, download: `whale-${draft.key}-draft.json` }, t('download')));
-  }
-
-  function Dialog({ title, close, children, t }) {
-    const ref = useRef(null);
-    useLayoutEffect(() => {
-      const node = ref.current;
-      node.showModal();
-      return () => node.close();
-    }, []);
-    return h('dialog', { ref, 'aria-label': title, onCancel: e => { e.preventDefault(); close(); },
-      onKeyDown: e => {
-        e.stopPropagation();
-        if ((e.ctrlKey || e.metaKey) && ['k', 's'].includes(e.key.toLowerCase())) e.preventDefault();
-      },
-      onClick: e => { if (e.target === ref.current) close(); } }, h('div', { className: 'whm-form whm-pad' },
-      h('div', { className: 'whm-row' }, h('strong', null, title), button(t('close'), '×', close)), children));
   }
 
   function Binding({ project, parent, options, t, bind }) {
@@ -113,9 +100,19 @@ export function createDesk(React) {
     const project = board.project ?? space?.project ?? '';
     const focus = modules.find(m => m.key === store.focus);
     const close = () => show(null);
-    const ask = (prompt, run) => show({ kind: 'confirm', prompt, run });
+    const ask = (prompt, run, danger = true) => show({ kind: 'confirm', prompt, run, danger });
     const modal = (kind, module) => show({ kind, module });
     const report = e => setError(e.message || String(e));
+    const frozen = isArchived(state, board);
+    const dirtyNow = () => !!store.form || store.drafts.size > 0 || !!store.saving || !!api.isDirty?.(`modules:${boardId}`);
+    const blockText = block => {
+      if (!block) return '';
+      if (block.code === 'dirty') return t('dirtyBlocked');
+      if (block.code === 'source') return `${t('sourceBlocked')} ${block.key}`;
+      return t(block.code === 'boardArchived' ? 'archivedBlocked' : block.code === 'last' ? 'lastBlocked' :
+        block.code === 'limit' ? 'limitBlocked' : block.code === 'dependency' ? 'dependencyBlocked' : 'missingBlocked');
+    };
+    const withDirty = block => block || (dirtyNow() ? { code: 'dirty' } : null);
     function editRecord(form) {
       store.form = form;
       api.setDirty?.(`record:${boardId}`, !!form);
@@ -139,6 +136,23 @@ export function createDesk(React) {
       if (busy) return;
       close(); setBusy(true); setError('');
       try { await queue.flush(); await action(); } catch (e) { report(e); } finally { setBusy(false); }
+    }
+    // Lifecycle actions never auto-save or discard drafts. Callers have
+    // already checked the read-only dirty guard; a failure leaves the draft
+    // and reports through the desk alert/notice.
+    async function direct(command, keepDialog = false) {
+      if (busy) return;
+      if (!keepDialog) close();
+      setBusy(true); setError('');
+      try {
+        const next = await dispatch(command);
+        if (next?.revision > live.current.state.revision) live.current.state = next;
+        close();
+        store.refresh?.();
+      } catch (e) {
+        if (keepDialog) close();
+        report(e);
+      } finally { setBusy(false); store.refresh?.(); }
     }
     const command = cmd => afterSave(() => dispatch({ ...cmd, boardId }));
     const revise = list => command({ type: 'revise', app: { ...board.app, modules: list } });
@@ -230,6 +244,9 @@ export function createDesk(React) {
       const dependents = modules.some(item => item.config?.source === m.key);
       const sourceKind = { editor: 'chapters', chart: 'params' }[m.kind];
       const instance = board.instances.find(v => v.key === m.key);
+      const archiveBlock = withDirty(moduleArchiveBlock(state, board, m.key));
+      const purgeBlock = withDirty(modulePurgeBlock(state, board, m.key));
+      const archiveReason = blockText(archiveBlock), purgeReason = blockText(purgeBlock);
       return h(React.Fragment, null, h(Binding, { project: instance.project, parent: project, options: projects(state), t, bind: p => bind(m, p) }),
         sourceKind && h('label', null, t('source'), h('select', { value: m.config?.source || '', onChange: e => {
           const next = { ...m };
@@ -242,8 +259,18 @@ export function createDesk(React) {
           `${item.title} · ${item.key} · ${snapshots.get(item.key).project || t('none')}`))), h('small', null, t('linkHint'))),
         h('div', { className: 'whm-actions' }, button(t('previous'), '‹', () => reorder(i, i - 1), { text: true, disabled: !i }),
           button(t('next'), '›', () => reorder(i, i + 1), { text: true, disabled: i === modules.length - 1 })),
-        dependents && h('small', null, t('required')), button(t('remove'), '−', () => ask(t('removeHint'), () => revise(modules.filter(v => v !== m))),
-          { text: true, disabled: modules.length === 1 || dependents, className: 'whm-danger' }));
+        dependents && h('small', null, t('required')),
+        h('div', { className: 'whm-actions' },
+          button(t('archiveModule'), '−', () => {
+            if (archiveBlock) return;
+            ask(t('archiveModuleHint'), () => direct({ type: 'archiveModule', boardId, key: m.key, value: true }), false);
+          }, { text: true, disabled: !!archiveBlock, title: archiveReason || undefined }),
+          button(t('purgeModule'), '×', () => {
+            if (purgeBlock) return;
+            show({ kind: 'purge', module: m, acknowledged: false });
+          }, { text: true, className: 'whm-danger', disabled: !!purgeBlock, title: purgeReason || undefined })),
+        archiveReason && h('small', { role: 'note' }, archiveReason),
+        purgeReason && purgeReason !== archiveReason && h('small', { role: 'note' }, purgeReason));
     }
     function popup() {
       if (!active) return null;
@@ -263,7 +290,23 @@ export function createDesk(React) {
       if (kind === 'settings' && current) content = menu(current);
       if (kind === 'boardProject') content = h(Binding, { project: board.project, parent: space?.project, options: projects(state), t, bind: p => bind(null, p) });
       if (kind === 'confirm') content = h(React.Fragment, null, h('p', null, prompt), h('div', { className: 'whm-actions' },
-        button(t('cancel'), '', close, { text: true }), button(t('confirm'), '', () => { close(); run(); }, { text: true, className: 'whm-danger' })));
+        button(t('cancel'), '', close, { text: true, disabled: busy }),
+        button(t('confirm'), '', () => { if (!busy) { close(); run(); } }, { text: true, disabled: busy,
+          className: dialog.danger === false ? 'whm-accent' : 'whm-danger' })));
+      if (kind === 'purge' && current) {
+        const impact = purgeImpact(state, { kind: 'module', boardId, key: current.key });
+        const body = t('purgeBody').replace('{T}', current.title)
+          .replace('{P}', String(impact ? impact.instances : t('all'))).replace('{H}', String(impact ? impact.history : t('all')));
+        const cancel = () => { if (!busy && !store.recordBusy) close(); };
+        const setAcknowledged = value => {
+          if (!busy && !store.recordBusy) show({ ...dialog, acknowledged: !!value });
+        };
+        return h(Dialog, { key: `purge:${current.key}`, title: `${t('purgeTitle')} · ${current.title}`, close: cancel, t,
+          describedBy: 'whm-purge-body', alert: true, closeDisabled: busy || store.recordBusy },
+        h(PurgeConfirm, { body, busy: busy || store.recordBusy, cancel, acknowledged: !!dialog.acknowledged, setAcknowledged,
+          confirm: () => { if (!busy && !store.recordBusy) direct({ type: 'purge', target: { kind: 'module', boardId, key: current.key } }, true); },
+          t }));
+      }
       if (kind === 'add') content = h(React.Fragment, null, h('small', null, t('addHint')),
         Object.keys(symbols).filter(k => !['custom', 'collection'].includes(k)).map(k => button(t(k), symbols[k], () => add(k), { key: k, text: true })),
         [...templates(), collectionTemplate()].flatMap(app => app.modules.filter(m => ['custom', 'collection'].includes(m.kind)).map(m => button(m.title, symbols[m.kind],

@@ -30,7 +30,8 @@ export function same(a, b) {
   return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && same(a[k], b[k]));
 }
 export const text = (x, size = 512) => typeof x === 'string' && x.length > 0 && x.length <= size && !/[\x00-\x1f\x7f]/.test(x);
-export const summary = ({ id, name, project, revision, updatedAt }) => ({ id, name, project, revision, updatedAt });
+export const summary = ({ id, name, project, revision, updatedAt, archived }) =>
+  ({ id, name, project, revision, updatedAt, archived: archived === true });
 export function validProject(project) {
   check(project === '' || (text(project) && project.trim().length > 0), '项目名须为短文本。');
 }
@@ -101,6 +102,8 @@ export function ensureBoard(board) {
   guardJson(board);
   validProject(board.project);
   check(board.name === board.definition.name);
+  board.archived = board.archived ?? false;
+  check(typeof board.archived === 'boolean', '工作台归档状态无效。');
   engine(() => {
     validateDefinition(board.definition);
     validateData(board.definition, board.base);

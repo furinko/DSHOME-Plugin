@@ -1,9 +1,27 @@
 // One writer per plugin API, not per tab or React mount. Never replay a lost receipt.
+import { isArchived } from '../core/index.mjs';
+
 const sessions = new WeakMap();
 
 export function centerSession(api) {
   if (!sessions.has(api)) sessions.set(api, createSession(api));
   return sessions.get(api);
+}
+
+// Shared lifecycle execution: dirty check first (read-only), then one atomic
+// command, then the UI settlement. Extracted so tests can drive the exact
+// path without rendering React.
+export async function lifecycleAction({ session, update, command, ids, notice, guardDirty = true,
+  after = 'close', boardId, home, t }) {
+  if (guardDirty && session.blockedByDrafts(ids)) throw Error(t('DirtyBlocked'));
+  const next = await session.dispatch(command);
+  if (after === 'manage') update({ sheet: { kind: 'Manage', boardId }, error: '', notice });
+  else if (after === 'keep') update({ error: '', notice });
+  else {
+    for (const id of ids) session.local.focus.delete(id);
+    update({ sheet: null, error: '', notice, home: !next.active || home });
+  }
+  return next;
 }
 
 export function createSession(api) {
@@ -145,13 +163,24 @@ export function createSession(api) {
     // A read-only projection for navigation; never put v3 rows into the v1 catalog.
     onCatalog(boards, currentId, openedIds = [currentId]) {
       const opened = new Set(openedIds);
-      const studioBoards = boards.map(({ id, name, project, revision }) => ({ id, name, project, revision, open: opened.has(id) }));
+      // Archived Studio boards live only inside Studio's own archive shelf;
+      // the hub rail and cards must never list them, even if a callback still
+      // includes the flag.
+      const studioBoards = boards.filter(board => !board.archived)
+        .map(({ id, name, project, revision }) => ({ id, name, project, revision, open: opened.has(id) }));
       update({ studioBoards, studioCurrent: currentId });
     },
     attempt, run, update, view: () => local.ui,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     read: () => snapshot,
     dismiss() { if (!snapshot.blocked) publish({ issue: '' }); },
+    // Read-only dirty check for archive/purge guards. Never flushes, saves or
+    // discards drafts; callers block the dangerous action and ask the user to
+    // save or discard first.
+    blockedByDrafts(ids = []) {
+      if (snapshot.pending > 0 || snapshot.blocked || snapshot.loading) return true;
+      return [...new Set(ids)].some(id => api.isDirty?.(`modules:${id}`) || api.isDirty?.(`record:${id}`));
+    },
     registerFlush(id, fn) {
       flushers.set(id, fn);
       return () => { if (flushers.get(id) === fn) flushers.delete(id); };
@@ -176,7 +205,8 @@ export function createSession(api) {
 const studioPrefix = 'studio:'; // legacy board IDs are b[1-9][0-9]*
 export function findStudioBoards(boards, query) {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/);
-  return boards.filter(({ name, id, project, revision }) => {
+  return boards.filter(({ name, id, project, revision, archived }) => {
+    if (archived) return false;
     const title = [name, id, project, revision && `v${revision}`].join(' ').toLocaleLowerCase();
     return terms.every(term => title.includes(term));
   });
@@ -220,7 +250,7 @@ export function navigationState(session) {
     async onOpen(boardId) {
       if (typeof boardId === 'string' && boardId.startsWith(studioPrefix)) return openStudio(boardId.slice(studioPrefix.length));
       const { state: current, blocked, loading } = session.read();
-      if (disabled() || blocked || loading || !current?.boards.some(b => b.id === boardId && !b.archived)) return false;
+      if (disabled() || blocked || loading || !current?.boards.some(b => b.id === boardId && !isArchived(current, b))) return false;
       return session.run(async () => {
         if (current.active && current.active !== boardId) await session.flush([current.active]);
         await session.dispatch({ type: 'open', boardId });
@@ -234,8 +264,14 @@ export function boardsFor(state, group, query = '') {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/);
   const spaces = new Map(state.spaces.map(s => [s.id, s]));
   return state.boards.filter(board => {
-    if (board.archived !== (group === 'archive')) return false;
     const space = spaces.get(board.spaceId);
+    const archived = isArchived(state, board);
+    if (group === 'archive') {
+      // An archived space is shown once as a space entry, never as its
+      // members. Individually archived boards outside archived spaces (also
+      // when the space itself is still active) stay listable here.
+      if (!archived || space?.archived === true) return false;
+    } else if (archived) return false;
     if (group === 'favorites' && !board.favorite || group === 'solo' && space ||
         group === 'spaces' && space?.boardId !== board.id || group === 'open' && !state.open.includes(board.id)) return false;
     const title = [board.id, board.name, board.project, space?.name, space?.project,
@@ -244,9 +280,22 @@ export function boardsFor(state, group, query = '') {
   });
 }
 
+// Archived spaces are listed once each in the Archive group; their members
+// (root and children) are represented by that single entry, not expanded.
+export function archivedSpaces(state, query = '') {
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/);
+  return state.spaces.filter(space => {
+    if (space.archived !== true) return false;
+    const members = state.boards.filter(board => board.spaceId === space.id);
+    const title = [space.id, space.name, space.project, ...members.flatMap(board => [board.name, board.id])]
+      .filter(Boolean).join(' ').toLocaleLowerCase();
+    return terms.every(term => title.includes(term));
+  });
+}
+
 export function recentBoards(state) {
   const entries = Array.isArray(state.prefs.recent) ? state.prefs.recent : [];
-  const live = new Map(state.boards.filter(b => !b.archived).map(b => [b.id, b]));
+  const live = new Map(state.boards.filter(b => !isArchived(state, b)).map(b => [b.id, b]));
   // No invented chronology for older states that have no activity log.
   return [...new Set(entries.length ? entries : [state.active])].map(id => live.get(id)).filter(Boolean).slice(0, 6);
 }
@@ -254,7 +303,7 @@ export function recentBoards(state) {
 export function assistantAvailable(state, sheet) {
   if (sheet?.kind !== 'Assistant' || !state.open.includes(sheet.boardId)) return false;
   const board = state.boards.find(b => b.id === sheet.boardId);
-  return !!board && !board.archived && (!sheet.moduleKey || board.app.modules.some(m => m.key === sheet.moduleKey));
+  return !!board && !isArchived(state, board) && (!sheet.moduleKey || board.app.modules.some(m => m.key === sheet.moduleKey));
 }
 
 // Distinct source boards may share keys. A group is consumed atomically so the
@@ -269,7 +318,7 @@ export function pickModules(selections, board, key, checked) {
 
 export function stalePreview(draft, state) {
   const board = state.boards.find(b => b.id === draft.boardId);
-  return draft.type === 'revise' && (!board || draft.version !== board.version || board.archived);
+  return draft.type === 'revise' && (!board || draft.version !== board.version || isArchived(state, board));
 }
 
 export function previewCommand(draft, app, state) {

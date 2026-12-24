@@ -3,14 +3,18 @@ import { digest, transaction } from './pages.mjs';
 import { check, editData, ensureBoard, guardJson, MIB, parseDraft, record, revisionOf, summary, validProject } from './model.mjs';
 import { refresh } from './refresh.mjs';
 import { scenarios } from './scenarios.mjs';
+import { STUDIO_LIFECYCLE_ACTIONS } from './resolve.mjs';
 export { prepareRevision } from './model.mjs';
 
 const reads = ['list', 'get', 'history', 'previewRefresh', 'receipt'];
-const writes = ['create', 'revise', 'edit', 'refresh', 'restore'];
+const writes = ['create', 'revise', 'edit', 'refresh', 'restore', ...STUDIO_LIFECYCLE_ACTIONS];
 const experiments = ['scenarios', 'saveScenario', 'deleteScenario'];
+const experimentWrites = ['saveScenario', 'deleteScenario'];
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const stale = '工作台已更新，请先核对当前版本，不能覆盖旧草稿。';
 const absent = '未找到相应的工作台或历史版本。';
+const archivedMessage = '工作台已归档，只读。请先恢复（取消归档）后再修改。';
+const archivedRestore = '不能通过历史版本恢复已归档的工作台；请先取消归档。';
 const requestKey = id => typeof id === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(id);
 function signature(request) {
   // A re-encoded request may have a different property order after transport.
@@ -29,23 +33,37 @@ function dispatch(request, entries, load, publish, session) {
   if (action === 'receipt' || writes.includes(action)) {
     check(requestKey(requestId), '请提供有效操作 ID。');
     const prior = entries.find(e => e.requestId === requestId);
-    if (action === 'receipt') return prior ? load(prior) : null;
+    const tomb = session.purges().find(item => item.requestId === requestId);
+    if (action === 'receipt') {
+      if (prior) return load(prior);
+      if (tomb) return { board: null,
+        purged: { id: tomb.id, revision: tomb.revision, updatedAt: tomb.updatedAt },
+        cleanup: session.cleanupPending(tomb.id) ? 'pending' : 'done' };
+      return null;
+    }
     hash = signature(request);
     if (prior) {
       check(prior.digest === hash, '此操作 ID 已用于其他提交，请核对回执。', 'STALE');
       return load(prior);
+    }
+    if (tomb) {
+      check(tomb.digest === hash, '此操作 ID 已用于其他提交，请核对回执。', 'STALE');
+      return { purged: { id: tomb.id, revision: tomb.revision, updatedAt: tomb.updatedAt } };
     }
   }
   let board;
   if (action === 'create') {
     const draft = parseDraft(request.draft), project = request.project ?? '';
     validProject(project);
-    board = { ...draft, id: randomUUID(), project, revision: 0, base: structuredClone(draft.data) };
+    board = { ...draft, id: randomUUID(), project, revision: 0, base: structuredClone(draft.data), archived: false };
   } else {
     const history = entries.filter(e => e.id === id);
     check(history.length, absent, 'NOT_FOUND');
     const latest = history.at(-1);
-    if (experiments.includes(action)) return scenarios(request, latest, load, session);
+    if (experiments.includes(action)) {
+      if (action !== 'scenarios' && load(latest).archived === true) check(false, archivedMessage, 'INVALID');
+      return scenarios(request, latest, load, session);
+    }
     const historical = revision => {
       check(positive(revision));
       const entry = history[revision - 1];
@@ -55,13 +73,27 @@ function dispatch(request, entries, load, publish, session) {
     if (action === 'history') return history.reverse().map(summary);
     if (action === 'get') return request.revision === undefined ? load(latest) : historical(request.revision);
     check(positive(expectedRevision) && expectedRevision === latest.revision, stale, 'STALE');
-    if (action === 'restore') board = { ...historical(request.revision), revision: expectedRevision };
-    else {
-      const current = load(latest);
-      if (action === 'previewRefresh') return refresh(current, request.draft, undefined, true);
-      if (action === 'refresh') board = refresh(current, request.draft, request.resolutions, false);
-      if (action === 'edit') board = { ...current, data: editData(current, request.actions) };
-      if (action === 'revise') board = { ...current, ...revisionOf(current, request.draft) };
+    if (action === 'purge') {
+      check(request.confirm === true, '彻底删除需要明确确认。', 'DENIED');
+      return session.purge({ id, requestId, digest: hash, revision: latest.revision, updatedAt: Date.now(), entries: history });
+    }
+    const current = load(latest);
+    if (action === 'archive') {
+      // Archive and restore (archive value:false) both publish a lifecycle
+      // revision. Content fields are copied verbatim; chunks stay shared.
+      check(typeof request.value === 'boolean', '归档状态无效。');
+      board = { ...current, archived: request.value };
+    } else {
+      if (action !== 'previewRefresh') check(current.archived !== true, archivedMessage, 'INVALID');
+      if (action === 'restore') {
+        const target = historical(request.revision);
+        check(target.archived !== true, archivedRestore, 'INVALID');
+        board = { ...target, revision: expectedRevision };
+      } else if (action === 'previewRefresh') {
+        return refresh(current, request.draft, undefined, true);
+      } else if (action === 'refresh') board = refresh(current, request.draft, request.resolutions, false);
+      else if (action === 'edit') board = { ...current, data: editData(current, request.actions) };
+      else if (action === 'revise') board = { ...current, ...revisionOf(current, request.draft) };
     }
   }
   board.name = board.definition.name;
@@ -88,8 +120,9 @@ export function createStore(facility) {
       guardJson(input, 40 * MIB);
       check(record(input) && (reads.includes(input.action) || writes.includes(input.action) || experiments.includes(input.action)));
       const request = structuredClone(input);
+      const isWrite = writes.includes(request.action) || experimentWrites.includes(request.action);
       const previous = queues.get(facility) ?? Promise.resolve();
-      const task = previous.then(() => transaction(facility, active, (...args) => dispatch(request, ...args)));
+      const task = previous.then(() => transaction(facility, active, (...args) => dispatch(request, ...args), { write: isWrite }));
       tail = task.then(() => {}, () => {});
       queues.set(facility, tail);
       return task;

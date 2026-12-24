@@ -2,6 +2,7 @@ import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-
 import { z } from 'zod';
 import { MIB, isRecord } from '../../whale/data.mjs';
 import { assertData, validateState } from './core/index.mjs';
+import { STUDIO_WRITE_ACTIONS } from './studio/store/resolve.mjs';
 
 export const service = 'dshomePlatform';
 const packageName = 'dshome-whale-platform';
@@ -15,7 +16,9 @@ const record = (limit, check = () => true) => z.custom(value => {
 });
 const data = record(MIB);
 const studioRequest = record(8 * MIB, value => Object.hasOwn(value, 'action') && typeof value.action === 'string' && /^[a-z][a-zA-Z]{0,63}$/.test(value.action));
-const studioWrites = new Set(['confirm', 'edit', 'restore', 'saveScenario', 'deleteScenario']);
+// Keep in lockstep with store write routing and the Host controller's
+// uncertain-write classification (one shared vocabulary).
+const studioWrites = new Set(STUDIO_WRITE_ACTIONS);
 export const isStudioWrite = request => request.action === 'studio' && studioWrites.has(request.request.action);
 export const studioCode = z.enum(['INVALID', 'UNAVAILABLE', 'DENIED', 'STALE', 'CANCELLED', 'NOT_FOUND', 'FAILED', 'CAPACITY', 'UNCERTAIN']);
 export const stateSchema = z.custom(value => {

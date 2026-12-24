@@ -110,31 +110,42 @@ export function preview(React, ui) {
   function Desk({ x }) {
     const { t, tab, s, session } = x, { board } = s;
     if (!board) return s.busy ? null : btn(t('Reread'), tab.load);
+    const archived = board.archived === true;
     const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s);
     const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
       parts: [{ id: board.id, revision: board.revision, views: board.definition.views, keys: board.definition.views.map(v => v.key) }] });
     return stack(row(heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
-      dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset)),
-      btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'primary')),
-    dirty && note(t('UnsavedHint')), !s.valid && note(t('Invalid')),
-    row(btn(t('Modify'), () => tab.begin('create'), locked),
-      btn(t('Edit'), () => tab.begin('manual', { definition: board.definition }), locked),
-      canBind(board) && btn(t('Bind'), () => tab.begin('bind'), locked),
-      !!Object.keys(board.bindings || {}).length && btn(t('Refresh'), () => tab.begin('refresh'), locked),
-      btn(t('Share'), tab.share, locked), btn(t('SaveAs'), copy, locked), btn(t('History'), tab.history, locked),
-      btn(t('Reread'), () => dirty ? x.ask('Reread', tab.load) : tab.load(), scenarioBusy(s), 'plain')),
+      archived && btn(t('RestoreAction'), () => { if (session.checkLifecycle(board.id)) void session.restore(board.id); }, !!s.busy || !!s.pending, 'primary'),
+      !archived && btn(t('ArchiveWorkbench'), () => x.askLifecycle({ kind: 'archive', id: board.id, name: board.name, archived: false }), !!s.busy || !!s.pending),
+      btn(t('PurgeAction'), () => x.askLifecycle({ kind: 'purge', id: board.id, name: board.name }), !!s.busy || !!s.pending, 'danger'),
+      !archived && dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset)),
+      !archived && btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'primary')),
+    archived && note(t('ArchivedReadOnly')),
+    !archived && dirty && note(t('UnsavedHint')), !archived && !s.valid && note(t('Invalid')),
+    archived
+      ? row(btn(t('History'), tab.history, locked), btn(t('Share'), tab.share, locked),
+        btn(t('Reread'), () => dirty ? x.ask('Reread', tab.load) : tab.load(), scenarioBusy(s), 'plain'))
+      : row(btn(t('Modify'), () => tab.begin('create'), locked),
+        btn(t('Edit'), () => tab.begin('manual', { definition: board.definition }), locked),
+        canBind(board) && btn(t('Bind'), () => tab.begin('bind'), locked),
+        !!Object.keys(board.bindings || {}).length && btn(t('Refresh'), () => tab.begin('refresh'), locked),
+        btn(t('Share'), tab.share, locked), btn(t('SaveAs'), copy, locked), btn(t('History'), tab.history, locked),
+        btn(t('Reread'), () => dirty ? x.ask('Reread', tab.load) : tab.load(), scenarioBusy(s), 'plain')),
     scenarioBusy(s) && note(t('ScenarioBusy')),
-    h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
+    archived && note(t('ArchivedScenariosNote')),
+    !archived && h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
       run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending,
       onChange: next => tab.scenario(s.instance, next), onApply: actions => tab.applyScenario(s.instance, actions) }),
-    h(Facts, { draft: board, t }), h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true }));
+    h(Facts, { draft: board, t }), h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived }));
   }
   function History({ x }) {
     const { t, s, tab } = x, { snapshot, history } = s.form;
+    const archived = s.board?.archived === true;
     return stack(heading(t('History')), note(t('HistoryHint')),
-      row(...(history || []).map(b => btn(caption(b), () => tab.inspect(b.revision), false, '', { 'aria-pressed': b.revision === snapshot?.revision }))),
+      row(...(history || []).map(b => btn(caption(b) + (b.archived ? ` · ${t('ArchivedLabel')}` : ''), () => tab.inspect(b.revision), false, '', { 'aria-pressed': b.revision === snapshot?.revision }))),
       snapshot && stack(row(h('strong', null, `${t('Snapshot')} · v${snapshot.revision}`), box('grow'),
-        btn(t('Restore'), () => tab.restore(snapshot.revision), s.stale || snapshot.revision === s.board.revision, 'primary')),
+        btn(t('Restore'), () => tab.restore(snapshot.revision), s.stale || snapshot.revision === s.board.revision || archived || snapshot.archived === true, 'primary')),
+      (archived || snapshot.archived === true) && box('flag', t('ArchivedRestoreBlocked')),
       h(Facts, { draft: snapshot, old: s.board.definition, t }),
       h(Canvas, { x, draft: snapshot, data: snapshot.data, baseline: snapshot.base, readOnly: true })));
   }

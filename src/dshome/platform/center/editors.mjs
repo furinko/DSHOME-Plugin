@@ -1,6 +1,6 @@
 import { composeApp, exportPackage, importPackage, parseApp, templates, validateApp } from '../apps/index.mjs';
 import { collectionTemplate } from '../apps/collection.mjs';
-import { previewRevision } from '../core/index.mjs';
+import { isArchived, previewRevision } from '../core/index.mjs';
 import { boardsFor, pickModules, previewCommand, stalePreview } from './session.mjs';
 
 export function revisionImpact(board, app) {
@@ -70,7 +70,8 @@ export function createEditors(React, ui) {
       try { impact = revisionImpact(board, app); } catch (error) { invalid = error.message; }
     }
     const caution = impact && (impact.reset.length || impact.removed.length);
-    const spaces = state.spaces.filter(s => state.boards.some(b => b.id === s.boardId && !b.archived));
+    const spaces = state.spaces.filter(s => !s.archived &&
+      state.boards.some(b => b.id === s.boardId && !isArchived(state, b)));
     return el('div', 'stack', h(Cover, { app }), field(t('Name'), input(app.name, name => patch({ name }), { maxLength: 80, 'data-whale-focus': 'name' })),
       type === 'create' && field(t('Position'), select(sheet.spaceId || '', [['', t('Solo')], ...spaces.map(s => [s.id, s.name])], spaceId => amend({ spaceId }))),
       ['create', 'createSpace'].includes(type) && h(Project, { t, state, label: t(type === 'create' ? 'BoardProject' : 'SpaceProject'), value: sheet.project, change: project => amend({ project }) }),

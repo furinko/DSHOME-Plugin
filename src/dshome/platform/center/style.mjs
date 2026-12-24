@@ -11,6 +11,8 @@ export const css = `
 .whc-root .whc-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--whc-ink)}
 .whc-root .whc-btn:is([aria-pressed=true],.primary){background:var(--whc-tint);color:var(--whc-blue);border-color:color-mix(in srgb,var(--whc-blue) 28%,transparent);font-weight:650}
 .whc-root .whc-btn.primary{min-height:39px;padding-inline:17px}.whc-root .whc-btn.primary:hover{border-color:var(--whc-blue)}
+.whc-root .whc-btn.danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent)}
+.whc-root .whc-btn.danger:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);color:var(--dsw-alias-state-error-primary)}
 .whc-root .whc-btn:disabled{cursor:not-allowed;opacity:.5}.whc-root :is(.whc-btn,.whc-input,summary):focus-visible{outline:2px solid var(--whc-blue);outline-offset:2px}
 .whc-root .whc-input{flex:1;min-width:110px}.whc-root textarea.whc-input{width:100%;resize:vertical;flex:none}.whc-root input[type=checkbox]{accent-color:var(--whc-blue)}
 .whc-stack,.whc-canvas,.whc-prompt,.whc-list{display:flex;flex-direction:column;gap:14px}.whc-grow{flex:1}.whc-row,.whc-bar,.whc-nav,.whc-tab,.whc-tabs,.whc-module,.whc-project,.whc-status,.whc-check,.whc-cap{display:flex;align-items:center;gap:8px}

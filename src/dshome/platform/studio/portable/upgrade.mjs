@@ -1,4 +1,4 @@
-import { readBoard, readModule, validateState } from '../../core/index.mjs';
+import { isArchived, readBoard, readModule, validateState } from '../../core/index.mjs';
 import { calculate } from '../../apps/index.mjs';
 import { initial, readable, scales } from '../../modules/model.mjs';
 import { evaluate, validateData, validateDefinition } from '../engine/index.mjs';
@@ -143,7 +143,7 @@ function convert(module, old, table, out, saved) {
 export function previewUpgrade(state, boardId) {
   validateState(state);
   const board = state.boards.find(b => b.id === boardId);
-  if (!board || board.archived) throw Error('请先打开或恢复待升级的旧工作台');
+  if (!board || isArchived(state, board)) throw Error('请先打开或恢复待升级的旧工作台');
   const {project} = readBoard(state,boardId);
   const out = {tables:[], views:[], actions:[], data:{}, mappings:[], compare:[], warnings:[
     '仅复制当前有效项目分区的已保存内容；不改原台，不复制版本历史、其他分区、助手授权或编辑现场。',

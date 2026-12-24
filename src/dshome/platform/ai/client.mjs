@@ -1,4 +1,5 @@
 import { validateApp } from '../apps/index.mjs';
+import { isArchived } from '../core/model.mjs';
 import { excerpt, identity, maxSteps, recipe, scopeOf, snapshot } from './route.mjs';
 
 const labels = {
@@ -37,7 +38,7 @@ export async function designApp(api, prompt, { provider, model, signal } = {}) {
 function choices(state, from) {
   const project = scopeOf(state, from).project, out = new Map();
   for (const board of state.boards) {
-    if (board.archived || !state.open.includes(board.id)) continue;
+    if (isArchived(state, board) || !state.open.includes(board.id)) continue;
     for (const item of [null, ...board.app.modules]) {
       if (item?.config?.source) continue;
       const point = item ? { boardId: board.id, key: item.key } : { boardId: board.id };
@@ -53,7 +54,7 @@ function choices(state, from) {
 // do not trust the board object captured when the user opened the sheet.
 export function assistantTarget(state, boardId, moduleKey) {
   const board = state.boards.find(item => item.id === boardId);
-  if (!board || board.archived || !state.open.includes(board.id) ||
+  if (!board || isArchived(state, board) || !state.open.includes(board.id) ||
       (moduleKey && !board.app.modules.some(item => item.key === moduleKey && !item.config?.source))) return null;
   const point = moduleKey ? { boardId, key: moduleKey } : { boardId };
   return { board, key: `${identity(point)}:${scopeOf(state, point).epoch}` };

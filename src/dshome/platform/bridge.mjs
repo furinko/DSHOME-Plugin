@@ -111,6 +111,7 @@ export function createApi(ctx, t = (_key, fallback) => fallback) {
       }
     },
     setDirty(key, value) { if (!closed && value) dirty.add(key); else dirty.delete(key); },
+    isDirty(key) { return !closed && dirty.has(key); },
     subscribe(callback) { if (!closed) listeners.add(callback); return () => listeners.delete(callback); },
   });
   return { api, bind, hasUnsaved: () => !!(writing || studioWrites || dirty.size || blocked === 'uncertain'),

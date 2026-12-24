@@ -2,6 +2,9 @@ import { createJobs } from './jobs.mjs';
 import { parse, check, bytes, failure } from './requests.mjs';
 import { validated } from './drafts.mjs';
 import { createPreflight } from './preflight.mjs';
+import { STUDIO_WRITE_ACTIONS } from '../store/resolve.mjs';
+
+const busyMessage = '该工作台有进行中的制作草案，请先停止或确认后再归档/删除。';
 
 // Kept separate from the import boundary so a synthetic port cannot be supplied
 // by a client, the model or an imported package.
@@ -21,10 +24,22 @@ export function createController(ports, options) {
     switch (r.action) {
       case 'preflight': return probe.run(r, access);
       case 'list': case 'history': return { boards:await store.run(r, authorized) };
-      case 'receipt': return { board:await store.run(r, authorized) };
+      case 'receipt': {
+        const value = await store.run(r, authorized);
+        return value && Object.hasOwn(value, 'purged') ? value : { board:value };
+      }
       case 'restore': {
         const { confirm, ...command } = r;
         return store.run(command, authorized);
+      }
+      case 'archive':
+        check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
+        return store.run(r, authorized);
+      case 'purge': {
+        check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
+        const outcome = await store.run(r, authorized);
+        jobs.dropTarget(r.id);
+        return outcome;
       }
       case 'scenarios': case 'saveScenario': case 'deleteScenario':
       case 'edit': case 'get': return store.run(r, authorized);
@@ -49,7 +64,7 @@ export function createController(ports, options) {
       check(authorized(), 'DENIED');
       const r = parse(request);
       const result = await dispatch(r, {authorized, owner, signal, peer});
-      const writing = ['edit','restore','confirm','saveScenario','deleteScenario'].includes(r.action);
+      const writing = STUDIO_WRITE_ACTIONS.includes(r.action);
       if (!authorized()) {
         // A task that never delivered its ticket must not outlive the caller.
         if (result?.jobId && !r.jobId && !peer?.aborted) {
@@ -69,5 +84,8 @@ export function createController(ports, options) {
     return shutdown;
   }
   function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); }
-  return { run, revoke, dispose };
+  function cancelLegacy(ids) {
+    try { jobs.cancelLegacy(ids); } catch { /* best-effort memory cleanup only */ }
+  }
+  return { run, revoke, dispose, cancelLegacy };
 }

@@ -7,6 +7,13 @@ const timeout = 300_000, expiry = 1_800_000;
 const leaseMs = 90_000;
 const background = new Set(['start','refresh','bind']);
 const inactive = job => ['failed','stopped','committed'].includes(job.status);
+const archivedMessage = '工作台已归档，只读。请先恢复（取消归档）后再修改。';
+function referencesBoard(job, id) {
+  const input = job.input;
+  return input?.id === id ||
+    (input?.action === 'compose' && Array.isArray(input.selections) && input.selections.some(part => part.id === id)) ||
+    job.board?.id === id || job.boardId === id;
+}
 function forget(job) {
   clearTimeout(job.timer);
   clearInterval(job.monitor);
@@ -88,6 +95,7 @@ async function make(job, ports, load) {
   if (r.id) {
     const board = await load(r.id, r.expectedRevision);
     assertLive(job);
+    check(board.archived !== true, 'INVALID', archivedMessage);
     job.board = board;
   }
   assertLive(job);
@@ -206,7 +214,10 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       if (background.has(r.action)) start(job, r.prompt);
       else {
         const load = (id, rev) => ports.load(id, rev, () => authorized() && active(job));
-        if (r.id) job.board = await load(r.id, r.expectedRevision);
+        if (r.id) {
+          job.board = await load(r.id, r.expectedRevision);
+          if (r.action !== 'inspectBinding') check(job.board.archived !== true, 'INVALID', archivedMessage);
+        }
         if (r.action === 'inspectBinding') {
           // One RPC, one consent, one reader. A header read never issues a
           // transferable source handle and never starts a background maker.
@@ -276,6 +287,22 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
         if (job.peer !== peer) continue;
         try { if (job.owner() === true) continue; } catch { /* fail closed */ }
         job.disconnect();
+      }
+    },
+    activeFor(id) {
+      return [...jobs.values()].filter(job => !inactive(job) && referencesBoard(job, id));
+    },
+    dropTarget(id) {
+      for (const job of [...jobs.values()]) if (referencesBoard(job, id)) {
+        try { job.disconnect(); } catch { /* best-effort memory cleanup after commit */ }
+      }
+    },
+    cancelLegacy(ids) {
+      const list = Array.isArray(ids) ? ids : [ids];
+      for (const job of [...jobs.values()]) {
+        try {
+          if (job.input?.action === 'upgrade' && list.includes(job.input.boardId)) job.disconnect();
+        } catch { /* memory-only cancellation must never affect the platform transaction */ }
       }
     },
     async run(r, access) {

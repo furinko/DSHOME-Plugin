@@ -16,7 +16,7 @@ const document = z.strictObject({
   // Reject replay of a delayed version-0 create after the user deleted it.
   retired: z.array(uuid).max(10000),
 });
-const spec = { name: 'dshome_studio_scenarios', version: 1, layout: 'single', tables: {
+export const scenarioSpec = { name: 'dshome_studio_scenarios', version: 1, layout: 'single', tables: {
   experiments: { valueSchema: document },
 } };
 const stale = '工作台或试算情景已发生变化，请重新读取后再处理。';
@@ -24,7 +24,7 @@ const keyOf = name => name.normalize('NFKC').trim().toLowerCase();
 
 export async function scenarios(request, entry, load, session) {
   const { action, id, expectedRevision } = request;
-  const table = await session.open(spec, 'experiments');
+  const table = await session.open(scenarioSpec, 'experiments');
   const state = table.get(id) ?? { scenarios: [], retired: [] };
   const rows = structuredClone(state.scenarios);
   if (action === 'scenarios') return { scenarios: rows };

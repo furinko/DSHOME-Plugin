@@ -37,6 +37,19 @@ const labels = {
   all: ['全部', 'All'], recordAdd: ['添加记录', 'Add record'], recordEdit: ['编辑记录', 'Edit record'],
   recordEmpty: ['暂无记录', 'No records'], recordStale: ['项目或记录已变化，请复制草稿后重新编辑。', 'The project or record changed. Copy the draft and edit again.'],
   recordDirty: ['请先提交或取消正在编辑的记录。', 'Submit or cancel the record first.'], submit: ['提交', 'Submit'],
+  archiveModule: ['归档模块', 'Archive module'],
+  archiveModuleHint: ['将从当前工作台布局移除该模块，可从已归档模块恢复；它的项目数据、历史版本与其他模块不受影响。', 'Removes this module from the current layout; it can be restored from archived modules. Its project data, history versions and other modules are unaffected.'],
+  purgeModule: ['彻底删除模块', 'Delete module permanently'], purgeTitle: ['彻底删除模块', 'Delete module permanently'],
+  purgeBody: ['将永久删除模块「{T}」的全部定义、{P} 个实例与所有项目数据，并从该工作台的 {H} 个历史版本中清除它；含它的空版本会被移除，其余历史版本保留并重新编号。无法撤销。其他模块、其他工作台和来源文件不受影响。', 'Permanently deletes module “{T}” — its definition, {P} instances and all project data — and removes it from {H} history versions of this board; versions left empty are dropped and the rest are renumbered. This cannot be undone. Other modules, boards and source files are not affected.'],
+  purgeConfirmButton: ['彻底删除，不能恢复', 'Delete permanently; cannot be undone'],
+  purgeAcknowledge: ['我明白彻底删除后无法恢复，也不能通过回滚找回', 'I understand permanent deletion cannot be undone or recovered by rolling back'],
+  dirtyBlocked: ['请先保存或放弃未保存的修改，再归档或彻底删除。', 'Save or discard unsaved changes before archiving or deleting permanently.'],
+  lastBlocked: ['至少保留一个模块；彻底删除整个工作台请在管理面板操作。', 'Keep at least one module; delete the whole board from board management.'],
+  dependencyBlocked: ['仍被其他模块引用，请先解除关联或归档/删除引用模块。', 'Another module still references it. Unlink or archive/delete the dependent module first.'],
+  archivedBlocked: ['工作台已归档，请先恢复后再操作模块。', 'The board is archived. Restore it before changing modules.'],
+  limitBlocked: ['模块已达 32 个上限，请先归档或删除其他模块。', 'The board already has 32 modules. Archive or delete another module first.'],
+  sourceBlocked: ['请先恢复来源模块', 'Restore the source module first:'],
+  missingBlocked: ['模块不存在或已删除。', 'The module no longer exists.'],
 };
 const localeKey = key => `module${key[0].toUpperCase()}${key.slice(1)}`;
 const dictionary = i => Object.fromEntries(Object.entries(labels).map(([key, pair]) => [localeKey(key), pair[i]]));

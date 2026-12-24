@@ -1,4 +1,4 @@
-import { applyCommand, emptyState } from './core/index.mjs';
+import { affectedBoardIds, applyCommand, emptyState } from './core/index.mjs';
 import { createAI } from './ai/index.mjs';
 import { isStudioWrite, PLATFORM_TYPERT, requestSchema, resultSchema, service, stateSchema, studioCode } from './wire.mjs';
 
@@ -18,7 +18,7 @@ const userId = 'owner';
 
 // A single handle at a time, including first write. Close even on failed put:
 // an unknown outcome quarantines the domain until a new open sees the medium.
-export function createCatalog(facility) {
+export function createCatalog(facility, onApplied) {
   const life = new AbortController();
   let tail = Promise.resolve();
   async function transact(request, authorized) {
@@ -43,7 +43,13 @@ export function createCatalog(facility) {
       if (!authorized()) return denied;
       publishing = true;
       await table.put(userId, state);
-      return authorized() ? { ok: true, state: structuredClone(state) } : uncertain;
+      if (!authorized()) return uncertain;
+      // Lifecycle commands may invalidate in-memory Studio upgrade drafts for
+      // legacy boards. This is a best-effort hint; the persisted revision and
+      // Studio's own legacy checks stay authoritative, and failure never
+      // changes the platform result or blocks its transaction.
+      try { onApplied?.(current, request.command); } catch { /* best effort */ }
+      return { ok: true, state: structuredClone(state) };
     } catch { return publishing ? uncertain : unavailable; }
     finally { await domain?.close(); }
   }
@@ -139,19 +145,26 @@ export function applyPlatform(ctx, createStudioHost) {
   const platform = new PlatformService(ctx);
   ctx.typert.register(PLATFORM_TYPERT);
   ctx.inject(['storageDomain'], child => {
-    const catalog = createCatalog(child.storageDomain);
-    const scope = { catalog, ai: createAI(child), studio: createStudioHost(child, {
+    const scope = {};
+    scope.catalog = createCatalog(child.storageDomain, (state, command) => {
+      const ids = affectedBoardIds(state, command);
+      if (!ids.length || !scope.studio) return;
+      const pending = scope.studio.cancelLegacy?.(ids);
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    });
+    scope.ai = createAI(child);
+    scope.studio = createStudioHost(child, {
       async loadLegacy(signal) {
         const authorized = () => signal && !signal.aborted && scope === platform.scope;
-        const reply = await catalog.run({ action: 'load' }, authorized);
+        const reply = await scope.catalog.run({ action: 'load' }, authorized);
         if (!reply.ok || !authorized()) throw Error('unavailable');
         return reply.state;
       },
-    }) };
+    });
     platform.scope = scope;
     child.effect(() => async () => {
       if (platform.scope === scope) platform.scope = undefined;
-      await Promise.all([catalog.close(), scope.ai.dispose(), scope.studio.dispose()]);
+      await Promise.all([scope.catalog.close(), scope.ai.dispose(), scope.studio.dispose()]);
     });
   });
 }

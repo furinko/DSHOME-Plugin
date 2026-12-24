@@ -67,8 +67,9 @@ export function createUi(React) {
     mode === 'name' && field(t('ProjectName'), input(value === ' ' ? '' : value, v => change(v || ' '), { list: id, maxLength: 80 })),
     h('datalist', { id }, projectNames(state).map(name => h('option', { key: name, value: name }))));
   }
-  function Layer({ title, onClose, t, children, assistant, busy, chat, bookmark }) {
+  function Layer({ title, onClose, t, children, assistant, busy, chat, bookmark, describedBy }) {
     const modal = React.useRef(null);
+    const titleId = React.useId();
     const capture = event => {
       if (event.target.dataset.whaleFocus) rememberFocus(bookmark.focus, 'field', event.target);
     };
@@ -79,7 +80,8 @@ export function createUi(React) {
       box.scrollTop = bookmark.scroll;
       if (!previous || previous === box.ownerDocument.body || root.contains(previous)) {
         if (bookmark.focus.has('field')) restoreFocus(bookmark.focus, 'field', box, root);
-        else (box.querySelector('[data-first],input:not(:disabled),textarea:not(:disabled)') || box).focus({ preventScroll: true });
+        else (box.querySelector('[data-first]') || box.querySelector('input:not(:disabled),textarea:not(:disabled)') || box)
+          .focus({ preventScroll: true });
       }
       return () => {
         bookmark.scroll = box.scrollTop;
@@ -100,10 +102,11 @@ export function createUi(React) {
         event.preventDefault(); (target || modal.current).focus();
       }
     };
-    return el('div', 'shade', h('section', { role: 'dialog', 'aria-modal': true, 'aria-label': title, tabIndex: -1,
+    return el('div', 'shade', h('section', { role: 'dialog', 'aria-modal': true, 'aria-label': title,
+      'aria-labelledby': titleId, ...(describedBy ? { 'aria-describedby': describedBy } : {}), tabIndex: -1,
       className: 'whc-sheet' + (assistant ? ' whc-ai' : ''), ref: modal, onKeyDown: keys,
       onSelectCapture: capture, onBlurCapture: capture, onFocusCapture: capture },
-    assistant ? chat : el('header', 'cap', h('h2', null, title), chat, icon('×', t('Cancel'), onClose, { disabled: busy })), children));
+    assistant ? chat : el('header', 'cap', h('h2', { id: titleId }, title), chat, icon('×', t('Cancel'), onClose, { disabled: busy })), children));
   }
   function Mark() {
     return h('svg', { viewBox: '0 0 48 40', className: 'whc-mark', 'aria-hidden': true },

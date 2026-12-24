@@ -4,6 +4,7 @@ import { assertData } from '../../core/data.mjs';
 const allowed = {
   list: '', get: 'id revision?', history: 'id', receipt: 'requestId',
   edit: 'id expectedRevision requestId actions', restore: 'id expectedRevision revision requestId confirm',
+  archive: 'id expectedRevision requestId value', purge: 'id expectedRevision requestId confirm',
   scenarios: 'id', saveScenario: 'id expectedRevision scenario',
   deleteScenario: 'id expectedRevision scenarioId version',
   export: 'id revision', import: 'text project?', upgrade: 'boardId project?', compose: 'name selections project?',
@@ -96,6 +97,7 @@ export function parse(input) {
     scenarioId(r.scenarioId);
     revision(r.version);
   }
+  if (r.action === 'archive') check(typeof r.value === 'boolean');
   if ('project' in r && r.project !== '') line(r.project, 256);
   if ('root' in r) line(r.root, 2048);
   if ('path' in r) line(r.path, 4096);

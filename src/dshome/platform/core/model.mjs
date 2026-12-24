@@ -27,6 +27,17 @@ export function spaceOf(state, id) {
   return space;
 }
 
+// The single authority for effective archival: a board is archived when it is
+// flagged itself or when its owning space is archived. A missing space fails
+// closed, but validated states never contain that case.
+export function isArchived(state, board) {
+  if (!board) return true;
+  if (board.archived === true) return true;
+  if (board.spaceId === null || board.spaceId === undefined) return false;
+  const space = state?.spaces?.find(item => item.id === board.spaceId);
+  return space ? space.archived === true : true;
+}
+
 export function instanceOf(board, key) {
   const instance = board.instances.find(item => item.key === key);
   check(instance, '模块已不存在');
@@ -66,7 +77,7 @@ export function assistantStamp(state, endpoint) {
   fields(endpoint, ['boardId'], ['key']);
   const { boardId, key } = endpoint;
   const board = boardOf(state, boardId);
-  check(state.open.includes(boardId) && !board.archived, '工作台未打开');
+  check(state.open.includes(boardId) && !isArchived(state, board), '工作台未打开');
   const view = key === undefined ? readBoard(state, boardId) : readModule(state, boardId, key);
   const stamp = [boardId, board.version, key ?? null, view.project, view.epoch];
   const source = board.app.modules.find(item => item.key === key)?.config?.source;

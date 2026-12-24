@@ -1,4 +1,13 @@
 // Shared by preview and commit. Only the Host commits; a partial UI choice is local by default.
+// Shared write-action vocabulary. Store routing, the Host controller's
+// uncertain-write classification and the platform wire fence must agree: a
+// request that may have reached durable storage is never a cancelled request.
+// Kept in this dependency-free shared module so both bundle faces can import it.
+export const STUDIO_LIFECYCLE_ACTIONS = Object.freeze(['archive', 'purge']);
+export const STUDIO_WRITE_ACTIONS = Object.freeze([
+  'confirm', 'edit', 'restore', 'saveScenario', 'deleteScenario',
+  ...STUDIO_LIFECYCLE_ACTIONS,
+]);
 export function resolveRefresh({ data, conflicts, base }, resolutions = {}) {
   const result = structuredClone(data);
   const tables = new Map();

@@ -1,7 +1,7 @@
 import { validateApp } from '../apps/index.mjs';
 import { assertData } from './data.mjs';
 import { checkPartitions, storageShape } from './schema.mjs';
-import { check, fields, object } from './model.mjs';
+import { check, fields, isArchived, object } from './model.mjs';
 
 export function emptyState() {
   return { schema: 1, revision: 0, boards: [], spaces: [], open: [], active: null, prefs: {} };
@@ -35,14 +35,16 @@ export function validateState(state) {
   const boards = unique(state.boards, 'id');
   const ids = new Set();
   for (const space of state.spaces) {
-    fields(space, ['id', 'name', 'boardId', 'project', 'epoch']);
+    fields(space, ['id', 'name', 'boardId', 'project', 'epoch'], ['archived']);
+    if (Object.hasOwn(space, 'archived')) check(typeof space.archived === 'boolean', '空间归档标记无效');
     const root = boards.get(space.boardId);
     check(typeof space.id === 'string' && /^s[1-9]\d*$/.test(space.id) && tick(Number(space.id.slice(1))) &&
       tick(space.epoch) && root && root.spaceId === space.id && root.name === space.name);
     binding(space.project);
   }
   for (const board of state.boards) {
-    fields(board, ['id', 'name', 'app', 'spaceId', 'project', 'archived', 'favorite', 'version', 'history', 'instances', 'retired', 'prefs', 'epoch']);
+    fields(board, ['id', 'name', 'app', 'spaceId', 'project', 'archived', 'favorite', 'version', 'history', 'instances', 'retired', 'prefs', 'epoch'],
+      ['moduleArchive']);
     check(typeof board.id === 'string' && /^b[1-9]\d*$/.test(board.id) && tick(Number(board.id.slice(1))) && tick(board.epoch));
     check(board.spaceId === null || spaces.has(board.spaceId));
     check(typeof board.archived === 'boolean' && typeof board.favorite === 'boolean' && board.name === board.app.name);
@@ -83,9 +85,45 @@ export function validateState(state) {
       entry.app.modules.forEach((module, j) => match(module, instances.get(entry.instanceIds[j])));
     });
     check(instances.size === referenced.size, '历史实例未被引用');
+    // The module archive shelf is optional for older states. Entries never
+    // coexist with an active module of the same key. Each definition (and its
+    // exact source module, which may be current or archived) is validated
+    // through the complete app schema, but the 32-module cap applies only to
+    // the current layout (and a restored layout), not to current + archive.
+    const archive = board.moduleArchive ?? [];
+    check(Array.isArray(archive), '模块归档架无效');
+    if (archive.length) {
+      const keys = new Set(), archivedIds = new Set();
+      for (const entry of archive) {
+        fields(entry, ['key', 'module', 'index', 'instanceId']);
+        check(typeof entry.key === 'string' && !keys.has(entry.key) &&
+          !board.app.modules.some(module => module.key === entry.key), '归档模块标识重复或仍在使用');
+        keys.add(entry.key);
+        check(typeof entry.module === 'object' && entry.module !== null && !Array.isArray(entry.module) &&
+          entry.module.key === entry.key, '归档模块定义与标识不符');
+        check(Number.isInteger(entry.index) && entry.index >= 0 && entry.index <= 32, '归档模块位置无效');
+        check(typeof entry.instanceId === 'string' && !archivedIds.has(entry.instanceId) &&
+          !board.instances.some(item => item.id === entry.instanceId), '归档模块实例引用无效');
+        archivedIds.add(entry.instanceId);
+        const item = instances.get(entry.instanceId);
+        check(item && item.key === entry.key && item.kind === entry.module.kind, '归档模块实例与定义不符');
+        check(referenced.has(item.id) && referenced.get(item.id) === storageShape(entry.module), '归档模块实例与定义不兼容');
+      }
+      const union = new Map([...board.app.modules, ...archive.map(entry => entry.module)]
+        .map(module => [module.key, module]));
+      for (const entry of archive) {
+        const source = entry.module.config?.source;
+        check(!source || union.has(source), '归档模块来源无效');
+        const modules = source ? [entry.module, union.get(source)] : [entry.module];
+        validApp({ name: board.name, modules });
+      }
+    }
   }
   check(Array.isArray(state.open) && new Set(state.open).size === state.open.length);
-  for (const id of state.open) check(boards.get(id)?.archived === false, '打开列表包含已归档或不存在的台');
+  for (const id of state.open) {
+    const board = boards.get(id);
+    check(!!board && !isArchived(state, board), '打开列表包含已归档或不存在的台');
+  }
   check(state.active === null || state.open.includes(state.active), '当前台未打开');
   return state;
 }
