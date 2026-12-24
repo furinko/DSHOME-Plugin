@@ -1,7 +1,7 @@
 // The real packed API, guard and navigation interact with the source business
 // functions used by the center. Not a mounted UI or a model/inference test.
 import assert from 'node:assert/strict';
-import { panel } from '../platform-acceptance/runtime.mjs';
+import { panel } from '../support/runtime.mjs';
 import { centerSession, navigationState, previewCommand } from '../../src/dshome/platform/center/session.mjs';
 import { assistantDraft } from '../../src/dshome/platform/ai/client.mjs';
 import { readModule } from '../../src/dshome/platform/core/index.mjs';

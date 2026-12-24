@@ -1,4 +1,4 @@
-import { MIB } from '../../whale/data.mjs';
+import { MIB } from './shared/data.mjs';
 import { assertData } from './core/index.mjs';
 import { isStudioWrite, requestSchema, resultSchema, studioCode } from './wire.mjs';
 
@@ -125,4 +125,18 @@ export function createApi(ctx, t = (_key, fallback) => fallback) {
       epoch.abort();
     },
   };
+}
+
+// One mount per Remote service lifetime. A physical carrier generation change
+// cancels requests but is not a reason to register the descriptors again.
+export function mountRemote(ctx, info, bridge, namespace) {
+  return ctx.inject(['remote'], async function* ownRemote(owner) {
+    let release;
+    try { release = await owner.remote.$mount(info); }
+    catch { return; } // Remain unavailable; never borrow someone else's namespace.
+    yield release;
+    const lease = owner.inject([`remote.${namespace}`], child => bridge.bind(child.get('remote')[namespace]));
+    yield () => lease.dispose();
+    await lease;
+  });
 }

@@ -1,5 +1,6 @@
-// Independent, offline entry. No dependency installation, legacy build, copy
-// from lib/, source mutation, recursive mkdir, overwrite or cleanup on failure.
+// Independent, offline package build. No dependency installation, legacy
+// build, copy from generated lib/, source mutation, recursive mkdir, overwrite
+// or cleanup on failure.
 import { build, version } from 'esbuild';
 import { parse } from 'acorn';
 import { createHash } from 'node:crypto';
@@ -19,33 +20,13 @@ const inside = (base, target) => {
   const path = relative(base, target);
   return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`);
 };
-const legacy = new Set(['document', 'editor-tools', 'local-file', 'local-preview', 'local-ui',
-  'local-directory', 'office-preview', 'textarea'].map(base => `src/workbench/${base}.mjs`));
 
-// Optional, audited local adapter. This directory is a build input only;
-// never copy a workspace or resolve a module from it at runtime.
-const pins = {
-  desk: '02ea2afcbf3c3feed41cb05e36c73b0a0b8b91c5a66a8ef7aae3b53b17ee474d',
-  library: 'c5e91e8c9de461856731777496ccd07b0a6ec157408797e3f6917ac5e790df11',
-  python: '7c2fc2b303a4ee3cc14cc17b47bc6e8bca98c78792edd123b846a560da44b203',
-};
-const modules = ['studio/desk.py', 'studio/library.py'];
-async function adapterFiles(dir) {
-  if (!dir) return {};
-  if (!isAbsolute(dir) || relative(dir, await realpath(dir))) throw Error('书库适配器须来自已核验的本机绝对目录。');
-  const files = {};
-  for (const path of modules) {
-    const filename = join(dir, path.slice('studio/'.length));
-    const file = await lstat(filename);
-    if (!file.isFile() || file.nlink !== 1 || file.size > 2 ** 20) throw Error('书库适配器不是独立的常规文件。');
-    const body = await readFile(filename);
-    if (createHash('sha256').update(body).digest('hex') !== pins[path.slice(7, -3)]) throw Error(`书库适配器摘要不符：${path}`);
-    files[path] = body;
-  }
-  return files;
-}
+// Shared, client-only and host-only platform inputs. Studio areas are checked
+// separately below so a page can never pull in host code or Node built-ins.
+const hostPlatform = /^src\/dshome\/platform\/(host|wire|shared\/[a-z0-9-]+|core\/[a-z0-9-]+|apps\/[a-z0-9-]+|modules\/model|ai\/(index|llm|usage|route))\.mjs$/;
+const clientPlatform = /^src\/dshome\/platform\/(client|bridge|mode-locale|switch|wire|shared\/[a-z0-9-]+|core\/[a-z0-9-]+|apps\/[a-z0-9-]+|theme\/[a-z0-9-]+|center\/[a-z0-9-]+|modules\/[a-z0-9-]+|navigation\/[a-z0-9-]+|ai\/(client|usage|route))\.mjs$/;
 
-async function bundle(source, face, pluginVersion, adapter) {
+async function bundle(source, face, pluginVersion) {
   const client = face === 'client';
   const result = await build({
     absWorkingDir: source, entryPoints: [`src/dshome/entry/${face}.mjs`],
@@ -57,18 +38,16 @@ async function bundle(source, face, pluginVersion, adapter) {
       define: { __DSHOME_VERSION__: JSON.stringify(pluginVersion) },
       banner: { js: `window.__ModuleLoader__.load({id:${JSON.stringify(name)},factory(require){\nconst module = { exports: {} };` },
       footer: { js: 'return module.exports;\n}});' },
-    } : { format: 'esm', define: { __DSHOME_NOVEL_ADAPTER__: JSON.stringify(adapter ? pins : null) } }),
+    } : { format: 'esm' }),
   });
   if (result.warnings.length) throw Error(result.warnings.map(item => item.text).join('; '));
   const inputs = Object.keys(result.metafile.inputs);
+  const ownEntry = `src/dshome/entry/${face}.mjs`;
   for (const input of inputs) {
-    if (!client && adapter && input === '<define:__DSHOME_NOVEL_ADAPTER__>') continue;
     const path = resolve(source, input);
     if (path === remoteInfo || inside(zod, path)) continue;
     const local = relative(source, path).replaceAll('\\', '/');
-    // Never grant a general path from the browser to host adapters, or from
-    // either face to the old workbench, layout or generated distributions.
-    if (local === 'src/dshome/adapters/wire.mjs') continue;
+    if (local === ownEntry) continue;
     const studio = local.match(/^src\/dshome\/platform\/studio\/([a-z]+)\/([a-z0-9-]+)\.mjs$/);
     if (studio) {
       const [, area, file] = studio;
@@ -90,33 +69,25 @@ async function bundle(source, face, pluginVersion, adapter) {
       }
       continue;
     }
-    // The portable upgrader reuses the original pure module reader, not its views.
-    if (!client && local === 'src/dshome/platform/modules/model.mjs') continue;
-    if (/^src\/dshome\/platform\/(wire|(apps|core)\/[a-z0-9-]+)\.mjs$/.test(local)) continue;
-    if (client && /^src\/dshome\/platform\/(client|bridge|(center|modules|navigation)\/[a-z0-9-]+|ai\/(client|route))\.mjs$/.test(local)) continue;
-    if (!client && /^src\/dshome\/platform\/(host|ai\/(?!client\.)[a-z0-9-]+)\.mjs$/.test(local)) continue;
-    if (client && /^src\/whale\/novel-(view|model|copy|css)\.mjs$/.test(local)) continue;
-    if (!client && local === 'src/whale/novel-handoff.mjs') continue;
-    if (client && (local === 'src/dshome/adapters/index.mjs' || /^src\/dshome\/(visual|workspace|theme|switch|side|progress)\/[a-z-]+\.mjs$/.test(local))) continue;
-    if (!client && (local === 'src/dshome/adapters/host.mjs' || local === 'src/workbench/files.mjs')) continue;
-    if (/^src\/dshome\/(entry|scene|data|ui)\/.+\.mjs$/.test(local) ||
-        /^src\/whale\/(data|engine)\.mjs$/.test(local) || (client && legacy.has(local))) continue;
+    if ((client ? clientPlatform : hostPlatform).test(local)) continue;
     throw Error(`未授权的 ${face} 输入：${input}`);
   }
   const required = client
-    ? ['ui/index', 'ui/locale', 'data/wire', 'entry/companion', 'visual/index', 'workspace/index', 'workspace/locale', 'adapters/index', 'adapters/wire',
-      'theme/index', 'theme/palette', 'theme/styles', 'theme/fish', 'switch/index', 'side/index', 'progress/index']
-    : ['data/host', 'data/wire', 'scene/index', 'adapters/host', 'adapters/wire'];
-  required.push('platform/wire', 'platform/apps/index', 'platform/core/index', ...(client
-    ? ['platform/client', 'platform/bridge', 'platform/navigation/index', 'platform/center/index', 'platform/modules/index', 'platform/ai/client']
-    : ['platform/host', 'platform/ai/index']));
+    ? ['entry/client.mjs', 'platform/client.mjs', 'platform/mode-locale.mjs', 'platform/bridge.mjs',
+      'platform/wire.mjs', 'platform/switch.mjs', 'platform/theme/index.mjs', 'platform/theme/palette.mjs',
+      'platform/theme/styles.mjs', 'platform/theme/fish.mjs', 'platform/shared/data.mjs', 'platform/shared/guard.mjs',
+      'platform/core/index.mjs', 'platform/apps/index.mjs', 'platform/ai/client.mjs', 'platform/center/index.mjs',
+      'platform/modules/index.mjs', 'platform/navigation/index.mjs']
+    : ['entry/host.mjs', 'platform/host.mjs', 'platform/wire.mjs', 'platform/shared/data.mjs',
+      'platform/shared/guard.mjs', 'platform/core/index.mjs', 'platform/apps/index.mjs', 'platform/ai/index.mjs',
+      'platform/ai/llm.mjs', 'platform/ai/usage.mjs'];
   const studio = client ? ['client/index', 'views/index', 'editor/index', 'canvas/render', 'store/resolve',
     'scenarios/index', 'scenarios/session', 'binding/client']
     : ['host/index', 'agent/index', 'maker/index', 'sources/index', 'sources/xlsx', 'store/index', 'portable/index',
       'store/scenarios', 'binding/host', 'host/preflight'];
   studio.push('scenarios/model', 'binding/tables', 'agent/stages');
-  required.push(...['engine/index', 'canvas/index', ...studio].map(path => `platform/studio/${path}`));
-  for (const path of required) if (!inputs.includes(`src/dshome/${path}.mjs`)) throw Error(`缺少 ${face} 输入：${path}`);
+  required.push(...studio.map(path => `platform/studio/${path}.mjs`));
+  for (const path of required) if (!inputs.includes(`src/dshome/${path}`)) throw Error(`缺少 ${face} 输入：${path}`);
   const [output] = Object.values(result.metafile.outputs);
   for (const path of studio) {
     if (!output.inputs[`src/dshome/platform/studio/${path}.mjs`]?.bytesInOutput) throw Error(`未打入 ${face}：${path}`);
@@ -133,7 +104,7 @@ async function bundle(source, face, pluginVersion, adapter) {
 
 // The CLI always uses this checkout. An isolated test can supply a new source
 // tree to the in-memory compiler without changing module resolution in place.
-export async function assemble(source = repo, adapter = process.env.DSHOME_STUDIO_SOURCE) {
+export async function assemble(source = repo) {
   if (version !== '0.25.12') throw Error('esbuild 版本应为 0.25.12');
   for (const [dependency, expected] of [[protocol, '0.2.1-rc.2'], ['zod', '4.4.3'], ['acorn', '8.15.0']]) {
     if (JSON.parse(await read(locate(`${dependency}/package.json`))).version !== expected) throw Error(`${dependency} 版本不符`);
@@ -147,16 +118,14 @@ export async function assemble(source = repo, adapter = process.env.DSHOME_STUDI
       manifest.exports?.['.'] !== './index.js' || manifest.exports['./client'] !== './client.js') {
     throw Error('单包清单不符合精确版本、入口或无钩子约定');
   }
-  const local = await adapterFiles(adapter);
   const files = {
-    'index.js': await bundle(source, 'host', manifest.version, !!adapter),
+    'index.js': await bundle(source, 'host', manifest.version),
     'client.js': await bundle(source, 'client', manifest.version),
     'cordis.patch.yml': `- insert:\n    - id: ${name}\n      name: ${name}\n      config: {}\n`,
     'icon.svg': await asset('icon.svg'),
     'locale/en.json': await asset('locale/en.json'),
     'locale/zh.json': await asset('locale/zh.json'),
     'README.md': await read(join(repo, 'docs/DSHOME-C.md')),
-    ...local,
     LICENSE: await read(join(repo, 'LICENSE')) + '\nZod\n' + await read(join(zod, 'LICENSE'))
       + `\n${protocol}/remote-info\n` + await read(join(dirname(locate(`${protocol}/package.json`)), 'LICENSE'))
       + '\n' + await asset('NOTICE'),
@@ -196,11 +165,9 @@ export async function publish(target, files) {
   const out = await checkTarget(target);
   const { ['package.json']: manifest, ...assets } = files;
   const expected = ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'locale/en.json', 'locale/zh.json', 'README.md', 'LICENSE'];
-  if (assets[modules[0]]) expected.push(...modules);
   if (!manifest || Object.keys(assets).length !== expected.length || expected.some(path => !assets[path])) throw Error('分发文件清单不符');
   await mkdir(out);
   await mkdir(join(out, 'locale'));
-  if (assets[modules[0]]) await mkdir(join(out, 'studio'));
   for (const path of expected) await writeFile(join(out, path), assets[path], { flag: 'wx' });
   await writeFile(join(out, 'package.json'), manifest, { flag: 'wx' });
   return out;

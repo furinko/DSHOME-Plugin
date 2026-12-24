@@ -1,6 +1,6 @@
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
 import { z } from 'zod';
-import { MIB, isRecord } from '../../whale/data.mjs';
+import { MIB, isRecord } from './shared/data.mjs';
 import { assertData, validateState } from './core/index.mjs';
 import { STUDIO_WRITE_ACTIONS } from './studio/store/resolve.mjs';
 

@@ -4,11 +4,8 @@ import { createApi } from '../../src/dshome/platform/bridge.mjs';
 import { createCatalog } from '../../src/dshome/platform/host.mjs';
 import { requestSchema, REMOTE_PLATFORM } from '../../src/dshome/platform/wire.mjs';
 import { applyCommand, emptyState } from '../../src/dshome/platform/core/index.mjs';
-import { source } from '../dshome/entry/support.mjs';
-import { zh, en } from '../../src/dshome/entry/locale.mjs';
-import { uiZh, uiEn } from '../../src/dshome/ui/locale.mjs';
-import { workspaceZh, workspaceEn } from '../../src/dshome/workspace/locale.mjs';
-import { progressZh, progressEn } from '../../src/dshome/progress/index.mjs';
+import { source } from '../support/source.mjs';
+import { modeZh, modeEn } from '../../src/dshome/platform/mode-locale.mjs';
 import { platformZh, platformEn } from '../../src/dshome/platform/client.mjs';
 import { moduleZh, moduleEn } from '../../src/dshome/platform/modules/index.mjs';
 import { centerZh, centerEn } from '../../src/dshome/platform/center/locale.mjs';
@@ -18,15 +15,16 @@ const create = { type: 'create', app: { name: 'Trial', modules: [{ key: 'memo', 
 const write = { action: 'dispatch', command: create, expectedRevision: 0 };
 const owner = () => true;
 
-test('center, modules and assistant labels never shadow another page or override a legacy key', () => {
-  const check = (current, legacy, ...domains) => {
+test('center, modules and assistant labels never shadow another page or mode label', () => {
+  const check = (current, mode, ...domains) => {
     const contributed = domains.flatMap(dict => Object.keys(dict));
     assert.equal(new Set(contributed).size, contributed.length);
-    assert.deepEqual(Object.keys(current).filter(key => key in legacy), []);
+    assert.deepEqual(Object.keys(current).filter(key => key in mode), []);
     for (const dict of domains) for (const [key, value] of Object.entries(dict)) assert.equal(current[key], value);
   };
-  check(platformZh, { ...zh, ...uiZh, ...workspaceZh, ...progressZh }, moduleZh, centerZh, aiZh);
-  check(platformEn, { ...en, ...uiEn, ...workspaceEn, ...progressEn }, moduleEn, centerEn, aiEn);
+  check(platformZh, modeZh, moduleZh, centerZh, aiZh);
+  check(platformEn, modeEn, moduleEn, centerEn, aiEn);
+  assert.deepEqual(Object.keys(modeZh).sort(), Object.keys(modeEn).sort());
   assert.deepEqual(Object.keys(platformZh).sort(), Object.keys(platformEn).sort());
 });
 

@@ -1,14 +1,14 @@
 # 鲸鱼工作台中心 · 集成接口
 
-适用 `dshome-plugin@0.5.0-preview.33-whale.8`、DSH `0.3.0-rc.5`。本目录是原包中的独立主面板，不是新包或另一个服务进程。仍由 `scripts/build-dshome.mjs` 一次构建双方，运行包保留原工具、会话工作台和工作区适配。未安装时不改变原有界面和数据。
+适用 `dshome-plugin@0.5.0-preview.33-whale.8`、DSH `0.3.0-rc.5`。本目录是当前包的产品主体：鲸鱼工作台与 Studio，由 `scripts/build-dshome.mjs` 一次构建为 `index.js` / `client.js`。共享基础（`shared/`、`theme/`、`switch.mjs`、`mode-locale.mjs`）位于本目录内。未安装时不改变宿主界面和数据。
 
 ## 入口与生命周期
 
-- `entry/host.mjs` 注入 `typert`，调用 `applyPlatform(ctx,createStudioHost)` 注册 `dshomePlatform/run`；会话工作台与项目文件在 `sessions` 可用时作为独立子作用域启动。制作工具只在制作任务内使用，不通过会话、agent 或目录定位所有者。
-- `entry/client.mjs` 共享宿主 React、`slots`、`connection`、`locale`、`layout`，复用 `mountRemote`。注册 `main` 键 `dshome-whale-platform` 后再发布入口。主题独立注入，原会话工作台在自身依赖齐备后单独发布 UI，均不是拨钮的前提。`sidebar.session.action` 在聊天保留原生子树，鲸鱼时改为制作按钮。`sidebar.footer.action` 在窄栏或无新建会话行时提供图标。不注册 `sidebar.panellist`，不持久化第二个模式开关。
-- `navigation` 由主面板注册作用域持有，`enter` / `leave` 只调用 `layout.selectPanel(panel|null)`；`active` 只看 `layout.panelInfo.activePanelId`。进入注册 `sidebar.workspaces`，离开释放，不替换整个侧栏。中心 `publish` 提供制作、启动台和打开操作以及简化的实时目录；未就绪或不可操作时不允许制作，不阻断退出。离开会话时旧桥撤销打开意图，按会话保留本页输入。卸载回收所属注册与租约，不抢回其他面板。验收见 `test/platform-mode/run.mjs`、`test/platform-navigation/navigation.test.mjs` 和 `test/dshome/ui/bridge.test.mjs`。
-- `createApi(ctx,t)` 返回 `{api,bind,hasUnsaved,dispose}`。`api` 在 Client 插件生命周期保持引用，`createCenter(React,Studio)` 生成的组件接收 `{api,navigation,subscribeLocale,locale}`。`api.load()` 和 `api.dispatch(command,expectedRevision)` 返回旧台完整状态，`api.ai(request,signal?)` 返回模型或旧台助手流程结果，`api.studio(request,signal?)` 返回制作区结果；均为 Promise，失败以带 `code` 的错误拒绝。`available()` 只反映当前连接及租约，`subscribe(fn)` 监听其变化，`setDirty(key,boolean)` 标出本页未保存项，`isDirty(key)` 只读返回该键是否仍脏（不写盘、不触发保存），`t(key,fallback)` 取文案。
-- `Create` 在主面板内打开 `createStudio(React)`，不再调用旧版单次设计助手。`studioRoute.navigationKey` 标记每次外部导航，`onCatalog` 仅投影新版 ID、名称、项目、修订号、当前台和打开状态，不向旧目录写入。侧栏用 `studio:` 前缀区分同名 ID。旧目录首次读取失败或写入阻塞时，保留制作区和新版导航，仅提供旧版重试，不合成空旧目录。切换启动台只隐藏制作区，切换聊天可卸载组件；Client 插件卸载时 `disposeStudio(api)` 清理任务。旧台模板、导入与助手仍走原版接口。
+- `entry/host.mjs` 注入 `typert`，调用 `applyPlatform(ctx,createStudioHost)` 注册 `dshomePlatform/run`；Host 不依赖 `sessions`，制作工具只在 Studio 的临时任务内使用。
+- `entry/client.mjs` 共享宿主 React、`slots`、`connection`、`locale`、`layout`，通过 `platform/bridge.mjs` 的 `mountRemote` 挂载 `dshomePlatform`。注册 `main` 键 `dshome-whale-platform` 后再发布入口。主题独立注入。`sidebar.session.action` 在聊天保留原生子树，鲸鱼时改为制作按钮。`sidebar.footer.action` 在窄栏或无新建会话行时提供图标。不注册 `sidebar.panellist`，不持久化第二个模式开关。
+- `navigation` 由主面板注册作用域持有，`enter` / `leave` 只调用 `layout.selectPanel(panel|null)`；`active` 只看 `layout.panelInfo.activePanelId`。进入注册 `sidebar.workspaces`，离开释放，不替换整个侧栏。中心 `publish` 提供制作、启动台和打开操作以及简化的实时目录；未就绪或不可操作时不允许制作，不阻断退出。按会话保留本页输入。卸载回收所属注册与租约，不抢回其他面板。验收见 `test/platform-mode/run.mjs`、`test/platform-navigation/navigation.test.mjs` 和 `test/platform-host/transactions.test.mjs`。
+- `createApi(ctx,t)` 返回 `{api,bind,hasUnsaved,dispose}`。`api` 在 Client 插件生命周期保持引用，`createCenter(React,Studio)` 生成的组件接收 `{api,navigation,subscribeLocale,locale}`。`api.load()` 和 `api.dispatch(command,expectedRevision)` 返回平台目录完整状态，`api.ai(request,signal?)` 返回平台助手流程结果，`api.studio(request,signal?)` 返回制作区结果；均为 Promise，失败以带 `code` 的错误拒绝。`available()` 只反映当前连接及租约，`subscribe(fn)` 监听其变化，`setDirty(key,boolean)` 标出本页未保存项，`isDirty(key)` 只读返回该键是否仍脏（不写盘、不触发保存），`t(key,fallback)` 取文案。
+- `Create` 在主面板内打开 `createStudio(React)`，不再调用平台单次设计助手。`studioRoute.navigationKey` 标记每次外部导航，`onCatalog` 仅投影 Studio 的 ID、名称、项目、修订号、当前台和打开状态，不向平台目录写入。侧栏用 `studio:` 前缀区分同名 ID。平台目录首次读取失败或写入阻塞时，保留制作区和新版导航，仅提供平台目录重试，不合成空目录。切换启动台只隐藏制作区，切换聊天可卸载组件；Client 插件卸载时 `disposeStudio(api)` 清理任务。平台目录的模板、导入与助手仍走平台接口。
 - `centerSession(api)` 串行发送各台命令并管理重载屏障。`createDesk(React)` 接受 `{api,state,board,dispatch,active,onAssistant,registerFlush,reloadEpoch}`；`dispatch(command)` 由中心补充全局修订。模块保存队列按实例、有效项目、代次和内容修订检查；关闭、切项目等操作先处理待保存内容。工作区重新挂载时只可在匹配的现场恢复焦点，不把失焦当作持久化成功。
 - 生命周期危险动作前先做只读脏检查：`centerSession.blockedByDrafts(ids)` 检查 `modules:<boardId>`、`record:<boardId>` 与队列中待写/阻塞/加载状态，为真时阻止归档或彻底删除并提示“请先保存或放弃未保存的修改”，不调用会写盘的 `flush`，不自动保存或丢弃草稿。普通打开/关闭/编辑仍保留原有 flush 语义。Studio 侧使用同一 `api.isDirty` 与自身 pending/job 状态作只读检查。
 
@@ -35,7 +35,7 @@ Host 只信任当前调用 `peer.principal.kind === 'owner'`，要求连接信�
 
 `storageDomain` 使用 `dshome_platform` v1、single、`catalogs` 表、`owner` 键。每次事务在同一 Host 串行打开、读取、校验、必要时写入，关闭后才允许下一次；不支持多个宿主进程争用。同修订的并发写入至多一个成功。成功仅发布 `revision + 1`，写入回执不明时不自动重放。连接代次变化、冲突和未知结果需显式 `load`；迟到的旧读不能解除后设屏障。重读只核对，不以新版本号覆盖旧草稿。
 
-平台生命周期（Board / Space / 模块）在 `core` 纯函数中实现，UI 不自行级联：归档/恢复可逆且保留全部定义、历史、实例、分区与偏好；各条 `archive*` 对相同值重复提交是成功无操作（仍 revision+1，不重复关闭、写历史或推进 epoch）；`purge` 直接允许活跃或已归档目标（不要求先归档），单事务原子生效，不存在平台墓碑或回收站。Board 的有效归档由 `isArchived(state,board)` 统一判定（自身归档或其所属 Space 归档）；归档 Space 关闭成员但保留成员自身归档位，恢复不自动打开任何台。模块归档写入 `moduleArchive` 并在 `retired`/历史中保留原实例与分区；彻底删除模块会删除该 key 全部代际实例与分区、从所有历史版本移除并重排剩余版本号、清理 `prefs.widths[key]`，遇当前布局、任一历史版本或其他归档模块的来源依赖时原子拒绝并列出依赖。根/组合台必须经 Space 彻底删除；归档 Space 成员不得单独彻底删除。所有归档/删除不触碰其他 Board/Space、Studio、来源文件或分享包，不把删除请求转发给 Studio 或旧 `src/dshome/workspace`。
+平台生命周期（Board / Space / 模块）在 `core` 纯函数中实现，UI 不自行级联：归档/恢复可逆且保留全部定义、历史、实例、分区与偏好；各条 `archive*` 对相同值重复提交是成功无操作（仍 revision+1，不重复关闭、写历史或推进 epoch）；`purge` 直接允许活跃或已归档目标（不要求先归档），单事务原子生效，不存在平台墓碑或回收站。Board 的有效归档由 `isArchived(state,board)` 统一判定（自身归档或其所属 Space 归档）；归档 Space 关闭成员但保留成员自身归档位，恢复不自动打开任何台。模块归档写入 `moduleArchive` 并在 `retired`/历史中保留原实例与分区；彻底删除模块会删除该 key 全部代际实例与分区、从所有历史版本移除并重排剩余版本号、清理 `prefs.widths[key]`，遇当前布局、任一历史版本或其他归档模块的来源依赖时原子拒绝并列出依赖。根/组合台必须经 Space 彻底删除；归档 Space 成员不得单独彻底删除。所有归档/删除不触碰其他 Board/Space、Studio、来源文件或分享包，不把删除请求转发给 Studio 或平台目录外的模块。
 
 跨权威边界：平台 Host 在 `dispatch` 写成功后，以 `affectedBoardIds(state,command)` 计算受影响旧台并 best-effort 调用 `scope.studio.cancelLegacy?.(ids)`（同步或 Promise 失败均忽略，不阻塞平台事务）；Studio 旧升级 Job 仍以旧库 revision/有效归档校验为权威，已提交的 Studio 副本独立存在，平台彻底删除旧台不会删除 Studio 副本。
 
@@ -50,4 +50,4 @@ Host 只信任当前调用 `peer.principal.kind === 'owner'`，要求连接信�
 
 ## 验收入口
 
-在有锁定依赖的隔离副本中，按 [离线复核说明](../../../docs/DSHOME-C.md) 使用 Node 24 和安装版 SDK。`node --test "test/platform-*/*.test.mjs"` 检查纯逻辑及边界；`node test/dshome/entry/package.mjs` 双构建、拒绝越界依赖，并验证打包后无聊天挂载、原入口兼容与释放；`node test/platform-acceptance/run.mjs <临时候选包> <临时原版包>` 用四个独立进程依次执行原版写入、候选操作、原版回退、候选重读。测试只用合成样例、隔离目录与离线模型适配器，不代表实机视觉、在线模型、实际安装或真实用户数据迁移已验收。
+按 [离线复核说明](../../../docs/DSHOME-C.md) 使用 Node 24 和安装版 SDK。`node --test "test/platform-*/*.test.mjs"` 检查平台纯逻辑及边界；`node test/dshome/entry/package.mjs` 双构建、拒绝越界依赖，并验证打包后主入口注册、平台/Studio RPC 与释放；`node test/platform-mode/run.mjs <临时候选包>` 以独立进程验证打包后的模式切换、导航与重开持久化。测试只用合成样例、隔离目录与离线模型适配器，不代表实机视觉、在线模型或实际安装已验收。

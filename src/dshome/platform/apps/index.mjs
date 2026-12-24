@@ -1,5 +1,5 @@
-import { byteLength, checkShape, fail, isKey } from '../../../whale/data.mjs';
-import { copyData, list } from '../../scene/guard.mjs';
+import { byteLength, checkShape, fail, isKey } from '../shared/data.mjs';
+import { copyData, list } from '../shared/guard.mjs';
 import { inspectBehavior, isCaption } from './behavior.mjs';
 import { inspectCollection } from './collection.mjs';
 

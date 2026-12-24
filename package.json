@@ -1,105 +1,32 @@
 {
   "name": "dshome-plugin",
-  "version": "0.4.0-preview.1",
-  "description": "DSHOME original UI plus opt-in whole-window modular workbench: guarded documents, terminals, webpages, notes, layout recovery and trusted display extensions. Development candidate.",
+  "version": "0.5.0-preview.33-whale.8",
+  "private": true,
+  "description": "Whale Workbench and Studio for DeepSeek Harness: editable workbenches, declarative AI operations, triggers, budgets and isolated source-backed authoring.",
   "keywords": [
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
-    "theme",
-    "minimap",
-    "notifications"
+    "whale-workbench",
+    "studio"
   ],
   "type": "module",
-  "main": "lib/index.js",
-  "exports": {
-    ".": "./lib/index.js",
-    "./client": "./lib/client.js",
-    "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json",
-    "./workbench-entry": "./lib/entry-workbench-cd0c9c33b328.js"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-api-terminal-controller",
-        "@deepseek-ai/dsh-api-workspace-files",
-        "@deepseek-ai/dsh-client-ui-sidebar-right",
-        "@deepseek-ai/dsh-client-ui-conversation"
-      ],
-      "immediately": true
-    }
-  },
-  "files": [
-    "lib",
-    "locale",
-    "cordis.patch.yml",
-    "README.md",
-    "layout",
-    "docs/DUAL-SHELL-P0-LOAD.md",
-    "docs/MODULE-EXTENSIONS.md",
-    "docs/ACCEPTANCE-2026-10-31.md",
-    "docs/UI-UX-REDESIGN-2026-10-31.md"
-  ],
-  "scripts": {
-    "build": "node scripts/build.mjs",
-    "test:foundations": "node --test test/workspace-model.mjs test/project-shelf.mjs test/layout-recovery.mjs test/document.mjs test/document-recovery.mjs test/reference.mjs test/textarea.mjs test/workspace-files.mjs test/terminal-binding.mjs test/workspace-gateway.mjs test/workspace-controller.mjs test/terminal-cleanup.mjs test/terminal-state.mjs test/service-epoch.mjs test/reload-state.mjs test/selector-contract.mjs test/workspace-authority.mjs test/shared-files.mjs test/layout-drag.mjs test/workspace-notes.mjs test/module-registry.mjs test/module-content.mjs test/retained-drafts.mjs test/retained-terminal-close.mjs test/editor-tools.mjs test/presentation.mjs test/icons.mjs",
-    "test:workspace-terminal": "node --test test/workspace-terminal.mjs",
-    "test:workspace-ui": "node --test test/workspace-ui-browser.mjs",
-    "test:workspace-client": "node --test test/workspace-client-assembly.mjs",
-    "test:workspace-native": "node --test test/workspace-native-sidebar.mjs",
-    "test:workspace-native-browser": "node --test test/workspace-native-browser.mjs",
-    "test:workspace-reference-native": "node --test test/workspace-reference-native.mjs",
-    "test:workspace-composer-native": "node --test test/workspace-composer-native.mjs",
-    "test:workspace-session-native": "node --test test/workspace-session-native.mjs",
-    "test:workspace-layout-recovery-native": "node --test test/workspace-layout-recovery-native.mjs",
-    "test:workspace-project-binding-native": "node --test test/workspace-project-binding-native.mjs",
-    "test:workspace-project-shelf-native": "node --test test/workspace-project-shelf-native.mjs",
-    "test:workspace-scope-races-native": "node --test test/workspace-scope-races-native.mjs",
-    "test:workspace-scope-terminal-native": "node --test test/workspace-scope-terminal-native.mjs",
-    "test:workspace-scope-ensure-native": "node --test test/workspace-scope-ensure-native.mjs",
-    "test:workspace-terminal-cleanup-native": "node --test test/workspace-terminal-cleanup-native.mjs",
-    "test:workspace-terminal-reconnect-native": "node --test test/workspace-terminal-reconnect-native.mjs",
-    "test:workspace-service-rebind-native": "node --test test/workspace-service-rebind-native.mjs",
-    "test:workspace-update-guard-native": "node --test test/workspace-update-guard-native.mjs",
-    "test:workspace-shell-native": "node --test test/workspace-shell-native.mjs",
-    "test:workspace-chrome-native": "node --test test/workspace-chrome-native.mjs",
-    "test:workspace-hmr-native": "node --test test/workspace-hmr-native.mjs",
-    "test": "node --test test/selector-contract.mjs && node test/selftest.mjs && node test/domtest.mjs",
-    "test:workbench": "node test/workbench.mjs",
-    "test:workbench-browser": "node test/workbench-browser.mjs",
-    "test:client-registry": "node test/client-registry.mjs",
-    "test:workspace-model": "node --test test/workspace-model.mjs",
-    "test:dual": "node --test p0/scene.test.mjs p0/abort.test.mjs p0/layout-edit.test.mjs p0/panels.test.mjs",
-    "test:dual-browser": "node --test p0/browser.mjs",
-    "test:toolbar": "node --test p0/toolbar-browser.mjs",
-    "test:setup": "node scripts/setup-tests.mjs"
-  },
   "license": "MIT",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
   },
-  "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.1-rc.2"
-  },
-  "peerDependenciesMeta": {
-    "@deepseek-ai/dsh": {
-      "optional": true
-    }
-  },
-  "dependencies": {
-    "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.2",
-    "@xterm/addon-fit": "0.11.0",
-    "@xterm/xterm": "6.0.0",
-    "zod": "4.4.3"
+  "scripts": {
+    "build": "node scripts/build-dshome.mjs",
+    "test": "node --test \"test/platform-*/*.test.mjs\" \"test/studio-*/*.test.mjs\"",
+    "test:platform": "node --test \"test/platform-*/*.test.mjs\"",
+    "test:studio": "node --test \"test/studio-*/*.test.mjs\"",
+    "test:studio-cross-check": "node --test test/studio-acceptance/cross-check.mjs",
+    "test:package": "node test/dshome/entry/package.mjs"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.2",
     "acorn": "8.15.0",
     "esbuild": "0.25.12",
-    "playwright": "1.56.1"
+    "zod": "4.4.3"
   }
 }

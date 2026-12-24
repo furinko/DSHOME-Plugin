@@ -36,7 +36,8 @@ const budget = process.argv.includes('--budget');
 if (budget) assert.ok(!r1 && !pkg.version.endsWith('whale.2') && !pkg.version.endsWith('whale.3'), 'Budget checks require .4+');
 const productionNames = ['project_list','project_find','project_search','project_read','data_inspect','data_sample',
   'data_query','data_bind','data_cite','workbench_inspect','workbench_define','workbench_patch','workbench_layout',
-  'workbench_simulate','workbench_compare','workbench_validate','workbench_ask','workbench_submit'].sort();
+  'workbench_simulate','workbench_compare','workbench_validate','workbench_ask','workbench_submit',
+  'workbench_capabilities'].sort();
 const sortedNames = entries => entries.map(t => t.name).sort();
 const reproduce = published && pkg.version === '0.5.0-preview.33-whale.2';
 assert.ok(!published || !r1, 'Use R2 or a later release for --published');
@@ -141,8 +142,7 @@ async function proof(storage) {
     // Unlike a normal root registration, restrict({allow:[]}) cannot hide this.
     const publishedChecks = [];
     let ambientCalls = 0;
-    const legacy = ctx.tools.get('dshome_whale');
-    assert.ok(legacy, 'legacy root tool must actually be mounted');
+    assert.equal(ctx.tools.get('dshome_whale'), undefined, 'retired session tool must not be mounted');
     if (published) ctx.on('agent/created', async ({agent}) => {
       // Mirror dsh-cua/src/tool-registration.ts without loading a runtime,
       // native helper, GUI, or any actual capability. Same key, distinct fiber.
@@ -240,7 +240,7 @@ async function proof(storage) {
       assert.doesNotMatch(JSON.stringify(requests.map(r => r.messages)), /Timeline storage|Current Timeline plan|coding agent powered by|Task progress checkpoint/);
     }
     const stream = events.map(e => e.event);
-    assert.equal(ctx.tools.get('dshome_whale'),legacy);
+    assert.equal(ctx.tools.get('dshome_whale'), undefined, 'retired tool must stay absent after a Studio task');
     const headers = stream.filter(e => e.type === 'request/header');
     assert.ok(headers.length);
     for (const e of headers) assert.deepEqual(sortedNames(e.data.header.tools),productionNames);

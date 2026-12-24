@@ -1,7 +1,7 @@
 {
   "name": "dshome-plugin",
   "version": "0.5.0-preview.33-whale.8",
-  "description": "Create and use independent Whale workbenches in Studio. Includes classic boards, session desk, theme and minimap.",
+  "description": "Whale Workbench and Studio for DeepSeek Harness: editable workbenches, home and workspace navigation, declarative AI operations, explicit triggers, usage budgets and source-backed authoring.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -21,13 +21,10 @@
       "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-api-gateway",
-        "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-theme",
-        "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-ui-session-status"
+        "@deepseek-ai/dsh-client-ui-layout"
       ]
     }
   }

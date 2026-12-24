@@ -1,5 +1,5 @@
-import { checkShape, fail, indexFields, readRows } from '../../../whale/data.mjs';
-import { copyData, integer, list } from '../../scene/guard.mjs';
+import { checkShape, fail, indexFields, readRows } from '../shared/data.mjs';
+import { copyData, integer, list } from '../shared/guard.mjs';
 
 // Imported captions are shown for review. Do not allow control characters,
 // bidi overrides or unpaired surrogates to disguise a label or button.

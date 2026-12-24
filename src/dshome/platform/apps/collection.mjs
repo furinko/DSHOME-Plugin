@@ -1,5 +1,5 @@
-import { byteLength, checkShape, fail, isKey } from '../../../whale/data.mjs';
-import { copyData, integer, list } from '../../scene/guard.mjs';
+import { byteLength, checkShape, fail, isKey } from '../shared/data.mjs';
+import { copyData, integer, list } from '../shared/guard.mjs';
 import { applyButton, evaluateFields, inspectBehavior, isCaption } from './behavior.mjs';
 
 export function collectionTemplate() {

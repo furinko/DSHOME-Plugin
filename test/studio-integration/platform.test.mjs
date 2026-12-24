@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { source } from '../dshome/entry/support.mjs';
+import { source } from '../support/source.mjs';
 import { createApi } from '../../src/dshome/platform/bridge.mjs';
 import { applyPlatform, PlatformService } from '../../src/dshome/platform/host.mjs';
 import { createSession, navigationState, findStudioBoards } from '../../src/dshome/platform/center/session.mjs';

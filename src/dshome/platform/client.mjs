@@ -1,7 +1,7 @@
-import { fishPath } from '../theme/fish.mjs';
-import { installTheme } from '../theme/index.mjs';
-import { createModeSwitch, makeCss } from '../switch/index.mjs';
-import { translator } from '../ui/locale.mjs';
+import { fishPath } from './theme/fish.mjs';
+import { installTheme } from './theme/index.mjs';
+import { createModeSwitch, makeCss } from './switch.mjs';
+import { translator } from './mode-locale.mjs';
 import { createNavigation, navigationEn, navigationZh } from './navigation/index.mjs';
 import { createCenter } from './center/index.mjs';
 import { centerZh, centerEn, translator as centerTranslator } from './center/locale.mjs';
