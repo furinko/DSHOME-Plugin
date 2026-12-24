@@ -455,10 +455,15 @@ export function createOperations(ports, options = {}) {
     const signature = JSON.stringify({ runIds: [...ids].sort(), expectedRevision: r.expectedRevision, requestId: r.requestId });
     const canAccess = () => !disposed && access.authorized();
     if (list.every(run => run.status === 'confirmed')) {
-      check(list.every(run => run.confirmSignature === signature && run.baseRevision === r.expectedRevision), 'STALE');
+      check(list.every(run => run.confirmSignature === signature), 'STALE');
       const receipt = await ports.store.run({ action: 'receipt', requestId: r.requestId }, canAccess);
       check(receipt && receipt.id === list[0].boardId, 'UNCERTAIN');
-      return receipt;
+      // A receipt is the historical Board at write time. The caller's tab may
+      // already show later revisions, so return the current Board instead of
+      // letting a verified receipt roll it back.
+      const latest = await ports.store.run({ action: 'get', id: receipt.id }, canAccess);
+      check(latest && latest.id === receipt.id, 'NOT_FOUND');
+      return latest;
     }
     check(list.every(run => run.status === 'proposed'), 'STALE', '只有待审提案可以确认写回。');
     check(!list.some(run => run.confirming), 'UNCERTAIN');
@@ -478,7 +483,12 @@ export function createOperations(ports, options = {}) {
           run.confirmSignature = signature; run.confirmRequestId = r.requestId;
           event(run, 'confirmed', { revision: receipt.revision });
         }
-        return receipt;
+        // Settle the proposal with the receipt, but answer with the Board the
+        // Host currently holds. Subsequent edits must never be replaced by the
+        // older revision captured in that receipt.
+        const latest = await ports.store.run({ action: 'get', id: receipt.id }, canAccess);
+        check(latest && latest.id === receipt.id, 'NOT_FOUND');
+        return latest;
       }
       throw problem('UNCERTAIN');
     }

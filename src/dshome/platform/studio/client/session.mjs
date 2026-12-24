@@ -15,14 +15,14 @@ export function disposeStudio(api) {
 
 const blank = () => ({ root: '', project: '', prompt: '', text: '', name: '', parts: [], reply: '' });
 const idle = () => ({ form: blank(), job: null, replies: [], lastFailure: null, trial: null, resolutions: {}, issue: null, scenario: null, amendment: null, stopFailed: false, stopToDesk: false,
-  valid: true, pending: null, checked: false, busy: '', notice: '', stale: false, expired: false, changes: [], ui: {}, checking: false, readiness: null });
+  valid: true, pending: null, checked: false, busy: '', opConfirm: '', notice: '', stale: false, expired: false, changes: [], ui: {}, checking: false, readiness: null });
 const failure = e => ({ code: String(e?.code || 'FAILED'), message: String(e?.publicMessage || e?.message || '').slice(0, 800) });
 const live = job => ['running', 'ready', 'question'].includes(job?.status);
 const freshLifecycle = () => ({ busy: '', kind: '', pending: null, checked: false, issue: null, notice: '', noticeSeq: 0 });
 export const scenarioBusy = s => Boolean(s.scenario?.pending || s.scenario?.dirty);
-export const isDirty = s => Boolean(s.pending || live(s.job) || !s.valid || s.changes.length || s.form.modified || s.busy || scenarioBusy(s));
+export const isDirty = s => Boolean(s.pending || live(s.job) || !s.valid || s.changes.length || s.form.modified || s.busy || s.opConfirm || scenarioBusy(s));
 const tabStatus = s => ({ name: s.board?.name || s.job?.draft?.definition?.name || '', dirty: isDirty(s),
-  working: s.job?.status === 'running' || !!s.busy, locked: !!s.scenario?.pending || !!s.pending || !!s.busy,
+  working: s.job?.status === 'running' || !!s.busy || !!s.opConfirm, locked: !!s.scenario?.pending || !!s.pending || !!s.busy || !!s.opConfirm,
   page: s.page, id: s.board?.id });
 const saved = board => ({ ...idle(), page: 'desk', board, data: board.data });
 
@@ -199,7 +199,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
     void reload();
   }
   function close(tab) {
-    if (!contains(tab) || tab.read().pending || tab.read().scenario?.pending) return;
+    if (!contains(tab) || tab.read().pending || tab.read().opConfirm || tab.read().scenario?.pending) return;
     const tabs = snap.tabs.filter(t => t !== tab);
     const active = tab.key === snap.active ? snap.beside ?? tabs.at(-1)?.key ?? null : snap.active;
     publish({ tabs, active, beside: [active, tab.key].includes(snap.beside) ? null : snap.beside });
@@ -344,7 +344,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       }
     }
     function write(request) {
-      if (flight || s.pending || s.stale || scenarioBusy(s) || !s.valid || closed || disposed || s.board?.archived === true) return;
+      if (flight || s.pending || s.opConfirm || s.stale || scenarioBusy(s) || !s.valid || closed || disposed || s.board?.archived === true) return;
       return call({ ...request, requestId: newId() }, board => {
         showBoard(board, 'Saved', request.action === 'edit');
         void reload();
@@ -422,7 +422,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         issue: { code: 'DISCONNECTED' }, stalled: false });
     }
     function reset() {
-      if (s.busy || s.pending) return;
+      if (s.busy || s.pending || s.opConfirm) return;
       clearPoll(); clearLease(); release(s.job);
       if (s.board) fresh(saved(s.board));
       else close(tab);
@@ -444,24 +444,40 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       // An operation confirm is a successful Board write. Replace the tab's
       // local draft state with the same clean snapshot used after an ordinary
       // save, so no superseded changes, trial or edit UI can linger and be
-      // replayed against the newer revision.
+      // replayed against the newer revision. Never move the visible Board
+      // backwards: a receipt may describe an older revision than the one the
+      // tab has already loaded. UI filters/selection are view state and stay.
       replaceBoard(board, notice = 'Saved') {
         if (closed || disposed || !board?.id) return false;
+        if (s.board?.id === board.id && Number.isFinite(board.revision) &&
+            Number.isFinite(s.board.revision) && board.revision < s.board.revision) return false;
         clearLease();
-        fresh({ ...saved(board), notice });
+        fresh({ ...saved(board), ui: s.ui, notice });
         return true;
+      },
+      // A manual operation confirmation is a write whose result can arrive
+      // after the user has typed. Hold a tab-level lock for the whole RPC so
+      // Canvas/forms/scenarios/save/close all refuse edits until it settles;
+      // this lock is owned by the tab, not by the mounted Operations panel.
+      lockOperation(token) {
+        if (closed || disposed || s.opConfirm) return false;
+        set({ opConfirm: String(token || 'confirm') });
+        return true;
+      },
+      unlockOperation(token) {
+        if (s.opConfirm === String(token || 'confirm')) set({ opConfirm: '' });
       },
       cancelRefresh: instance => leaveRefresh(instance, true),
       editRefresh: instance => leaveRefresh(instance, false),
       close: () => close(tab),
       amend(patch, modified = true) {
-        if (!s.busy && !s.pending) set({ form: { ...s.form, ...patch, ...(modified && { modified: true }) }, issue: null, notice: '' });
+        if (!s.busy && !s.pending && !s.opConfirm) set({ form: { ...s.form, ...patch, ...(modified && { modified: true }) }, issue: null, notice: '' });
       },
       begin(next, form = {}) {
-        if (s.busy || s.pending || s.changes.length || !s.valid || s.job || scenarioBusy(s)) return;
+        if (s.busy || s.pending || s.opConfirm || s.changes.length || !s.valid || s.job || scenarioBusy(s)) return;
         fresh({ ...idle(), ui: s.ui, page: next, form: { ...blank(), ...form } });
       },
-      load: () => !scenarioBusy(s) && call({ action: 'get', id: requestedId }, board => showBoard(board)),
+      load: () => !s.opConfirm && !scenarioBusy(s) && call({ action: 'get', id: requestedId }, board => showBoard(board)),
       editDraft() {
         if (s.stale || s.busy || s.pending || !s.valid || s.trial || s.job?.status !== 'ready' || s.job.refresh || s.form.reply.trim()) return;
         fresh({ amendment: s.job.draft.definition });
@@ -476,10 +492,10 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         });
       },
       scenario(instance, state) {
-        if (instance === s.instance && s.page === 'desk') set({ scenario: state });
+        if (instance === s.instance && s.page === 'desk' && !s.opConfirm) set({ scenario: state });
       },
       applyScenario(instance, actions) {
-        if (!s.board || s.page !== 'desk' || instance !== s.instance || s.stale || isDirty(s) || s.board.archived === true) throw Error('STALE');
+        if (!s.board || s.page !== 'desk' || instance !== s.instance || s.stale || s.opConfirm || isDirty(s) || s.board.archived === true) throw Error('STALE');
         if (!Array.isArray(actions) || actions.length < 1 || actions.length > 100 || actions.some(a => a.type !== 'edit')) throw Error('INVALID');
         const engine = createEngine(s.board.definition);
         let next = { data: s.data, ui: s.ui };
@@ -491,7 +507,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         return call({ action: 'revise', jobId: s.job.jobId, revision: s.job.revision, prompt: prompt.trim() }, job => accept(job, prompt));
       },
       action(instance, action, next) {
-        if (instance !== s.instance || s.busy || s.pending || s.stale || scenarioBusy(s)) throw Error('STALE');
+        if (instance !== s.instance || s.busy || s.pending || s.opConfirm || s.stale || scenarioBusy(s)) throw Error('STALE');
         if (s.board?.archived === true) throw Error('STALE');
         if (s.job?.status === 'ready') set({ trial: next.data });
         else if (s.page === 'desk' && s.board) {

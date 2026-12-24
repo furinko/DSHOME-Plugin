@@ -56,7 +56,7 @@ export function preview(React, ui) {
     const { locale, tab, s, validity } = x;
     const instance = s.instance;
     return h(Views, { key: instance, draftOwner: tab, instance, definition: draft.definition, data, locale, sources: draft, baseline,
-      readOnly, hideAuthoringNotes: true, busy: !!s.busy || !!s.pending || s.stale || scenarioBusy(s),
+      readOnly, hideAuthoringNotes: true, busy: !!s.busy || !!s.pending || s.stale || scenarioBusy(s) || !!s.opConfirm,
       onOperation,
       ...(!readOnly && { onValidityChange: validity, onAction: (action, next) => tab.action(instance, action, next) }),
       ...(desk && { ui: s.ui, onUiChange: ui => { if (tab.read().instance === instance) tab.set({ ui }); } }) });
@@ -121,7 +121,7 @@ export function preview(React, ui) {
     const [opRequest, setOpRequest] = React.useState(null);
     if (!board) return s.busy ? null : btn(t('Reread'), tab.load);
     const archived = board.archived === true;
-    const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s);
+    const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s) || !!s.opConfirm;
     const opsLocked = locked || !!s.busy || !!s.pending;
     const hasOperations = Array.isArray(board.definition.operations) && board.definition.operations.length > 0;
     const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
@@ -146,7 +146,7 @@ export function preview(React, ui) {
     scenarioBusy(s) && note(t('ScenarioBusy')),
     archived && note(t('ArchivedScenariosNote')),
     !archived && h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
-      run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending,
+      run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending || !!s.opConfirm,
       onChange: next => tab.scenario(s.instance, next), onApply: actions => tab.applyScenario(s.instance, actions) }),
     h(Facts, { draft: board, t }), h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived,
       onOperation: archived ? undefined : (key, rowId) => setOpRequest({ key, rowId, serial: Date.now() + Math.random() }) }),

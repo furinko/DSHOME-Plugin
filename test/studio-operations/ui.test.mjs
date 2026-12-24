@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import { createStudio, studioZh, studioEn } from '../../src/dshome/platform/studio/client/index.mjs';
 import { studioSession, disposeStudio } from '../../src/dshome/platform/studio/client/session.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
+import { createEngine } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { feedbackProbe } from './probes.mjs';
 
 const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve)); };
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 // Minimal stateful React harness matching the existing studio client tests.
 function createRuntime() {
@@ -365,16 +371,17 @@ test('UNCERTAIN confirmation retries with the original requestId and resolves th
   assert.equal(runtime.button('确认写回'), undefined);
 });
 
-test('dirty Desk blocks operation confirmation and a successful confirmation replaces local draft state cleanly', async t => {
+test('dirty Desk blocks confirmation; an in-flight confirmation locks every edit path and keeps view state', async t => {
   const probe = feedbackProbe();
   const board = feedbackBoard(probe);
   const updated = clone(board);
   updated.revision = 2;
   updated.data.tickets[0] = { ...updated.data.tickets[0], ...probe.output };
   const run = makeRun(probe);
+  const gate = deferred();
   const { runtime, calls, session } = await mountDesk(t, probe, board, request => {
     if (request.action === 'operationList') return { runs: [run] };
-    if (request.action === 'operationConfirm') return updated;
+    if (request.action === 'operationConfirm') return gate.promise;
   });
   // The initial operationList effect is not executed by this harness; load the
   // pending proposal through the explicit refresh button.
@@ -382,6 +389,9 @@ test('dirty Desk blocks operation confirmation and a successful confirmation rep
   await tick(); runtime.refresh();
   assert.ok(runtime.button('确认写回'));
   const tab = session.read().tabs[0];
+  const viewState = { selected: { tickets: 'T1' }, filters: { tickets: 'Console' } };
+  tab.set({ ui: viewState });
+  runtime.refresh();
   const change = { type: 'edit', table: 'tickets', id: 'T1', field: 'subject', value: 'unsaved local edit' };
   tab.set({ changes: [change] });
   runtime.refresh();
@@ -392,26 +402,119 @@ test('dirty Desk blocks operation confirmation and a successful confirmation rep
   assert.equal(tab.read().changes.length, 1);
   assert.equal(tab.read().data.tickets[0].subject, probe.data.tickets[0].subject);
 
-  // Clear the dirty state so the click itself is allowed. Simulate a local
-  // draft appearing while the confirm RPC is in flight: the successful
-  // response must replace it with the clean saved snapshot, not leave a stale
-  // change list to replay on the next save.
+  // Clear the dirty state so confirmation is allowed. The write stays in
+  // flight while the user tries every edit path.
   tab.set({ changes: [] });
   runtime.refresh();
   assert.equal(runtime.button('确认写回').props.disabled, false);
   assert.equal(runtime.click(runtime.button('确认写回')), true);
-  tab.set({ changes: [change], trial: clone(probe.data), form: { ...tab.read().form, modified: true } });
-  await tick(); runtime.refresh();
+  runtime.refresh();
+  assert.equal(tab.read().opConfirm, 'confirm:run-1');
+  assert.equal(tab.read().changes.length, 0);
+  // The Canvas receives busy/read-only through the session-level lock.
+  const canvases = runtime.all(node => node.props && Object.hasOwn(node.props, 'data-readonly'));
+  assert.ok(canvases.length >= 1);
+  assert.equal(canvases.some(node => node.props['data-readonly'] === true), true);
+  // A real Canvas edit callback is rejected and creates no local change.
+  const editAction = { type: 'edit', table: 'tickets', id: 'T1', field: 'subject', value: 'typed while confirm in flight' };
+  const next = createEngine(probe.definition).applyAction(tab.read().data, tab.read().ui, editAction);
+  assert.throws(() => tab.action(tab.read().instance, editAction, next), /STALE|版本|状态/);
+  assert.equal(tab.read().changes.length, 0);
+  assert.equal(tab.read().data.tickets[0].subject, probe.data.tickets[0].subject);
+  // Scenario edits and saves are locked out for the same in-flight window.
+  assert.throws(() => tab.applyScenario(tab.read().instance, [editAction]), /STALE|版本|状态/);
+  tab.scenario(tab.read().instance, { pending: 'scenario-edit' });
+  assert.equal(tab.read().scenario, null);
+  const editsBefore = calls.filter(call => call.action === 'edit').length;
+  tab.edit();
+  await tick();
+  assert.equal(calls.filter(call => call.action === 'edit').length, editsBefore);
+  assert.equal(tab.read().changes.length, 0);
+  assert.equal(calls.filter(call => call.action === 'operationConfirm').length, 1);
+
+  gate.resolve(updated);
+  await tick(12); runtime.refresh();
   assert.equal(calls.filter(call => call.action === 'operationConfirm').length, 1);
   const after = tab.read();
+  assert.equal(after.opConfirm, '');
   assert.equal(after.board.revision, 2);
   assert.equal(after.data.tickets[0].category, 'account');
   assert.deepEqual(after.changes, []);
   assert.equal(after.trial, null);
   assert.equal(after.form.modified, undefined);
-  assert.deepEqual(after.ui, {});
+  assert.deepEqual(after.ui, viewState);
   assert.match(runtime.text(), /已确认写回/);
   assert.equal(runtime.button('确认写回'), undefined);
+});
+
+test('a stale receipt never rolls back a newer Board; the client reloads the current revision', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe, clone(probe.data));
+  board.revision = 3;
+  board.data.tickets[0] = { ...board.data.tickets[0], subject: 'later revision on board' };
+  const staleReceipt = feedbackBoard(probe, clone(probe.data));
+  staleReceipt.revision = 2;
+  staleReceipt.data.tickets[0] = { ...staleReceipt.data.tickets[0], ...probe.output };
+  const run = makeRun(probe, { baseRevision: 1 });
+  const { runtime, calls, session } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [run] };
+    if (request.action === 'operationConfirm') return staleReceipt;
+  });
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await tick(); runtime.refresh();
+  const tab = session.read().tabs[0];
+  assert.equal(tab.read().board.revision, 3);
+  assert.equal(runtime.click(runtime.button('确认写回')), true);
+  await tick(16); runtime.refresh();
+  const confirmCall = calls.find(call => call.action === 'operationConfirm');
+  assert.ok(confirmCall);
+  assert.equal(confirmCall.expectedRevision, 3);
+  assert.equal(tab.read().board.revision, 3);
+  assert.equal(tab.read().board.data.tickets[0].subject, 'later revision on board');
+  assert.equal(tab.read().board.data.tickets[0].category, 'other');
+  assert.equal(tab.read().opConfirm, '');
+  // open() loaded once; the stale receipt triggered one fresh get instead of replacing.
+  assert.equal(calls.filter(call => call.action === 'get').length, 2);
+  assert.match(runtime.text(), /已确认写回/);
+  assert.equal(runtime.button('确认写回'), undefined);
+});
+
+test('changing or reloading the selected model route clears consent and requires it again', async t => {
+  const probe = feedbackProbe();
+  const board = feedbackBoard(probe);
+  const { runtime, api } = await mountDesk(t, probe, board, request => {
+    if (request.action === 'operationList') return { runs: [] };
+  });
+  api.ai = async () => ({ models: [
+    { provider: 'fake', model: 'model-a', name: 'Model A' },
+    { provider: 'fake', model: 'model-b', name: 'Model B' },
+  ] });
+  assert.equal(runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage')), true);
+  runtime.refresh();
+  assert.equal(runtime.click(runtime.button('加载模型')), true);
+  await tick(); runtime.refresh();
+  const modelSelect = () => runtime.find(node => node.type === 'select' && node.props['aria-label'] === '本次模型');
+  const consentBox = () => runtime.find(node => node.type === 'input' && node.props.type === 'checkbox');
+  runtime.choose(modelSelect(), '0');
+  runtime.refresh();
+  runtime.change(consentBox(), true);
+  runtime.refresh();
+  assert.equal(consentBox().props.checked, true);
+  assert.equal(runtime.button('开始运行').props.disabled, false);
+  // Switching the route invalidates the previous consent immediately.
+  runtime.choose(modelSelect(), '1');
+  runtime.refresh();
+  assert.equal(consentBox().props.checked, false);
+  assert.equal(runtime.button('开始运行').props.disabled, true);
+  runtime.change(consentBox(), true);
+  runtime.refresh();
+  assert.equal(runtime.button('开始运行').props.disabled, false);
+  // Reloading the catalog clears both the selection and its consent.
+  assert.equal(runtime.click(runtime.button('重新加载模型')), true);
+  await tick(); runtime.refresh();
+  assert.equal(modelSelect().props.value, '');
+  assert.equal(consentBox().props.checked, false);
+  assert.equal(runtime.button('开始运行').props.disabled, true);
 });
 
 test('pure v3 boards render no operations panel or entry buttons', async t => {

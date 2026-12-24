@@ -19,6 +19,26 @@ test('pure v3 definitions are unchanged and old unknown extensions stay fail-clo
     error => error.code === 'EXTENSION');
 });
 
+test('extension versions require the exact numeric version 1', () => {
+  for (const key of ['operations', 'canvas']) {
+    for (const version of ['1', '1.0', true, null, undefined, 2, 0]) {
+      const definition = clone(probe.definition);
+      definition.extensions = [{ key, version }];
+      if (version === undefined) delete definition.extensions[0].version;
+      assert.throws(() => validateDefinition(definition), error => error.code === 'EXTENSION',
+        `${key}@${JSON.stringify(version)} must be rejected`);
+    }
+    const exact = clone(probe.definition);
+    exact.extensions = [{ key, version: 1 }];
+    if (key === 'canvas') {
+      // Canvas alone carries no operations; removing them keeps the definition pure.
+      delete exact.operations;
+      for (const view of exact.views) delete view.operations;
+    }
+    assert.doesNotThrow(() => validateDefinition(exact), `${key}@1 must be accepted`);
+  }
+});
+
 test('positive definitions with operations extension validate without mutation', () => {
   for (const make of [feedbackProbe, novelProbe, stockProbe]) {
     const source = make().definition;

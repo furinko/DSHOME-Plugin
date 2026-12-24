@@ -8,7 +8,9 @@ import { hasInvisibleText, hasLocalPathOrUrl, hasScriptOrCredential } from './te
 // second list that could silently drift from workbench_capabilities/ENGINE_GUIDE.
 const viewKinds = C.viewKinds;
 const fieldKinds = C.fieldKinds;
-const allowedExtensions = new Set(C.extensions.map(item => `${item.key}@${item.version}`));
+// Strict key and numeric version equality: template strings would coerce a
+// string "1" into the trusted numeric version 1 and diverge from drafts/store.
+const allowedExtension = ext => C.extensions.some(item => item.key === ext.key && item.version === ext.version);
 function flag(item, prop, path) {
   if (own(item,prop)) ensure(typeof item[prop] === 'boolean',`${path}.${prop}`,'须为布尔值');
 }
@@ -113,7 +115,7 @@ export function build(input) {
   const extensions = indexed(definition.extensions === undefined ? [] : definition.extensions,'extensions',16,0);
   for (const ext of extensions.values()) {
     shape(ext,['key','version'],'extensions');
-    ensure(allowedExtensions.has(`${ext.key}@${ext.version}`),
+    ensure(allowedExtension(ext),
       'extensions','未安装所需的受信扩展或版本','EXTENSION');
   }
   const columns = new Map(), order = [], scans = new Map(), units = {};

@@ -221,7 +221,7 @@ export function createStudio(React) {
       s.checked && btn(t('Abandon'), tab.abandonReceipt, false, 'danger')),
     busy && box('status', progress(t('Waiting')),
       ['stop','stopping'].includes(s.busy) && t('Stopping'), showStop && btn(t('Stop'), tab.stop, false, 'danger')),
-    h('div', { className: 'wsc-content', inert: !!(s.pending || busy || s.guard), 'aria-busy': busy },
+    h('div', { className: 'wsc-content', inert: !!(s.pending || busy || s.guard), 'aria-busy': busy || !!s.opConfirm },
       !s.job && s.page !== 'desk' && row(btn('← ' + t(s.board ? 'Back' : 'Cancel'), goBack, !!s.busy, 'plain'),
         !s.board && !s.checking && h(NewMenu, { x })),
       Component && h(Component, { x })));
@@ -273,7 +273,7 @@ export function createStudio(React) {
           const s = tab.read(), label = title(tab, t);
           return h('div', { className: 'wsc-group', key: tab.key },
             btn(`${isDirty(s) ? '• ' : ''}${label}`, () => session.select(tab), false, '', { 'aria-pressed': tab === current, title: label }),
-            btn('×', () => close(tab), !!s.pending || !!s.busy || !!s.scenario?.pending, 'plain', { 'aria-label': `${t('Close')} · ${label}` }));
+            btn('×', () => close(tab), !!s.pending || !!s.busy || !!s.opConfirm || !!s.scenario?.pending, 'plain', { 'aria-label': `${t('Close')} · ${label}` }));
         }), btn('＋', () => session.open('create'), false, 'plain', { title: t('Create'), 'aria-label': t('Create') })),
       h(Library, { x }), h('div', { className: 'wsc-panes', hidden: !current },
         ...snap.tabs.map(tab => h(Panel, { key: tab.key, shared: x, tab }))),

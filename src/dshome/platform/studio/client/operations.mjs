@@ -64,6 +64,10 @@ export function createOperations(React, ui) {
         if (!mounted.current) return;
         if (!Array.isArray(list)) throw Object.assign(Error('INVALID'), { code: 'INVALID' });
         setModels(list);
+        // A refreshed catalog can reorder or replace routes; never carry a
+        // previous model choice or consent across it.
+        setSelectedIndex(null);
+        setConsentFor(null);
         setBusy('');
       }).catch(error => {
         if (!mounted.current) return;
@@ -149,6 +153,11 @@ export function createOperations(React, ui) {
     };
     const confirmRun = run => {
       if (busy || locked) return;
+      const token = `confirm:${run.runId}`;
+      // Synchronous tab-level lock: Canvas/forms/scenarios/save/close refuse
+      // edits until this write settles, and the lock lives on the tab rather
+      // than on this component mount.
+      if (!tab.lockOperation(token)) return;
       setBusy(`confirm:${run.runId}`); setIssue(null);
       const requests = confirmRequests.current;
       let requestIdValue = requests.get(run.runId);
@@ -163,16 +172,25 @@ export function createOperations(React, ui) {
         if (!next || next.id !== board.id) throw Object.assign(Error('UNCERTAIN'), { code: 'UNCERTAIN' });
         requests.delete(run.runId);
         const current = tab.read();
-        if (current.board?.id === board.id) tab.replaceBoard(next);
+        // A receipt proves the original write landed; it is not necessarily
+        // the latest Board. Never replace a newer local Board with an older
+        // receipt: keep it and reload the current revision from the Host.
+        const staleReceipt = current.board?.id === board.id && Number.isFinite(next.revision) &&
+          Number.isFinite(current.board.revision) && next.revision < current.board.revision;
+        if (current.board?.id === board.id && !staleReceipt) tab.replaceBoard(next);
         setRuns(current => current.map(item => item.runId === run.runId
           ? { ...item, status: 'confirmed', error: null, uncertain: false, resultRevision: next.revision } : item));
         setBusy('');
         if (session?.reload) void session.reload();
+        if (staleReceipt) {
+          tab.unlockOperation(token);
+          void tab.load();
+        }
       }).catch(error => {
         if (!mounted.current) return;
         if (error?.code !== 'UNCERTAIN') requests.delete(run.runId);
         setIssue(issueOf(t, error)); setBusy('');
-      });
+      }).finally(() => tab.unlockOperation(token));
     };
     const runAction = (run, action) => {
       if (busy) return;
@@ -221,7 +239,12 @@ export function createOperations(React, ui) {
             h('label', { className: 'wsc-field' }, h('span', null, t('OpsModel')),
               select(selectedIndex === null ? '' : String(selectedIndex),
                 [['', t('Choose')], ...models.map((item, index) => [String(index), `${item.name || item.model} · ${item.provider} / ${item.model}`])],
-                value => setSelectedIndex(value === '' ? null : Number(value)),
+                value => {
+                  setSelectedIndex(value === '' ? null : Number(value));
+                  // Consent is for one explicit provider/model route and one
+                  // request; changing the route invalidates it.
+                  setConsentFor(null);
+                },
                 { 'aria-label': t('OpsModel'), disabled: !!busy || !models.length })),
             btn(t('OpsReloadModels'), loadModels, !!busy, 'plain'),
           ),

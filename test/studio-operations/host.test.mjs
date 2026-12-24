@@ -808,6 +808,101 @@ test('a slow store edit that becomes UNCERTAIN cannot be expired, stopped or dis
   assert.equal((await controller.run({ action: 'operationPoll', runId: run.runId })).status, 'confirmed');
 });
 
+test('receipt settlement returns the current Board after later edits and never rolls back to the receipt revision', async t => {
+  const probe = feedbackProbe();
+  const storageDomain = memory();
+  const realStore = createStore(storageDomain);
+  let editCalls = 0, firstUncertain = true;
+  const store = {
+    ...realStore,
+    run(input, authorized) {
+      if (input.action === 'edit') {
+        editCalls++;
+        if (input.requestId === 'uncertain-advance' && firstUncertain) {
+          firstUncertain = false;
+          return realStore.run(input, authorized).then(() => {
+            throw Object.assign(Error('write result unknown'), { code: 'UNCERTAIN' });
+          });
+        }
+      }
+      return realStore.run(input, authorized);
+    },
+  };
+  const fake = fakeLlm(probe.output);
+  const controller = createController({
+    store, prepareRevision, evaluate, operationEnabled,
+    importPackage, exportPackage, previewUpgrade, composeDefinitions,
+    openSources, bindDraft, inspectBinding,
+    hasProvider: id => id === 'fake',
+    authorizeModel: async route => select(await catalog(fake.llm), route),
+    preflight: async () => ({ ok: true }),
+    make: async () => { throw Error('unused'); },
+    completeOperation: (route, request) => completeText(fake.llm, route, request),
+  });
+  t.after(() => controller.dispose());
+  const board = await createBoard(controller, probe.definition, probe.data, 'receipt-latest-board');
+  const run = await controller.run(operationStart(probe, board));
+  await waitRun(controller, run.runId);
+  await assert.rejects(controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 1,
+    requestId: 'uncertain-advance' }), error => error.code === 'UNCERTAIN');
+  assert.equal(editCalls, 1);
+  const landed = await controller.run({ action: 'get', id: board.id });
+  assert.equal(landed.revision, 2);
+  assert.equal(landed.data.tickets[0].category, 'account');
+  // Another editor advances the Board past the receipt revision.
+  const later = await controller.run({ action: 'edit', id: board.id, expectedRevision: 2, requestId: 'later-edit',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T1', field: 'subject', value: 'later revision on board' }] });
+  assert.equal(later.revision, 3);
+  assert.equal(editCalls, 2);
+  // Settling the uncertain proposal checks the receipt but answers with the
+  // latest Board (with the later edit still present), issuing no write.
+  const resolved = await controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 3,
+    requestId: 'uncertain-advance' });
+  assert.equal(resolved.revision, 3);
+  assert.equal(resolved.data.tickets[0].subject, 'later revision on board');
+  assert.equal(resolved.data.tickets[0].category, 'account');
+  assert.equal(editCalls, 2);
+  assert.deepEqual(resolved, await controller.run({ action: 'get', id: board.id }));
+  assert.equal((await controller.run({ action: 'operationPoll', runId: run.runId })).status, 'confirmed');
+  // Replaying the settled confirmation with the same request/expected revision
+  // stays idempotent and still returns the current Board.
+  const again = await controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 3,
+    requestId: 'uncertain-advance' });
+  assert.deepEqual(again, resolved);
+  assert.equal(editCalls, 2);
+  // Archiving advances again; the verified receipt still settles to the
+  // current (archived) Board rather than an older live snapshot.
+  const archived = await controller.run({ action: 'archive', id: board.id, expectedRevision: 3,
+    requestId: 'archive-after-receipt', value: true });
+  assert.equal(archived.revision, 4);
+  assert.equal(archived.archived, true);
+  const afterArchive = await controller.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 3,
+    requestId: 'uncertain-advance' });
+  assert.equal(afterArchive.revision, 4);
+  assert.equal(afterArchive.archived, true);
+  assert.equal(editCalls, 2);
+});
+
+test('idempotent confirmation after a later edit returns the latest Board and does not write again', async t => {
+  const probe = feedbackProbe();
+  const { host } = hostFor(t, { answer: probe.output });
+  const board = await createBoard(host, probe.definition, probe.data, 'idempotent-latest-board');
+  const run = await host.run(operationStart(probe, board));
+  await waitRun(host, run.runId);
+  const confirmed = await host.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 1,
+    requestId: 'idem-confirm' });
+  assert.equal(confirmed.revision, 2);
+  const later = await host.run({ action: 'edit', id: board.id, expectedRevision: 2, requestId: 'idem-later-edit',
+    actions: [{ type: 'edit', table: 'tickets', id: 'T1', field: 'subject', value: 'later edit survives replay' }] });
+  assert.equal(later.revision, 3);
+  const again = await host.run({ action: 'operationConfirm', runId: run.runId, expectedRevision: 1,
+    requestId: 'idem-confirm' });
+  assert.equal(again.revision, 3);
+  assert.equal(again.data.tickets[0].subject, 'later edit survives replay');
+  assert.equal(again.data.tickets[0].category, 'account');
+  assert.equal((await host.run({ action: 'history', id: board.id })).boards.length, 3);
+});
+
 test('platform wire classifies operationConfirm as a studio write and accepts every new fixed error code', () => {
   assert.equal(isStudioWrite({ action: 'studio', request: { action: 'operationConfirm' } }), true);
   assert.equal(isStudioWrite({ action: 'studio', request: { action: 'operationStart' } }), false);
