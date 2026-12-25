@@ -6,6 +6,12 @@ const TASK_TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const PROPOSAL_OPEN = new Set(['pending', 'committing', 'uncertain']);
 const CANCELABLE = new Set(['queued', 'running', 'awaiting_review', 'paused', 'failed']);
 const RESUMABLE = new Set(['paused', 'failed', 'completed']);
+// Only explicit, pre-creation Host rejections may release a start requestId.
+// Every other failure (UNCERTAIN, UNAVAILABLE, FAILED, TIMEOUT, unknown code,
+// disconnect/abort) might have been accepted and keeps the form locked.
+const DETERMINISTIC_START_REJECT = new Set([
+  'STALE', 'INVALID', 'DENIED', 'CANCELLED', 'CAPACITY', 'NO_MODEL', 'ROUTE', 'UNSUPPORTED', 'OVER_BUDGET',
+]);
 const HINTS = {
   STALE: 'TaskStaleHint', UNCERTAIN: 'TaskUncertainHint', DENIED: 'TaskDeniedHint',
   CANCELLED: 'TaskCancelledHint', CAPACITY: 'TaskCapacityHint', NO_MODEL: 'TaskNoModelHint',
@@ -225,10 +231,14 @@ export function createTasks(React, ui, options = {}) {
     const detailFlight = React.useRef(null);
     const writeFlight = React.useRef(null);
     const modelsFlight = React.useRef(null);
+    const listFlightDone = React.useRef(null);
     const startReq = React.useRef(null);
-    const checkFlight = React.useRef(false);
+    const checkFlight = React.useRef(null);
     const lockedRef = React.useRef(false);
     lockedRef.current = accounts.startUncertain === true;
+    const boardIdLive = React.useRef(board.id);
+    boardIdLive.current = board.id;
+    const boardGen = React.useRef(0);
     const setAccount = patch => setAccounts(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }));
     const lockedNow = () => disposed.current || linkRef.current || lockedRef.current;
 
@@ -250,6 +260,9 @@ export function createTasks(React, ui, options = {}) {
       if (disposed.current || linkRef.current || listFlight.current) return null;
       const ctrl = new AbortController();
       listFlight.current = ctrl;
+      let settleDone;
+      const done = new Promise(resolve => { settleDone = resolve; });
+      listFlightDone.current = done;
       if (!quiet) setListLoading(true);
       try {
         const result = await api.studio({ action: 'taskList', id: board.id }, ctrl.signal);
@@ -271,6 +284,8 @@ export function createTasks(React, ui, options = {}) {
         return null;
       } finally {
         if (listFlight.current === ctrl) listFlight.current = null;
+        if (listFlightDone.current === done) listFlightDone.current = null;
+        settleDone();
         if (!disposed.current && !ctrl.signal.aborted && !quiet) setListLoading(false);
       }
     }
@@ -357,6 +372,7 @@ export function createTasks(React, ui, options = {}) {
     // keeps the last snapshot visible and frozen instead of clearing selection.
     React.useEffect(() => {
       disposed.current = false;
+      boardGen.current += 1;
       setListData(null);
       setListIssue(null);
       setSelectedId(null);
@@ -373,8 +389,9 @@ export function createTasks(React, ui, options = {}) {
         models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, startUncertain: false, startChecking: false,
       });
       startReq.current = null;
-      checkFlight.current = false;
+      checkFlight.current = null;
       return () => {
+        boardGen.current += 1;
         listFlight.current?.abort();
         detailFlight.current?.abort();
         listFlight.current = null;
@@ -429,15 +446,14 @@ export function createTasks(React, ui, options = {}) {
       Promise.resolve(call).then(result => {
         if (disposed.current || ctrl.signal.aborted || linkRef.current || modelsFlight.current !== ctrl) return;
         if (!Array.isArray(result?.models)) throw Object.assign(Error('INVALID'), { code: 'INVALID' });
-        setAccount(current => lockedRef.current
-          ? { ...current, models: result.models }
+        setAccount(current => current.startUncertain
+          ? current
           : { ...current, models: result.models, modelIndex: null, consent: false });
       }).catch(error => {
         if (disposed.current || ctrl.signal.aborted || linkRef.current || modelsFlight.current !== ctrl) return;
-        setAccount(current => ({
-          ...current, models: [], modelsIssue: errorInfo(t, error),
-          ...(lockedRef.current ? {} : { modelIndex: null }),
-        }));
+        setAccount(current => current.startUncertain
+          ? current
+          : { ...current, models: [], modelsIssue: errorInfo(t, error), modelIndex: null });
       }).finally(() => {
         if (modelsFlight.current === ctrl) modelsFlight.current = null;
         if (!disposed.current && !ctrl.signal.aborted) setAccount({ modelsBusy: false });
@@ -533,12 +549,16 @@ export function createTasks(React, ui, options = {}) {
       // second task when the first start actually succeeded.
       const outcome = await write('task:start', { ...stored.base, requestId: stored.requestId });
       if (outcome.ok) {
-        startReq.current = null;
         const started = outcome.result?.task;
         if (!started?.id) {
+          // ok:true without a task id is not proof that nothing was created;
+          // keep the idempotent request and make the human verify.
+          startReq.current = stored;
+          setAccount({ startUncertain: true });
           setIssue(errorInfo(t, { code: 'INVALID' }));
           return;
         }
+        startReq.current = null;
         setAccount({ startOpen: false, startUncertain: false, startChecking: false });
         selectedRef.current = started.id;
         setSelectedId(started.id);
@@ -548,35 +568,56 @@ export function createTasks(React, ui, options = {}) {
         setConfirm(null);
         setNotice(t('TaskNoticeStarted'));
         await refreshAfterWrite(started.id);
+      } else if (outcome.aborted) {
+        // Unmount discards everything; a disconnect/abort after dispatch may
+        // already have been accepted by the Host, so keep the original
+        // request and require explicit verification after reconnect.
+        if (disposed.current) return;
+        startReq.current = stored;
+        setAccount({ startUncertain: true });
       } else if (outcome.error) {
         const code = typeof outcome.error?.code === 'string' ? outcome.error.code : 'FAILED';
-        if (code === 'UNCERTAIN') {
+        if (DETERMINISTIC_START_REJECT.has(code)) {
+          startReq.current = null;
+        } else {
           startReq.current = stored;
           setAccount({ startUncertain: true });
-        } else {
-          startReq.current = null;
         }
         await refreshAfterWrite(null);
       }
     }
     async function checkUncertain() {
-      // Explicit human verification: actually refresh the task list (and the
-      // selected detail) before unlocking. A failed or disconnected refresh
-      // keeps the form locked and preserves the original requestId.
+      // Explicit human verification: wait for any single-flight list poll to
+      // settle, then perform a fresh read of this exact board. A failed,
+      // disconnected, superseded or unmounted check keeps the form locked and
+      // preserves the original requestId.
       if (disposed.current || linkRef.current || checkFlight.current) return;
-      checkFlight.current = true;
+      const startedBoard = board.id;
+      const startedGen = boardGen.current;
+      const token = { boardId: startedBoard, gen: startedGen };
+      const sameBoard = () => !disposed.current && !linkRef.current
+        && boardIdLive.current === startedBoard && boardGen.current === startedGen;
+      checkFlight.current = token;
       setAccount({ startChecking: true });
       try {
+        for (let attempt = 0; attempt < 8 && listFlightDone.current; attempt++) {
+          const pending = listFlightDone.current;
+          await pending;
+          if (!sameBoard()) return;
+        }
+        if (!sameBoard()) return;
         const listed = await loadList();
-        if (listed && selectedRef.current && !disposed.current && !linkRef.current) {
+        if (!listed || !sameBoard()) return;
+        if (selectedRef.current) {
           await loadDetail(selectedRef.current, { quiet: true });
+          if (!sameBoard()) return;
         }
-        if (listed && !disposed.current && !linkRef.current) {
-          setAccount(current => (current.startUncertain ? { ...current, startUncertain: false } : current));
-        }
+        setAccount(current => (current.startUncertain ? { ...current, startUncertain: false } : current));
       } finally {
-        checkFlight.current = false;
-        if (!disposed.current) setAccount({ startChecking: false });
+        if (checkFlight.current === token) checkFlight.current = null;
+        if (!disposed.current && boardIdLive.current === startedBoard && boardGen.current === startedGen) {
+          setAccount({ startChecking: false });
+        }
       }
     }
     function selectTask(id) {

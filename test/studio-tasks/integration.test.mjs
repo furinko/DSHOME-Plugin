@@ -223,3 +223,109 @@ test('Studio UNCERTAIN start keeps the form, model route and requestId locked, a
   const gets = await harness.host.run({ action: 'taskGet', id: board.id, taskId: finalList.tasks[0].id });
   assert.equal(gets.task.runs.length, 1);
 });
+
+test('real Host accepted start then client disconnect keeps the request locked and replays the receipt without a second task or runner invocation', async t => {
+  let invocations = 0;
+  const runTask = scriptRunner(async () => { invocations++; return 'DONE'; });
+  const harness = await createHostHarness(t, { data: boardB(), runTask });
+  const board = harness.board;
+  let first = true;
+  const api = makeApi({
+    board,
+    onStudio: async (request, signal) => {
+      if (request.action === 'taskStart' && first) {
+        first = false;
+        // The real Host accepts and creates the task before the client link drops.
+        const result = await harness.host.run(request);
+        assert.equal(result.ok, true, JSON.stringify(result));
+        return await new Promise((resolve, reject) => {
+          const abort = () => reject(Object.assign(new Error('aborted'), { code: 'ABORT_ERR' }));
+          if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+        });
+      }
+      return harness.host.run(request, signal);
+    },
+  });
+  const { runtime, setIssue } = mountTasks(t, { board, api: api.api, pollMs: 10 });
+  await runtime.settle();
+  assert.equal(runtime.click(buttonByText(runtime, '发起任务')), true);
+  await runtime.settle();
+  runtime.change(selectByAria(runtime, '任务模板'), 'plan_restock');
+  await runtime.settle();
+  runtime.change(inputByAria(runtime, '任务标题（可选）'), '断线前标题');
+  await runtime.settle();
+  runtime.change(selectByAria(runtime, '任务模型'), '0');
+  await runtime.settle();
+  const consent = checkboxByText(runtime, '我明确同意用所选模型发起本次任务');
+  assert.ok(consent);
+  runtime.change(consent, true);
+  await runtime.settle();
+  const submit = () => buttonByText(runtime, '同意并开始');
+  assert.equal(runtime.click(submit()), true);
+  await runtime.settle();
+  const firstCall = api.calls.filter(call => call.action === 'taskStart').at(-1);
+  assert.ok(firstCall?.requestId);
+  const accepted = await harness.host.run({ action: 'taskList', id: board.id });
+  assert.equal(accepted.tasks.length, 1, 'the real Host created one task before the disconnect');
+  assert.equal(runtime.text().includes('正在发起任务…'), true);
+
+  setIssue({ code: 'DISCONNECTED' });
+  await runtime.settle();
+  assert.match(runtime.text(), /发起结果未确认/);
+  setIssue(null);
+  await runtime.settle();
+  assert.equal((await harness.host.run({ action: 'taskList', id: board.id })).tasks.length, 1);
+  assert.match(runtime.text(), /发起结果未确认/);
+  assert.equal(inputByAria(runtime, '任务标题（可选）').props.disabled, true, 'title stays locked after reconnect');
+  assert.equal(selectByAria(runtime, '任务模板').props.disabled, true);
+  assert.equal(selectByAria(runtime, '任务模型').props.disabled, true);
+  assert.equal(checkboxByText(runtime, '我明确同意用所选模型发起本次任务').props.disabled, true);
+  assert.equal(buttonByText(runtime, '重新加载模型').props.disabled, true);
+  assert.equal(buttonByText(runtime, '收起发起表单').props.disabled, true);
+  assert.equal(buttonByText(runtime, '发起任务').props.disabled, true);
+  assert.equal(submit().props.disabled, true);
+  const modelCallsBefore = api.aiCalls.length;
+
+  // Every bypass attempt is refused and never sends another start while locked.
+  runtime.change(inputByAria(runtime, '任务标题（可选）'), 'changed after reconnect');
+  runtime.change(selectByAria(runtime, '任务模板'), 'review_contract');
+  runtime.change(selectByAria(runtime, '任务模型'), '1');
+  const consentAgain = checkboxByText(runtime, '我明确同意用所选模型发起本次任务');
+  assert.ok(consentAgain);
+  runtime.change(consentAgain, false);
+  runtime.click(buttonByText(runtime, '重新加载模型'));
+  runtime.click(buttonByText(runtime, '收起发起表单'));
+  runtime.click(buttonByText(runtime, '发起任务'));
+  await runtime.settle();
+  assert.equal(api.aiCalls.length, modelCallsBefore, 'model catalog is not reloaded under lock');
+  assert.equal(inputByAria(runtime, '任务标题（可选）').props.value, '断线前标题', 'title edit is refused');
+  assert.equal(selectByAria(runtime, '任务模板').props.value, 'plan_restock');
+  assert.equal(selectByAria(runtime, '任务模型').props.value, '0');
+  assert.equal(checkboxByText(runtime, '我明确同意用所选模型发起本次任务').props.checked, true);
+  assert.equal(submit().props.disabled, true);
+  assert.equal(api.calls.filter(call => call.action === 'taskStart').length, 1, 'no second taskStart before explicit verification');
+  assert.equal((await harness.host.run({ action: 'taskList', id: board.id })).tasks.length, 1);
+
+  // Explicit verification refreshes the list and unlocks the unchanged form;
+  // resubmission carries the exact original request so the real Host replays
+  // its receipt instead of creating a second task or invoking the runner again.
+  const check = buttonByText(runtime, '我已核对，刷新任务列表');
+  assert.ok(check);
+  assert.equal(runtime.click(check), true);
+  await runtime.settle();
+  assert.equal(runtime.text().includes('发起结果未确认'), false, 'successful explicit check unlocks');
+  assert.equal(submit().props.disabled, false);
+  assert.equal(runtime.click(submit()), true);
+  await runtime.settle();
+  const starts = api.calls.filter(call => call.action === 'taskStart');
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1].requestId, firstCall.requestId, 'the original requestId is replayed');
+  assert.deepEqual(starts[1], firstCall, 'the original request body is replayed unchanged');
+  await waitFor(runtime, rt => rt.text().includes('任务详情') && rt.text().includes('已完成'), 'replayed task detail');
+  const finalList = await harness.host.run({ action: 'taskList', id: board.id });
+  assert.equal(finalList.tasks.length, 1, 'real Host keeps exactly one task after replay');
+  assert.equal(finalList.tasks[0].id, accepted.tasks[0].id);
+  assert.equal(invocations, 1, 'the scripted model runner is invoked only once across disconnect + replay');
+  const detail = await harness.host.run({ action: 'taskGet', id: board.id, taskId: finalList.tasks[0].id });
+  assert.equal(detail.task.runs.length, 1);
+});
