@@ -341,6 +341,7 @@ const labels = {
   TaskError_LIMIT: ['达到步数或输出上限', 'Step or output limit reached'],
   TaskError_HALTED: ['已紧急停止', 'Halted'],
   TaskError_PAUSED: ['已暂停', 'Paused'],
+  TaskError_ARCHIVED: ['已归档', 'Archived'],
   TaskError_PENDING_REVIEW: ['有待审提案', 'Pending review'],
   TaskError_REFERENCE: ['引用不存在', 'Missing reference'],
   TaskError_FORBIDDEN: ['无权访问', 'Forbidden'],

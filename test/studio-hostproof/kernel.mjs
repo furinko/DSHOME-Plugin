@@ -24,7 +24,7 @@ export function transient(ctx,id,meta) {
 }
 export const route = { provider: 'offline-fixture', model: 'host-proof' };
 
-export async function withKernel(answer, run, { desktop = false } = {}) {
+export async function withKernel(answer, run, { desktop = false, usageForCall } = {}) {
   const ctx = new Context();
   const root = await mkdtemp(join(tmpdir(), 'whale-sdk-proof-'));
   const logs = join(root, 'logs');
@@ -46,6 +46,8 @@ export async function withKernel(answer, run, { desktop = false } = {}) {
         if (block.type === 'text') yield { type: 'text-delta', index, text: block.text };
         yield { type: 'block-end', index, block };
       }
+      const usage = typeof usageForCall === 'function' ? usageForCall(options, requests.length, blocks) : null;
+      if (usage) yield { type: 'usage', usage };
       yield { type: 'finish', reason: { kind: blocks.some(b => b.type === 'tool-call') ? 'tool-calls' : 'stop' } };
     }
   }
