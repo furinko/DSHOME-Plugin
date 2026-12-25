@@ -96,10 +96,10 @@ export const CAPABILITIES = Object.freeze({
   execution: Object.freeze({
     supported: true,
     extension: 'execution@1',
-    scope: 'host-runtime-without-ui',
+    scope: 'host-and-client-without-desktop-verification',
     hostWired: true,
     runtimeSupported: true,
-    uiWired: false,
+    uiWired: true,
     taskRpc: true,
     fixedTools: Object.freeze([
       'board_describe', 'board_query', 'project_read', 'draft_read', 'draft_write',
@@ -109,7 +109,7 @@ export const CAPABILITIES = Object.freeze({
     taskLedgerPersistence: 'durable',
     taskDraftPersistence: 'content-addressed',
     approvalCommit: 'single-store-edit-with-receipt-reconcile',
-    uiNote: '任务面板（S5）尚未实现；Host RPC/内核/存储已接线，真实模型未验证。',
+    uiNote: 'Studio 任务面板已接线（client/tasks.mjs，仅声明 execution@1 的台显示）；客户端组件/控制器与离线探针已验证，真实桌面 GUI、真实模型与真机重启未验证。',
     rolesMax: X.roles,
     tasksMax: X.tasks,
     instructionsMaxChars: X.instructionsChars,
@@ -166,5 +166,5 @@ export const CAPABILITY_GUIDE = [
   `作业仅在 owner 显式选择 provider/model 并明确同意后运行一次无工具 completion；input.fields 只发送本表当前行的这些字段快照（原始或公式可读字段），instruction 是纯文本任务描述（≤${OPERATION_LIMITS.instructionChars} 字符），不得含 URL、脚本、凭据或模型绑定。output.fields 只能引用同表原始可写字段，排除主键、只读、公式、带 transitions 的状态字段；运行时按类型/枚举/范围/maxChars 校验。limits 只可收紧：timeoutMs ≤ ${OPERATION_LIMITS.timeoutMsHard}，maxOutputChars ≤ ${OPERATION_LIMITS.outputCharsHard}；approval 首版只支持 required。`,
   '执行只产出字段级 diff 提案，Board/data/revision 不变；人工确认后才经既有 store edit 原子写回并留下可恢复的历史修订。触发器不自启、不自动恢复：定义只能声明，必须由 owner 对具体 provider/model 与预算显式武装；武装只在 Host 内存中并绑定当前连接，断连/降权/卸载/归档/重启即撤防。edit 只在成功提交命中后入队，interval 由 Host 受控滴答；触发与手动运行共用并发、容量、预算守卫及人工确认流程。仍无后台常驻、不自动提交、不自动重试、不调用工具、不新建记录或跨表写入、无持久运行台账；运行记录仅在内存。能力清单可通过 workbench_capabilities 读取。',
   `execution 扩展（execution@1）：仅当 extensions 声明 {"key":"execution","version":1} 时允许顶层 execution:{roles,tasks}，未知键、未知版本与其它顶层字段一律拒绝。roles 1–${X.roles} 个、tasks 1–${X.tasks} 个；角色含 key/label/instructions(1–${X.instructionsChars} 字符)/grants/limits?，任务含 key/label/role/goal(1–${X.goalChars} 字符)/inputs?/allowRoot?。grants.read 最多 ${X.readTablesPerRole} 表且 fields 必须显式列出（可含可读公式列）；propose.create/update 的 fields 必须显式、≤${X.grantFields} 个、每表仅一次，update 排除主键、公式、只读字段，create 允许主键但排除公式、只读字段。limits 只可收紧：${JSON.stringify(TASK_RUN_DEFAULTS)}。定义禁止 autonomy、autoCommit、schedule、webhook、script、model、provider、credentials 等执行自治、模型绑定、凭据或脚本字段。`,
-  `execution 已接线 Host RPC/内核/7 固定工具/台账草稿存储/审批后单次 store.edit 提交对账（hostWired=true, runtimeSupported=true, scope=host-runtime-without-ui, uiWired=false）；UI（S5）未实现、真实模型未验；propose-only：不自动审批/提交/重试/后台，无货币费用，正式写入须 owner 批准。`,
+  `execution 已接线 RPC/内核/7 工具/台账/单次 store.edit 对账与 Studio 任务面板（hostWired=true, runtimeSupported=true, uiWired=true, scope=host-and-client-without-desktop-verification）；仅声明 execution@1 的台显示；真实桌面 GUI/真实模型未验证；propose-only，无货币。`,
 ].join('\n');

@@ -342,6 +342,18 @@ test('scenario A: authorized project source is read-only, draft references mater
   assert.match(sourceText, /条款可控/);
   const proposal = done.task.proposals[0];
   assert.equal(proposal.status, 'pending');
+  // The authorized root is visible only in the owner-only Task ledger record.
+  const listed = await h.run({ action: 'taskList', id: board.id });
+  assert.equal(JSON.stringify(listed).includes(root), false, 'task summaries never expose sourceRoot');
+  const draftMeta = done.task.drafts[0];
+  const draftPage = await h.run({
+    action: 'taskDraft', id: board.id, taskId: started.task.id, draftId: draftMeta.draftId, limit: 16,
+  });
+  assert.equal(String(draftPage.text).includes(root), false);
+  assert.equal(JSON.stringify(draftPage).includes(root), false, 'draft slices and metadata never expose sourceRoot');
+  assert.equal(JSON.stringify(await h.run({ action: 'get', id: board.id })).includes(root), false, 'Board data/definition never carry root');
+  const exported = await h.run({ action: 'export', id: board.id, revision: 1 });
+  assert.equal(JSON.stringify(exported).includes(root), false, 'share package never carries root');
   assert.equal(proposal.operations.length, 3);
   assert.equal(proposal.sourceLocators.length, 1);
   assert.equal(proposal.sourceLocators[0].path, 'contracts/acme-nda.md');

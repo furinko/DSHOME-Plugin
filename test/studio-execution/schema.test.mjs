@@ -293,10 +293,12 @@ test('role limits may only tighten the per-run defaults; invalid integers and un
 test('capabilities add execution without rewriting operations facts or guides', () => {
   assert.ok(CAPABILITIES.extensions.some(ext => ext.key === 'execution' && ext.version === 1));
   assert.equal(CAPABILITIES.execution.supported, true);
-  assert.equal(CAPABILITIES.execution.scope, 'host-runtime-without-ui');
+  assert.equal(CAPABILITIES.execution.scope, 'host-and-client-without-desktop-verification');
   assert.equal(CAPABILITIES.execution.hostWired, true);
   assert.equal(CAPABILITIES.execution.runtimeSupported, true);
-  assert.equal(CAPABILITIES.execution.uiWired, false);
+  assert.equal(CAPABILITIES.execution.uiWired, true);
+  assert.match(CAPABILITIES.execution.uiNote, /任务面板已接线/);
+  assert.match(CAPABILITIES.execution.uiNote, /真实桌面 GUI.*未验证/);
   assert.equal(CAPABILITIES.execution.taskRpc, true);
   assert.deepEqual(CAPABILITIES.execution.taskStorageDomains, ['dshome_tasks', 'dshome_task_drafts']);
   assert.equal(CAPABILITIES.execution.autoResume, false);
@@ -327,8 +329,10 @@ test('capabilities add execution without rewriting operations facts or guides', 
   assert.ok(CAPABILITIES.unsupported.includes('new-record-or-cross-table-writeback'));
   assert.match(CAPABILITY_GUIDE, /execution@1/);
   assert.match(CAPABILITY_GUIDE, /hostWired=true/);
-  assert.match(CAPABILITY_GUIDE, /S5/);
-  assert.match(CAPABILITY_GUIDE, /host-runtime-without-ui/);
+  assert.match(CAPABILITY_GUIDE, /uiWired=true/);
+  assert.match(CAPABILITY_GUIDE, /host-and-client-without-desktop-verification/);
+  assert.match(CAPABILITY_GUIDE, /Studio 任务面板/);
+  assert.match(CAPABILITY_GUIDE, /真实桌面 GUI\/真实模型未验证/);
   assert.match(CAPABILITY_GUIDE, /propose-only/);
   assert.match(ENGINE_GUIDE, /execution@1/);
   assert.ok(ENGINE_GUIDE.includes(CAPABILITY_GUIDE));

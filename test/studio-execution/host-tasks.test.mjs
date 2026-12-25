@@ -81,6 +81,7 @@ test('Host RPC end-to-end: taskStart -> taskList/taskGet/taskDraft -> taskDecide
   assert.equal(list.tasks[0].id, started.task.id);
   assert.equal(list.tasks[0].status, 'awaiting_review');
   assert.equal(list.tasks[0].lastRun.status, 'completed');
+  assert.equal(list.tasks[0].lastRun.stepCount, 3, 'task summary reports the latest run step count');
   assert.equal(list.tasks[0].pendingProposals, 1);
   assert.equal(list.tasks[0].draftCount, 1);
   assert.equal(list.budget.used.taskSteps, 3);

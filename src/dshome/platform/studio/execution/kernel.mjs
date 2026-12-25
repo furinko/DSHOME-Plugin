@@ -301,6 +301,23 @@ export function createTaskKernel(deps = {}) {
     if (existing.digest !== digest) throw problem('STALE', '该请求 ID 已用于其他操作。');
     return existing;
   }
+  // Replays are decided from the durable receipt before any Board revision,
+  // archive or halt gate. A completed start/resume must stay idempotent even
+  // when the owner has since edited or archived the Board.
+  async function replayTask(boardId, r, digest) {
+    try {
+      return await exclusive(async () => {
+        const ledger = await loadLedger(boardId);
+        const replay = checkReceipt(ledger, r.requestId, digest);
+        if (!replay) return null;
+        const task = ledger.tasks.find(item => item.id === replay.resultRef);
+        if (!task) throw problem('NOT_FOUND');
+        return { ok: true, task: clone(task), replayed: true };
+      });
+    } catch (error) {
+      throw HOST_CODES.has(error?.code) ? error : problem('FAILED');
+    }
+  }
   function receiptFor(ledger, requestId, digest, kind, resultRef, at) {
     return addReceipt(ledger, requestId, { digest, kind, at, resultRef });
   }
@@ -337,6 +354,7 @@ export function createTaskKernel(deps = {}) {
       ...(lastRun ? {
         lastRun: {
           id: lastRun.id, attempt: lastRun.attempt, status: lastRun.status, calls: lastRun.calls,
+          stepCount: lastRun.steps.length,
           baseRevision: lastRun.baseRevision, usage: clone(lastRun.usage),
           ...(lastRun.error ? { error: clone(lastRun.error) } : {}),
         },
@@ -1034,6 +1052,8 @@ export function createTaskKernel(deps = {}) {
     fail(requestKey(r.requestId), 'INVALID');
     fail(routeText(r.provider) && routeText(r.model), 'INVALID', '模型路线无效。');
     fail(r.consent === true, 'DENIED', '发起任务需要明确同意。');
+    const replayed = await replayTask(r.id, r, digest);
+    if (replayed) return replayed;
     let board = await readBoard(r.id, access);
     fail(board.archived !== true, 'INVALID', '工作台已归档，不能发起任务。');
     fail(board.revision === r.expectedRevision, 'STALE', '工作台版本已变化，请重新读取。');
@@ -1109,6 +1129,8 @@ export function createTaskKernel(deps = {}) {
     checkAccess(access);
     const digest = requestDigest(r);
     fail(requestKey(r.requestId), 'INVALID');
+    const replayed = await replayTask(r.id, r, digest);
+    if (replayed) return replayed;
     let board = await readBoard(r.id, access);
     fail(board.revision === r.expectedRevision, 'STALE', '工作台版本已变化，请重新读取。');
     let outcome;

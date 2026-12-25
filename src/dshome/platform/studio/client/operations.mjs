@@ -37,7 +37,10 @@ export function usageText(t, usage) {
 export function budgetText(t, budget) {
   if (!budget?.limits || !budget?.used || !budget?.remaining) return '';
   const reserved = budget.reserved?.tokens ?? 0;
-  return `${t('OpsBudget')}: ${t('OpsBudgetCalls')} ${budget.used.calls}/${budget.limits.maxCallsPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.calls} · ${t('OpsBudgetMakerSteps')} ${budget.used.makerSteps}/${budget.limits.maxMakerStepsPerHour} · ${t('OpsBudgetTokens')} ${budget.used.tokens}/${budget.limits.maxTokensPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.tokens} · ${t('OpsBudgetReserved')} ${reserved} · ${t('OpsBudgetActive')} ${budget.activeCalls ?? 0}`;
+  const taskSteps = Number.isSafeInteger(budget.used.taskSteps) && Number.isSafeInteger(budget.limits.maxTaskStepsPerHour)
+    ? ` · ${t('OpsBudgetTaskSteps')} ${budget.used.taskSteps}/${budget.limits.maxTaskStepsPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.taskSteps ?? '—'}`
+    : '';
+  return `${t('OpsBudget')}: ${t('OpsBudgetCalls')} ${budget.used.calls}/${budget.limits.maxCallsPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.calls} · ${t('OpsBudgetMakerSteps')} ${budget.used.makerSteps}/${budget.limits.maxMakerStepsPerHour} · ${t('OpsBudgetTokens')} ${budget.used.tokens}/${budget.limits.maxTokensPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.tokens} · ${t('OpsBudgetReserved')} ${reserved} · ${t('OpsBudgetActive')} ${budget.activeCalls ?? 0}${taskSteps}`;
 }
 function mergeRun(runs, run) {
   if (!run || typeof run.runId !== 'string') return runs;

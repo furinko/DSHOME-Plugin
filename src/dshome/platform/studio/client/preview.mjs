@@ -7,16 +7,18 @@ import { missingInputs } from '../portable/inputs.mjs';
 import { resolveRefresh } from '../store/resolve.mjs';
 import { caption, definitionChanges, measure } from './forms.mjs';
 import { createOperations, usageText, budgetText } from './operations.mjs';
+import { createTasks } from './tasks.mjs';
 import { failureReason } from './locale.mjs';
 
 export const hasAuthoringNotes = draft => [draft.warnings, draft.assumptions, draft.checks].some(list => list?.length);
 
-export function preview(React, ui) {
+export function preview(React, ui, options = {}) {
   const { h, row, stack, box, heading, btn, note, field, area, summary, progress, Paged } = ui;
   const Views = createStudioViews(React);
   const Editor = createEditor(React);
   const Scenarios = createScenarios(React);
   const Operations = createOperations(React, ui);
+  const Tasks = createTasks(React, ui, { pollMs: options.taskPollMs });
   function UsagePanel({ t, job }) {
     if (!job?.usage && !job?.budget) return null;
     const lines = [];
@@ -150,6 +152,8 @@ export function preview(React, ui) {
     const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s) || !!s.opConfirm;
     const opsLocked = locked || !!s.busy || !!s.pending;
     const hasOperations = Array.isArray(board.definition.operations) && board.definition.operations.length > 0;
+    const hasExecution = Array.isArray(board.definition.extensions)
+      && board.definition.extensions.some(ext => ext?.key === 'execution' && ext?.version === 1);
     const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
       parts: [{ id: board.id, revision: board.revision, views: board.definition.views, keys: board.definition.views.map(v => v.key) }] });
     return stack(row(heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
@@ -169,6 +173,7 @@ export function preview(React, ui) {
         !!Object.keys(board.bindings || {}).length && btn(t('Refresh'), () => tab.begin('refresh'), locked),
         btn(t('Share'), tab.share, locked), btn(t('SaveAs'), copy, locked), btn(t('History'), tab.history, locked),
         btn(t('Reread'), () => dirty ? x.ask('Reread', tab.load) : tab.load(), scenarioBusy(s), 'plain')),
+    hasExecution && h(Tasks, { key: board.id, x, board }),
     scenarioBusy(s) && note(t('ScenarioBusy')),
     archived && note(t('ArchivedScenariosNote')),
     !archived && h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,

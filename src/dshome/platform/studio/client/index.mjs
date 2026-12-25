@@ -13,11 +13,11 @@ function title(tab, t) {
   const { board, job, page } = tab.read();
   return board ? [board.name, board.project].filter(Boolean).join(' · ') : job?.draft?.definition?.name || t(names[page] || 'Session');
 }
-export function createStudio(React) {
+export function createStudio(React, options = {}) {
   const ui = controls(React);
   const { h, btn, row, stack, heading, note, box, input, check, progress } = ui;
   const { pages, NewMenu } = authoring(React, ui);
-  const { Job, Desk, History } = preview(React, ui);
+  const { Job, Desk, History } = preview(React, ui, options);
   const components = { ...pages, desk: Desk, history: History };
   function issue(e, t) {
     if (!e) return null;

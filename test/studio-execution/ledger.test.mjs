@@ -200,6 +200,33 @@ test('per-task run/proposal quotas trim oldest terminal records and protect acti
     ['h-2', 'h-3', 'h-4', 'h-5', 'h-6', 'h-7', 'h-8', 'h-9']);
 });
 
+test('run trimming protects the source run of retained terminal proposals', () => {
+  const ledger = createBoardLedger({ boardId: BOARD_ID });
+  const task = makeTask({ id: 'terminal-ref', status: 'completed', runs: [] });
+  task.runs = [terminalRun(task.id, 1, 'run-old'), ...Array.from({ length: 20 }, (_, i) => terminalRun(task.id, i + 2))];
+  task.proposals = [makeProposal(task, 'old-rejected', { runId: 'run-old', status: 'rejected', createdAt: 1000, updatedAt: 1000 })];
+  const trimmed = trimLedgerForCapacity({ ...ledger, tasks: [task] });
+  const kept = trimmed.tasks[0];
+  assert.equal(kept.runs.length, 20);
+  assert.ok(kept.runs.some(run => run.id === 'run-old'), 'run referenced by a retained terminal proposal stays');
+  assert.ok(kept.proposals.some(proposal => proposal.id === 'old-rejected'));
+  assert.equal(kept.runs.some(run => run.id === 'run-2'), false, 'the oldest unprotected run is trimmed instead');
+  assert.doesNotThrow(() => validateTask(kept));
+});
+
+test('approval history has a fixed limit of 64 entries with no silent trimming', () => {
+  const task = makeTask({ id: 'approval-cap', status: 'completed', runs: [] });
+  const approval = i => ({
+    id: `a-${i}`, proposalId: `p-${i}`, decision: 'rejected', actor: 'owner',
+    requestId: `req-${i}`, decidedAt: 1000 + i,
+  });
+  task.approvals = Array.from({ length: 64 }, (_, i) => approval(i));
+  assert.doesNotThrow(() => validateTask(clone(task)));
+  task.approvals.push(approval(64));
+  assert.throws(() => validateTask(task), { code: 'INVALID' });
+  assert.equal(task.approvals.length, 65, 'validator never trims or mutates the input');
+});
+
 test('receipt FIFO keeps the newest 256 entries and adding a duplicate is rejected', () => {
   let ledger = createBoardLedger({ boardId: BOARD_ID });
   for (let i = 0; i < 260; i++) ledger = addReceipt(ledger, `req-${i}`, receipt(i));
