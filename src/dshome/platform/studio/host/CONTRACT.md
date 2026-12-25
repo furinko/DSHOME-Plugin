@@ -32,8 +32,8 @@ Host `createStudioHost(ctx,{loadLegacy})` → `{run(request,signal,peerSignal?,i
 
 ## 观察、修改、确认
 
-- `{action:'poll',jobId}` / `{action:'stop',jobId}` → Job。start/refresh 后轮询到非 running。停止即撤权且不可再确认；切换草案/关闭时 stop 未完成任务。
-- `{action:'renew',jobId}` → `{alive:true}`。start/refresh/bind 的 running、question、ready 须在 90 秒内续租；轮询也算续租。过期不接受迟到的续租、修改或发布，须重新授权。所有草案 30 分钟绝对上限；单轮制作 5 分钟上限。手工、升级、组合和导入不获得项目或模型权限，无需续租。
+- `{action:'poll',jobId}` / `{action:'stop',jobId}` → Job。start/refresh 后轮询到非 running。`poll` 遇到刚到期的活动任务会先就地 `sweepJob` 再返回终态快照（`failed`/`stopped` 且带原因 `error`），不抛 `CANCELLED` 吞掉原因；其他动作对过期任务仍抛 `CANCELLED` 拒绝执行。停止即撤权且不可再确认；切换草案/关闭时 stop 未完成任务。
+- `{action:'renew',jobId}` → `{alive:true}`。start/refresh/bind 的 running、question、ready 须在 300 秒（5 分钟）内续租；轮询也算续租。过期不接受迟到的续租、修改或发布，须重新授权。所有草案 30 分钟绝对上限；单轮制作 5 分钟上限。手工、升级、组合和导入不获得项目或模型权限，无需续租。到期/超时/停止统一由 `sweepJob` 幂等收口：多个截止时间同时到期时按最早到期的截止时间归类（同刻并列依次取租约、单轮超时、绝对上限），单轮超时一律落 `failed`（`error` 为 `制作超时，任务已取消。`），租约到期/绝对过期/手动停止/连接断开/授权失效落 `stopped` 且必带可读原因 `error`（不因 monitor/timer/RPC 谁先触发而不同）。
 - `{action:'revise',jobId,revision,prompt}` → Job。已有 start 任务回答问题或继续 AI 调整；保留上下文，不自动继承手工任务的模型权限。
 - `{action:'amend',jobId,revision,definition}` → Job。除刷新以外 ready 草案可在原任务内手工改定义，不接收数据和来源。不能丢弃已有数据、改主键、重释原始单位或沿用失效的验算结果。成功后递增草案修订号，校验失败仍保留旧稿。
 - `{action:'confirm',jobId,revision,requestId,confirm:true,resolutions?}` → Board，创建/修改/升级/刷新统一确认。refresh 传 `resolutions:{[conflictId]:'local'|'source'}`。预览试调仅本地沙盘，确认按原始草案，提示用户试调不提交；要保留改动请开台后显式保存。正式提交前重新验证本次授权、凭据和版本。

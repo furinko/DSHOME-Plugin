@@ -578,3 +578,23 @@ test('step cap without staging any card this turn keeps original generic pause p
   assert.match(lastAssistant.text, /先在这里暂停/);
   assert.doesNotMatch(lastAssistant.text, /无需回复「继续」/);
 });
+
+test('default assistant per-turn step limit is relaxed to 16 while hourly/session guards stay intact', async t => {
+  const steps = Array.from({ length: 9 }, (_, i) => ({ calls: [{ id: `t${i}`, name: 'wb_overview', args: {} }] })).concat([{ text: '十步完成并正常总结。' }]);
+  const llm = scriptedLlm(steps);
+  const h = await createHostHarness(t, { definition: novelDef(), data: seedData(), assistant: { llm, authorizeModel: async () => {} } });
+  const peer = peerOf();
+  const opened = await runStudio(h, { action: 'assistantOpen', boardId: h.board.id, ...route }, peer);
+  assert.equal(opened.limits.maxStepsPerTurn, 16, 'default per-turn model step cap is 16');
+  assert.equal(opened.limits.maxStepsPerHour, 120, 'hourly step budget unchanged');
+  assert.equal(opened.limits.maxSessionTokens, 300000, 'session token budget unchanged');
+
+  const sid = opened.sessionId;
+  await runStudio(h, { action: 'assistantSend', sessionId: sid, text: '连续多步查看后再总结' }, peer);
+  const done = await waitIdle(h, sid, peer);
+  assert.equal(llm.calls.length, 10, '10 model steps complete without hitting 16-step cap');
+  assert.equal(done.usage.calls, 10);
+  const lastAssistant = [...done.items].reverse().find(i => i.role === 'assistant');
+  assert.equal(lastAssistant.text, '十步完成并正常总结。');
+  assert.equal(lastAssistant.pause, undefined, 'no pause flag for a completed turn');
+});

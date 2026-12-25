@@ -175,7 +175,7 @@ test('an upgrade checks legacy version again and requires an explicit commit', a
   assert.equal(h.writes.length,0);
 });
 
-test('a still-valid credential cannot resume expired work; check timestamps even before timer delivery', async t => {
+test('five-minute lease survives old 90s gap, and still-valid credential cannot resume expired work or publish late results', async t => {
   t.mock.timers.enable({apis:['Date'],now:100000});
   const h = fake(t);
   const ready = await h.poll(await h.call(start));
@@ -184,10 +184,15 @@ test('a still-valid credential cannot resume expired work; check timestamps even
   t.mock.timers.tick(65_000);
   await assert.rejects(h.call(renew,undefined,new AbortController().signal),{code:'NOT_FOUND'});
   assert.deepEqual(await h.call(renew),{alive:true});
-  t.mock.timers.tick(65_000);
-  assert.equal((await h.poll(ready)).status,'ready');
   t.mock.timers.tick(90_000);
+  assert.deepEqual(await h.call(renew),{alive:true}, 'old 90s lease boundary no longer expires lease');
+  t.mock.timers.tick(210_000);
+  assert.deepEqual(await h.call(renew),{alive:true}, 'lease still alive well past 5 minutes total because each renew extends it');
+  t.mock.timers.tick(300_000);
   await assert.rejects(h.call(renew),{code:'CANCELLED'});
+  const stopped = await h.poll(ready);
+  assert.equal(stopped.status,'stopped');
+  assert.match(stopped.error,/超过 300 秒未收到页面续期/);
   await assert.rejects(h.call(confirm(ready)));
   assert.equal(h.writes.length,0);
   assert.ok(await h.call(confirm(local)));
@@ -198,10 +203,12 @@ test('a response delivered after the deadline cannot revive an unpolled task or 
   const result = Promise.withResolvers();
   const h = fake(t,{make:()=>result.promise});
   const job = await h.call(start);
-  t.mock.timers.tick(90001);
+  t.mock.timers.tick(300_001);
   result.resolve({kind:'draft',draft});
   await result.promise;
-  assert.equal((await h.poll(job)).status,'stopped');
+  const late = await h.poll(job);
+  assert.equal(late.status,'stopped');
+  assert.match(late.error,/未应用草案/);
   await assert.rejects(h.call(confirm(job)));
   assert.equal(h.writes.length,0);
 });
@@ -238,4 +245,29 @@ test('scenario envelope rejects metadata and old baselines and classifies a lost
   await assert.rejects(h.call(save,ctrl.signal),{code:'UNCERTAIN'});
   assert.deepEqual(await h.call({action:'scenarios',id:'original'}),{scenarios:[scenario]});
   assert.deepEqual(seen,['saveScenario','scenarios']);
+});
+
+test('turn timeout detected by timestamp sweep always yields failed timeout reason even if timer callback has not fired', async t => {
+  t.mock.timers.enable({apis:['Date'],now:100000});
+  const h = fake(t, {make({signal}) { return new Promise((_,reject)=>signal.addEventListener('abort',reject)); }}, {taskTimeout:5_000});
+  const job = await h.call(start);
+  t.mock.timers.tick(5_001);
+  const p = await h.poll(job);
+  assert.equal(p.status,'failed');
+  assert.equal(p.error,'制作超时，任务已取消。');
+  await assert.rejects(h.call(confirm(job)));
+  assert.equal(h.writes.length,0);
+});
+
+test('explicit stop on running job returns and keeps a readable reason and never applies draft', async t => {
+  const h = fake(t, {make({signal}) { return new Promise((_,reject)=>signal.addEventListener('abort',reject)); }});
+  const job = await h.call(start);
+  const s = await h.call({action:'stop', jobId:job.jobId});
+  assert.equal(s.status,'stopped');
+  assert.match(s.error,/停止.*未应用草案/);
+  const again = await h.poll(job);
+  assert.equal(again.status,'stopped');
+  assert.equal(again.error, s.error);
+  await assert.rejects(h.call(confirm(job)));
+  assert.equal(h.writes.length,0);
 });

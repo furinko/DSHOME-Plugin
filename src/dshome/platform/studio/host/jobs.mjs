@@ -6,7 +6,7 @@ import { aggregateUsage } from '../../ai/usage.mjs';
 import { createModelBudget } from '../engine/budget.mjs';
 
 const timeout = 300_000, expiry = 1_800_000;
-const leaseMs = 90_000;
+const leaseMs = 300_000;
 const background = new Set(['start','refresh','bind']);
 const inactive = job => ['failed','stopped','committed'].includes(job.status);
 const archivedMessage = '工作台已归档，只读。请先恢复（取消归档）后再修改。';
@@ -54,9 +54,34 @@ function active(job) {
   }
   catch { return false; }
 }
+function leaseExpiredMessage() {
+  return `超过 ${Math.round(leaseMs / 1000)} 秒未收到页面续期或轮询（可能因窗口休眠、后台节流或网络中断），任务已停止，未应用草案。`;
+}
+function sweepJob(job) {
+  if (inactive(job)) return;
+  const now = Date.now(), expired = [];
+  if (Number.isFinite(job.leaseUntil) && now >= job.leaseUntil) expired.push([job.leaseUntil, 'lease']);
+  if (Number.isFinite(job.turnUntil) && now >= job.turnUntil) expired.push([job.turnUntil, 'turn']);
+  if (now >= job.expiresAt) expired.push([job.expiresAt, 'expiry']);
+  if (expired.length) {
+    expired.sort((a, b) => a[0] - b[0]);
+    const kind = expired[0][1];
+    if (kind === 'turn') { end(job, 'failed', '制作超时，任务已取消。'); return; }
+    if (kind === 'lease') { end(job, 'stopped', leaseExpiredMessage()); return; }
+    end(job, 'stopped', '任务已超过最长保留时间，已停止，未应用草案。');
+    return;
+  }
+  const ownerOk = (() => { try { return job.owner() === true; } catch { return false; } })();
+  if (job.peer?.aborted || job.controller.signal.aborted) {
+    end(job, 'stopped', '连接已断开或已被重置，任务已停止，未应用草案。');
+    return;
+  }
+  if (!ownerOk) end(job, 'stopped', '本次操作授权已失效，任务已停止，未应用草案。');
+}
 function assertLive(job) {
   if (active(job)) return;
-  if (!inactive(job)) end(job, 'stopped');
+  sweepJob(job);
+  if (!inactive(job)) job.disconnect();
   throw problem('CANCELLED', '任务已停止或本次授权已过期，请重新确认。');
 }
 function log(job, message) {
@@ -184,16 +209,16 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       leaseUntil:background.has(r.action) ? now + leaseMs : Infinity,
       peer, owner, controller:new AbortController() };
     job.disconnect = () => {
-      if (!inactive(job)) end(job, 'stopped');
+      if (!inactive(job)) end(job, 'stopped', '连接已断开或任务已被清理，任务已停止，未应用草案。');
       jobs.delete(job.jobId);
       clearTimeout(job.expiry);
     };
     peer?.addEventListener('abort', job.disconnect, {once:true});
-    // The owner may change without a disconnect. Invalidate that generation
-    // even when the maker is waiting on a model and no client is polling.
-    job.monitor = setInterval(() => { if (!active(job)) job.disconnect(); }, 1000);
+    // Sweep expired/stopped jobs in place so poll/renew can return the specific reason;
+    // map reclamation still happens via allocate pruning and job.disconnect.
+    job.monitor = setInterval(() => { sweepJob(job); }, 1000);
     job.monitor.unref?.();
-    job.expiry = setTimeout(job.disconnect, taskExpiry);
+    job.expiry = setTimeout(() => { sweepJob(job); }, taskExpiry);
     job.expiry.unref?.();
     jobs.set(job.jobId, job);
     return job;
@@ -203,7 +228,8 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     check(job && peer === job.peer, 'NOT_FOUND');
     if ('revision' in r) check(job.revision === r.revision, 'STALE');
     if (!inactive(job)) {
-      assertLive(job);
+      if (r.action === 'poll' && !active(job)) sweepJob(job);
+      if (!inactive(job)) assertLive(job);
       if (job.leaseUntil !== Infinity && ['poll','renew','revise','amend','confirm'].includes(r.action)) {
         job.leaseUntil = Date.now() + leaseMs;
       }
@@ -223,7 +249,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     delete job.errorCode;
     log(job, r.action === 'start' ? '准备独立制作任务。' : '准备核对项目来源。');
     job.turnUntil = Date.now() + taskTimeout;
-    const timer = setTimeout(() => end(job, 'failed', '制作超时，任务已取消。'), taskTimeout);
+    const timer = setTimeout(() => { if (!inactive(job)) end(job, 'failed', '制作超时，任务已取消。'); }, taskTimeout);
     timer.unref?.();
     job.timer = timer;
     const load = (id, version) => ports.load(id, version, () => active(job));
@@ -349,7 +375,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
         return { alive:true };
       }
       if (r.action === 'confirm') return commit(job, r, access);
-      if (r.action === 'stop' && !inactive(job)) end(job, 'stopped');
+      if (r.action === 'stop' && !inactive(job)) end(job, 'stopped', '已收到停止指令，任务已停止，未应用草案。');
       if (r.action === 'amend') {
         check(job.status === 'ready' && !job.committing && job.input.action !== 'refresh', 'STALE');
         const draft = amendDraft(job.proposal, r.definition, job.draft.base);

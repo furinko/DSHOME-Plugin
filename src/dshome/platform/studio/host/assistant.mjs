@@ -4,7 +4,7 @@ import { domainError, safeMessage, concealPaths, runAssistantLoop, repairToolHis
 import { buildAssistantTools, publicCard } from './assistant-tools.mjs';
 
 const DEFAULT_LIMITS = Object.freeze({
-  maxStepsPerTurn: 8,
+  maxStepsPerTurn: 16,
   maxToolCallsPerStep: 8,
   maxStepsPerHour: 120,
   maxTokensPerHour: 400000,
