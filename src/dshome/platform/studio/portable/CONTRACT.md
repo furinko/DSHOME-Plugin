@@ -14,6 +14,7 @@
 - 表、视图、动作按来源分配新键；局部字段键、扩展身份、公式文字和数据字面量不改。画布动作同步重映射。视图保留原声明顺序，若拆掉主视图会改变默认选中行的排序或上游联动，则提示同时勾选所需主视图，不擅自增卡。原布局按顺序保留，跨台按最大列数折算跨度。引擎限额无法满足时拒绝，绝不裁掉数据或引用。
 - `inputs.mjs` 的 `missingInputs(definition)` 返回没有无条件录入入口的可写表。`addInputViews(definition)` 仅响应用户在设计器的显式点击，追加通用表单/表格，保留既有布局项；不解锁只读列，不新建数据，不为扫描表添加入口。缺少来源的只读表需要另行配置，组合和导入不会沿用原项目授权。
 - 含 `{key:'operations',version:1}` / `operations` / `triggers` / `views[].operations` 的定义可正常导出、导入并通过 v3 引擎校验（保留全部作业、触发条件声明与扩展；不静默丢弃），但 `composeDefinitions` 当前不支持且**明确拒绝**（不静默丢作业/触发器）；`addInputViews` 保留既有 `operations`/`triggers`/`extensions`/`views[].operations`。分享包只含定义，不携带 Board 数据、provider/model 绑定、凭据、武装状态、运行记录或提案；definition 中的 `armed`/`runs` 等非白名单键、未知触发器类型/字段、凭据/模型字段被 schema 拒绝；未知扩展版本仍 `EXTENSION` 拒绝。导入不会自动武装任何触发器，武装只能由 owner 在 Host 内显式完成。
+- 含 `{key:'execution',version:1}` 与顶层 `execution` 的定义可正常导出、导入并通过 v3 引擎校验（保留角色、任务、权限声明、输入选择与收紧后的 limits），`addInputViews` 保留 `execution` 与扩展；`composeDefinitions` 当前不支持且**明确拒绝**（不静默丢弃受控任务定义）。分享包仍只有 `{format:'whale-app',version:3,definition}` 三键，不携带 Task/Run/Proposal/Approval/草稿、台账、provider/model 绑定、凭据、来源路径或 Board 数据；`execution` 内的 `autonomy`/`autoCommit`/`schedule`/`webhook`/`script`/`model`/`credentials`/`runs`/`drafts` 等非白名单键被 schema 拒绝，未知扩展版本仍 `EXTENSION`。`CAPABILITIES.execution` 当前仅声明定义契约与纯逻辑已交付，Host 运行接线未启用。
 
 ## 旧台
 

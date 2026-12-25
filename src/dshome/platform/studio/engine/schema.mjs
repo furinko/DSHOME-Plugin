@@ -3,6 +3,7 @@ import { compatible, compile, notation, typeOf } from './expression.mjs';
 import { validateCanvas } from '../canvas/index.mjs';
 import { OPERATION_LIMITS as O, CAPABILITIES as C } from './capabilities.mjs';
 import { hasInvisibleText, hasLocalPathOrUrl, hasScriptOrCredential } from './text-guard.mjs';
+import { validateExecutionDefinition } from '../execution/model.mjs';
 
 // Read the schema vocabulary from the capability manifest instead of keeping a
 // second list that could silently drift from workbench_capabilities/ENGINE_GUIDE.
@@ -106,7 +107,7 @@ function operationOutputs(operation, table, column, path) {
 
 export function build(input) {
   const definition = snapshot(input,'definition');
-  shape(definition,['version','name','tables','views','actions','layout','extensions','operations','triggers'],'definition');
+  shape(definition,['version','name','tables','views','actions','layout','extensions','operations','triggers','execution'],'definition');
   ensure(definition.version === 3,'version','仅接受 version:3');
   line(definition.name,'name');
   const tables = indexed(definition.tables,'tables',L.tables);
@@ -136,6 +137,11 @@ export function build(input) {
       ensure(id && !id.formula && id.type !== 'longtext' && id.type !== 'richtext',p+'.primary','主键必须是原始短字段');
     }
     if (own(t,'scan')) scans.set(t.key,scanAxis(t,fields,p+'.scan'));
+  }
+  let execution;
+  if (own(definition,'execution')) {
+    ensure(extensions.has('execution'),'definition.execution','含 execution 的定义必须声明 {"key":"execution","version":1}','EXTENSION');
+    execution = validateExecutionDefinition(definition, tables);
   }
   const column = (table,field,path) => {
     const item = columns.get(`${key(table,path)}.${key(field,path)}`);
@@ -321,5 +327,6 @@ export function build(input) {
       visited.add(v);
     }
   }
-  return {definition,tables,views,columns,order,scans,units,commands,operations:operationPlan,triggers:triggerPlan,visibility,primaryViews};
+  return {definition,tables,views,columns,order,scans,units,commands,operations:operationPlan,triggers:triggerPlan,visibility,primaryViews,
+    ...(execution ? {execution} : {})};
 }

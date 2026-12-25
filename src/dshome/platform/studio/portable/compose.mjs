@@ -31,6 +31,9 @@ function selection(input) {
   if (d.operations?.length || d.triggers?.length || d.views.some(view => view.operations?.length) || d.extensions?.some(ext => ext.key === 'operations')) {
     throw Error('组合暂不支持含 AI 作业或触发器（operations/triggers）的定义；请另存或导出该工作台');
   }
+  if (d.execution !== undefined || d.extensions?.some(ext => ext.key === 'execution')) {
+    throw Error('组合暂不支持含受控任务（execution）的定义；请另存或导出该工作台');
+  }
   const all = input.keys === undefined;
   const index = new Map(d.views.map(view => [view.key, view]));
   const keys = all ? d.views.map(view => view.key) : input.keys;
