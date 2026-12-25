@@ -496,10 +496,20 @@ test('start errors show readable code hints, refresh state, redact raw errors an
   const board = makeBoard({ revision: 1 });
   const tasks = [];
   let mode = 'STALE';
+  const started = makeTask({
+    id: 'task-confirm', title: '确认后任务', status: 'queued',
+    templateKey: 'review_contract', roleKey: 'contract_reviewer', proposals: [], drafts: [], runs: [],
+  });
+  started.runs = [makeRun({ id: 'run-confirm', taskId: 'task-confirm', status: 'queued', steps: [], calls: 0 })];
+  delete started.runs[0].endedAt;
   const api = makeApi({
     board, tasks,
     onStudio: async request => {
       if (request.action !== 'taskStart') return undefined;
+      if (mode === 'OK') {
+        tasks.push(started);
+        return { ok: true, task: clone(started) };
+      }
       throw Object.assign(new Error('raw provider secret detail'), { code: mode, publicMessage: 'raw provider secret detail' });
     },
   });
@@ -540,6 +550,16 @@ test('start errors show readable code hints, refresh state, redact raw errors an
   runtime.click(check);
   await runtime.settle();
   assert.equal(taskButton(runtime, '同意并开始').props.disabled, false, 'explicit check unlocks a new submission');
+  // Re-submitting after the explicit check reuses the unconfirmed requestId so
+  // a task that was actually created is replayed rather than duplicated.
+  const uncertainId = api.calls.filter(call => call.action === 'taskStart').at(-1).requestId;
+  mode = 'OK';
+  assert.equal(runtime.click(taskButton(runtime, '同意并开始')), true);
+  await runtime.settle();
+  const replay = api.calls.filter(call => call.action === 'taskStart').at(-1);
+  assert.equal(replay.requestId, uncertainId, 'checked UNCERTAIN start reuses the same idempotent requestId');
+  assert.equal(replay.consent, true);
+  assert.match(runtime.text(), /任务详情 · 确认后任务/);
 });
 
 test('model catalog failure is readable and reload restores the route list without carrying consent', async t => {
