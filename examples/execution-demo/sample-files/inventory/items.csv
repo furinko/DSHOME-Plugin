@@ -1,0 +1,4 @@
+sku,name,stock,reorder_point
+SKU-01,标准轴承,12,30
+SKU-02,密封圈,80,50
+SKU-03,伺服电机,3,10

@@ -10,7 +10,7 @@
 
 **声明式 AI 作业**：`operations@1` 支持手动/批量作业、字段级 diff 提案与人工确认写回；可显式武装 `edit`/`interval` 触发器，但始终只生成提案，不自动提交或审批。每次真实模型调用的用量与 token 预留受 Host 级共享硬预算约束（默认每小时 120 次调用、60 个制作步数、1,000,000 token；单次最多 16,384 token，4 个并发）。运行、提案、武装仅存在内存；断连、降权、归档、重载或重启撤防，不自动恢复。Operations 面板自动对账状态、断连时冻结全部操作并在重连后清除旧选择与同意；撤防取消未确认的触发提案（`DISARMED`）而不影响手动提案或结果不明的提案。详见 [Studio 行为与边界](docs/STUDIO-OPERATIONS.md)。
 
-**受控执行（`execution@1`，S0–S5 已接线）**：定义可声明 roles/tasks 与只读/草稿/提案 grants，按角色收紧每次 Run 的步数/调用/超时/token；`studio/agent` 的同一隔离适配器与共享预算已参数化供任务使用，Host RPC/内核/7 个固定确定性工具/`dshome_tasks` 与 `dshome_task_drafts` 持久存储/owner 审批后的单次 `store.edit` 原子提交与显式 reconcile/controller archive-purge 清理已接线；Studio 客户端任务面板（`client/tasks.mjs`，仅声明 `execution@1` 的台显示）提供首页/发起/进展/草稿/提案审批/对账/控制/轮询（`CAPABILITIES.execution.hostWired=true`、`runtimeSupported=true`、`uiWired=true`、`scope:'host-and-client-without-desktop-verification'`）。真实桌面 GUI、真实模型验收与 S6 全量验收未完成；不改变下列运行边界。详见 [受控执行契约](docs/STUDIO-EXECUTION.md)。
+**受控执行（`execution@1`）**：定义可声明 roles/tasks 与只读/草稿/提案 grants，按角色收紧每次 Run 的步数/调用/超时/token。内核通过 7 个固定确定性工具（Board 读取、授权项目只读、草稿读写、提案暂存、计划更新）驱动隔离 Agent；任务台账与草稿持久化在独立存储域 `dshome_tasks` 与 `dshome_task_drafts`；正式 Board 仅在负责人逐提案批准后经一次 `store.edit` 原子提交写入，并支持显式对账与归档/彻底删除清理。Studio 任务面板（`client/tasks.mjs`）只在声明 `execution@1` 的工作台显示，提供首页/发起/进展/草稿/提案审批/对账/控制（`CAPABILITIES.execution.hostWired=true`、`runtimeSupported=true`、`uiWired=true`、`scope:'host-and-client-without-desktop-verification'`）。离线测试不代表桌面 GUI 或真实 provider 已验收；详见 [受控执行契约](docs/STUDIO-EXECUTION.md)。
 
 **主题与入口**：通过官方 `theme` 与槽位服务叠加 DSHOME 浅深色令牌与品牌字标/版本号，聊天内容与原生导航仍由宿主提供。卸载时归还全部槽位、令牌与事件监听。
 
@@ -29,7 +29,12 @@
 | `test/platform-*`、`test/studio-*` | 平台与 Studio 的确定性回归、验收脚本与对账夹具 |
 | `test/dshome/entry/package.mjs` | 双构建逐字节一致性、打包安全负控与 SDK 隔离挂载 |
 | `docs/DSHOME-C.md` | 随包说明、操作、验证与回退边界 |
-| `docs/STUDIO-EXECUTION.md` | `execution@1` 定义契约、S0–S5 内核/工具/Host RPC/存储/审批提交/Studio 任务面板契约与已知限制 |
+| `docs/STUDIO-EXECUTION.md` | `execution@1` 定义契约、内核/工具/Host RPC/存储/审批提交/Studio 任务面板契约与已知限制 |
+| `examples/execution-demo` | 可导入的 `execution@1` 合成示例定义、合成只读资料与操作说明 |
+
+## 可导入示例
+
+[examples/execution-demo](examples/execution-demo/README.md) 提供一份纯合成的 `execution@1` 分享包（`execution-demo.whale.json`）与配套虚构资料，可在制作区「导入定义」粘贴预览后确认创建，体验任务表单校验、目录只读独立授权、草稿与提案审批。示例不含真实数据，分享包本身不携带行数据，导入后按示例 README 手工补入合成测试行即可。
 
 ## 离线构建
 
