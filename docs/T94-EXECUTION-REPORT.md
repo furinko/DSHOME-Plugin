@@ -7,6 +7,7 @@
 - 实现提交：`250968d5573a0ab7da4dc59c6e28f2192feabff8`（`feat(studio): wire Studio task panel UI and t-92 follow-up fixes (t-94 S5)`）；补强测试提交：`9b0a26a306d1bc32122fe3b3c7ef2494357640ec`（`test(studio): verify checked UNCERTAIN task start reuses its requestId (t-94)`）；本报告单独提交。均在本地 `main`，未建分支/worktree、未 push。
 - 范围声明：**S5 已接线并有确定性组件/控制器测试**；t-92 复核的六项非阻断处置已落地并同步文档/测试；S6 全量验收、真实桌面 GUI、真实 React/DOM、真实模型小预算验收**未执行**。未安装/切候选、未重启、未调用真实模型、未操作桌面 UI、未改 DSH 核心/`dsh-mind`/clean 候选/profile/用户台；临时物已清。
 - 返工记录（attempt 2，2026-12-25）：首次交卷被独立 reviewer-t89 REJECT（阻断 B1/B2，报告 `%TEMP%\t94-review\report.md`）；返工修复与复跑证据见 §6，返工实现提交 `5e3096225c44cd66e4b994de3446393002eaa29d`。§1–§5 为 attempt 1 记录，attempt 2 的实测计数与提交链以 §6 为准。
+- 返工记录（attempt 3，2026-12-25）：第二次独立复核 `reviewer-t89` REJECT（`%TEMP%\t94-review\report-attempt2.md`；首轮 B1 显式 UNCERTAIN、B2 root 同意与 5 项非阻断已通过复核保留）：残留阻断 B1 同类路径（断线/传输中止在途 `taskStart` 未进入不确定锁定，重连后编辑字段生成新 requestId 可重复创建任务）与 4 项非阻断；返工实现提交 `bea7c59b36d3c5955d4a357abb15b58ee086a6cc`，逐项修复、回归与复跑证据见 §7。§1–§6 为前两次记录，最终计数与提交链以 §7 为准。
 
 ## 1. 验证命令、实测计数与退出码
 
@@ -169,3 +170,60 @@ rc.5 探针环境同 §1：`ELECTRON_RUN_AS_NODE=1`、`DSH_NODE_EXECUTABLE=E:\De
 - 提交链（本地 `main`，`origin/main` 保持 `e01f47d` 未推）：`7a28864` → `250968d` → `9b0a26a` → `f2ac212` → `5e30962`（attempt 2 实现）→ 本报告追补提交；ahead 11。
 - 临时物：attempt 2 仅产生 `%TEMP%\t94-attempt2-probe`、`%TEMP%\t94-attempt2-full.txt`、`%TEMP%\t94-attempt2-count.txt`、`%TEMP%\t94-debug.mjs`、`package.mjs` 的 `%TEMP%\dshome-t16-tUUy1H`，均已删除；未触碰评审证据 `%TEMP%\t94-review` 或更早的 `t92-*`/旧 `dshome-t*`。rc.5 探针无新增 `whale-sdk-proof-*` 残留。
 - 未验证边界与 attempt 1 相同且未变：真实 React/DOM、真实桌面 GUI/profile、重启/真断网重连、真实模型/计费/限流/质量、真实存储后端大台账性能/并发/崩溃窗口均未验证；确定性 hooks 运行时+真实 Host 控制器集成不等于真实桌面验收。
+
+## 7. Attempt 3 返工：断线中止在途发起锁定、核对竞态与实测验证
+
+- 基线：本地 `main=7a6d1a81d4076e3e49fe6bca4c16bc2ff251cfda`（ahead 11 未推、仅 `main`、工作树干净）；保留 attempt 2 已通过复核的显式 UNCERTAIN 锁、root 同意复位与 5 项非阻断修复，未回退/未放宽既有断言。
+- 返工实现提交：`bea7c59b36d3c5955d4a357abb15b58ee086a6cc`（`fix(studio): lock ambiguous starts across disconnect and scope verification (t-94 attempt 3)`，5 文件 +466/−24）；本报告追补单独提交。仅本地 `main`，未建分支/worktree、未 push。
+
+### 7.1 阻断 B1 残留：断线/传输中止/非确定性失败保持发起锁定与原请求
+
+- 位置：`src/dshome/platform/studio/client/tasks.mjs` 的 `submitStart` / `write` / 断线 effect。
+- 修复：
+  - `write` 因断线 abort 或因 `linkRef.current` 捕获为 `{ok:false,aborted:true}` 时，`submitStart` 不再静默丢弃：只要未卸载（`disposed.current===false`），保留 `startReq.current = stored` 并置 `startUncertain:true`，断线重连后仍显示未确认提示与全部控件锁定，须显式核对后才能重放原请求。仅组件卸载丢弃本地状态且不写回/不泄漏锁；卸载后即使底层请求才 resolve/reject 也不会 setState。
+  - `outcome.error` 改为默认关闭白名单：仅明确在创建前拒绝的确定性码 `STALE/INVALID/DENIED/CANCELLED/CAPACITY/NO_MODEL/ROUTE/UNSUPPORTED/OVER_BUDGET` 释放 `startReq.current`；`UNCERTAIN/UNAVAILABLE/FAILED/TIMEOUT`/未知码/无明确 host code 等一律保留原请求并置 `startUncertain:true`。
+  - `ok:true` 但缺 `task.id` 同样不当作未创建：保留原请求、置 `startUncertain:true` 并显示 `[INVALID]`。
+  - 核对解锁路径不回退：仍仅用户显式点击「我已核对，刷新任务列表」且刷新成功才清 `startUncertain`；核对后未改表单以原 `requestId` + 原 body（含原 `expectedRevision`）重放，由 Host 回执幂等返回原任务；核对后主动改字段才生成新请求。
+- 新增回归：
+  - `test/studio-tasks/ui.test.mjs` “disconnect during an in-flight start keeps the original requestId locked and replays one accepted task after explicit verification”：mock 服务端已接受（tasks=1）后请求挂起等 abort；`DISCONNECTED` → 断线 effect abort → 重连后 `发起结果未确认` 仍显示，模板/模型/标题/同意/收起/重载/顶部发起/提交全部 disabled；直接 `change`/`click` 绕过尝试全拒（目录 `aiCalls` 不增、标题与模板保持、无第二次 `taskStart`）；显式核对后解锁，第二次 `taskStart` 与首次 `deepEqual`（同 `requestId`、同 body），tasks 保持 1。
+  - `test/studio-tasks/ui.test.mjs` “ambiguous transport start failures lock the request and retry with a new id only after checking an edited form”：依次注入 `UNAVAILABLE/FAILED/TIMEOUT/UNKNOWN_TRANSPORT` 错误，逐一断言仍锁定、raw error 不渲染、直接改字段被拒、无新请求；每次显式核对成功后才解锁；核对后改标题再提交才用新 id（4 个不确定请求 id 互不复用）。
+  - 既有确定性错误用例扩充 `INVALID/ROUTE/CANCELLED`（与 `NO_MODEL/UNSUPPORTED/DENIED/CAPACITY/OVER_BUDGET/STALE` 共 9 个）——均显示固定码与提示且释放请求 id。
+  - `test/studio-tasks/integration.test.mjs` “real Host accepted start then client disconnect keeps the request locked and replays the receipt without a second task or runner invocation”：真实 `createStudioHost` + 真实 kernel/台账/存储域与 `scriptRunner`；首个 `taskStart` 先由真实 Host 接受创建 1 个任务，再由客户端断线 abort；重连后断言任务仍 1、全部控件 disabled、绕过尝试被拒、无模型目录重载、`api.calls` 仅 1 次 `taskStart`；显式核对后原 `requestId`/原 body 重放，真实 Host 回执重放，`taskList` 任务数保持 1（同 id）、`taskGet.task.runs.length===1`、脚本 runner `invocations===1`。
+- 独立评审原探针复跑（未改探针，均 exit 0，输出存 `%TEMP%\t94-attempt3\` 后清理）：
+  - `probe-disconnect.mjs`：`afterDisconnect.uncertainAlert:true`；`afterReconnect.titleDisabled:true, submitDisabled:true, uncertainAlert:true`；`afterEdit.title:"" , submitDisabled:true`；`startCount:1`、`tasksOnServerAfter:1`（修复前 `startCount:2, secondId≠firstId`）。
+  - `probe-disconnect-host.mjs`：`afterDisconnect:{tasks:1, uncertainAlert:true}`；`afterReconnect:{tasks:1, titleDisabled:true, submitDisabled:true}`；`afterEdit:{title:"", submitDisabled:true}`；`startCount:1`、`tasksFinal:1`、`titles:["制定补货计划"]`（修复前 `tasksFinal:2` 多出 `"changed after reconnect"`）。
+  - `probe.mjs`：`rootConsentCarry` 仍为 `afterDisabled:true/rootConsentStillChecked:false`；`uncertainEdit` `lockedDisabled:true/afterEditDisabled:true/startCount:1`；`uncertainClose` `closeDisabled:true/reopenSubmitDisabled:true/startCount:1`。
+  - `probe-host.mjs`：`locked:true, afterEditDisabled:true, tasksAfterUncertain:1, tasksAfterSecond:1, startCount:1, taskTitles:["制定补货计划"]`。
+  - `probe-attempt2.mjs`：`realHostRevisionDrift` `sameId:true/secondExpectedRevision:1/sameBody:true/finalTasks:1/invocations:1`；`checkFailure` `afterFail:{submitDisabled:true,alert:true,stillUncertain:true}` 后 `afterSuccess.submitDisabled:false`、`sameId:true`；`editAfterCheck.sameId:false/secondTitle:"new title after check"`；`rootConsent` 各步仍按目录变化清空同意、重新勾选才可用。
+
+### 7.2 非阻断逐项
+
+1. **核对遇到在途列表不静默失效**：`loadList` 每次单飞创建 `listFlightDone` promise（`finally` 无条件结算）；`checkUncertain` 先等待在途列表落定（最多 8 次观察，若仍被占用则不并行、不错误解锁），再发起自己的全新 `loadList`；只有全新读取成功才解锁，期间 `startChecking` 保持并显示进度。新增 UI 回归 “explicit verification waits for an in-flight list poll and only unlocks after a fresh successful read”：手动刷新持有列表请求时点击核对 → 显示 `progress[aria-label="正在刷新并核对…"]`、提交仍禁用、列表调用数不增加；放行在途刷新后核对再发一次新列表（调用数 +2 总）、成功后才解锁且进度清除。
+2. **核对跨工作台竞态**：新增 `boardIdLive`（渲染即更新当前 board.id）、`boardGen`（切台 effect 体与 cleanup 递增）与 `checkFlight` 令牌对象；`checkUncertain` 在每个 `await` 前后校验 `!disposed && !linkLost && 同 boardId && 同 generation`，`finally` 仅当令牌仍是自己时才清 `checkFlight`，仅当仍同一 board/generation 且未卸载时才清 `startChecking`；切换工作台时 effect 重置 `checkFlight` 与发起状态，旧核对不能清掉新 board 的锁或核对态。新增 UI 回归 “an old board check settling after a board switch never unlocks the new board”：旧台显式核对持有 taskList，切到新台后发起得到 UNCERTAIN 锁，再放行旧台核对；断言新台仍显示未确认提示、提交与标题仍 disabled、新台自身只发过 1 次 `taskStart`。
+3. **`archived`/`halted` 保守快照的恢复**：文档明确该 OR 保守禁写在无活动轮询时可能延续至下一次显式「刷新任务」/重选任务/重连成功读取后按新快照重算（`docs/STUDIO-EXECUTION.md` S5 首页段与 `docs/DSHOME-C.md` 任务面板段）；新增 UI 回归 “stale halted list state re-evaluates after an explicit successful refresh”：列表先报 `halted:true` → 发起禁用/解除停止可用；置 `halted:false` 后点击刷新 → 停止标志消失、发起启用、解除停止禁用。
+4. **锁定前在途模型目录完成不改状态**：`loadModels` 的 `.then/.catch` 改为函数式状态更新读取最新 `current.startUncertain`；若已完成锁定则 `.then/.catch` 直接返回当前状态（不替换目录、不清/改 `modelIndex`、不改 `modelsIssue` 或同意），`finally` 仅清 `modelsBusy`。新增 UI 回归 “a model catalog reload that finishes after a start becomes UNCERTAIN leaves the lock, route and consent untouched”：在同一渲染帧先点「重新加载模型」（目录请求被 gate 持有）再点提交触发 UNCERTAIN；锁出现后放行目录返回 `Model Z`；断言锁定仍在、仍显示/保留原 `Model A` 与选择索引、同意仍勾选、目录与标题未被替换、仅 1 次 `taskStart`。
+
+### 7.3 Attempt 3 实测验证（2026-12-25）
+
+Node：`C:\Users\kuro\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`（v24.22.3）；rc.5 探针用 `ELECTRON_RUN_AS_NODE=1`、`DSH_NODE_EXECUTABLE=E:\DeepSeek_Harness_Desktop\DeepSeek Harness.exe`、`DSH_SDK_ROOT=$env:DSH_INSTALL_DIR`（Electron run-as-node 读 asar），`Start-Process -Wait` 捕获 stdout/stderr 与退出码。
+
+| 验证 | 命令 | 实测结果 | 退出码 |
+|---|---|---|---|
+| execution+tasks+agent 单测 | `node --test "test/studio-execution/*.test.mjs" "test/studio-tasks/*.test.mjs" "test/studio-agent/*.test.mjs"` | **tests 190 / pass 190 / fail 0 / skipped 0**（execution 87 + tasks 38[UI 35 + 集成 3] + agent 65） | 0 |
+| 全量确定性测试 | `node --test "test/platform-*/*.test.mjs" "test/studio-*/*.test.mjs"` | **tests 687 / pass 686 / fail 0 / cancelled 0 / skipped 1 / todo 0**（attempt 2 为 680；净增 7：UI +6、真实 Host 集成 +1；既有 1 项 skip 保留） | 0 |
+| 打包一致性/隔离挂载 | `node test/dshome/entry/package.mjs` | tests 1 / pass 1 / fail 0；`identical:true`；`index.js cddd3f0ec09a94ef30c46d6cbf92bdb38411a74f3a0dfdcb255798b1e05a4132`、`client.js 2e3d2e6f5b81069402288e0cbe019f877fd81a69179e479bd9544e69b1b2a682`、`package.json f06ba898c6f41162dd6947753f9a97b28614b047369fc0e0199ec95f4e1ab772` | 0 |
+| rc.5 离线探针：任务适配器 | `test/studio-execution/sdk-proof.mjs` | 3 PASS / 0 FAIL | 0 |
+| rc.5 离线探针：Host 任务端到端 | `test/studio-execution/sdk-tasks.mjs` | 1 PASS / 0 FAIL（真实 AgentLoop→kernel 工具→台账/草稿→单次 `store.edit`；重载空闲） | 0 |
+| rc.5 真实存储域探针 | `test/studio-execution/sdk-storage.mjs` | 2 PASS / 0 FAIL | 0 |
+| rc.5 既有 Agent 探针 | `test/studio-agent/sdk-proof.mjs` | 7 PASS / 0 FAIL | 0 |
+| rc.5 既有 Hostproof | `test/studio-hostproof/run.mjs` | 12 PASS / 0 FAIL | 0 |
+| 独立评审五组探针复跑 | `probe.mjs`、`probe-host.mjs`、`probe-attempt2.mjs`、`probe-disconnect.mjs`、`probe-disconnect-host.mjs` | 均 exit 0，关键字段见 §7.1（断线探针 `startCount:1`、`tasksFinal:1`） | 0（×5） |
+| 空白/EOF 检查 | `git diff --check` | 无输出 | 0 |
+
+### 7.4 Attempt 3 文档、提交与收工
+
+- 文档同步：`docs/STUDIO-EXECUTION.md` S5 首页与发起段补记断线/传输中止/非确定性失败锁定、确定性拒绝白名单、`loadModels` 锁后完成不改状态、显式核对等待在途列表且限同一 board/generation、以及 archived/halted 保守快照经刷新/重选/重连重算；`docs/DSHOME-C.md` 任务面板段同步用户可见行为；本报告追补 §7。未改已批准契约结构、未新增宿主字段、未删/放宽安全断言。
+- 提交链（本地 `main`，`origin/main` 保持 `e01f47d7f92dcabc633a3bc3310d91891f3a8da3` 未推）：`7a28864` → `250968d` → `9b0a26a` → `f2ac212` → `5e30962` → `7a6d1a8` → `bea7c59`（attempt 3 实现）→ 本报告追补提交；ahead 13。
+- 临时物：本轮仅产生 `%TEMP%\t94-attempt3`（测试输出、探针 stdout/stderr、调试脚本）与 `package.mjs` 的 `%TEMP%\dshome-t16-f0tKHv`，报告提交前均已删除；rc.5 探针无新增 `whale-sdk-proof-*` 残留；未触碰评审证据 `%TEMP%\t94-review` 或更早 `t92-*`/旧 `dshome-t*`。
+- 未触碰：`dsh-mind`、DSH 核心、clean 候选、`profiles/desktop`、用户台 `dshome_studio.json`/`dshome_platform.json`；未装/切候选、未重启、未调用真实模型、未操作桌面 UI。
+- 未验证边界（如实）：真实 React/DOM 渲染与键盘/屏幕阅读器、真实桌面 GUI/profile 加载、真机重启、真实断网重连（本轮为确定性 abort/断线与真实 Host 控制器故障注入）、真实模型/计费/限流/输出质量、真实存储后端大台账性能/并发/崩溃窗口均**未验证**；确定性 hooks 运行时 + 真实 Host 控制器集成不等于真实桌面验收。
