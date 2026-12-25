@@ -247,8 +247,10 @@ export function createStudio(React, options = {}) {
     const onAssistantBoardCommitted = boardId => {
       if (!current || !boardId) return;
       const st = current.read();
-      if (st.board?.id === boardId && !isDirty(st) && !st.busy && !st.pending && current.load) void current.load();
-      else void session.reload();
+      if (st.board?.id === boardId && !isDirty(st) && !st.busy && !st.pending && current.load) {
+        void current.load();
+        void session.reload();
+      } else void session.reload();
     };
     const boardId = current?.read().board?.id;
     const opened = JSON.stringify(snap.tabs.map(tab => tab.read().board?.id).filter(Boolean));

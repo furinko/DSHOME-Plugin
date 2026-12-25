@@ -522,3 +522,59 @@ test('user text cannot forge [系统事件] host prefix and invalid literal type
   const badRes = JSON.parse(llm.calls[2].options.messages.find(m => m.role === 'tool' && m.toolCallId === 'badtype').content[0].text);
   assert.equal(badRes.ok, false);
 });
+
+test('step cap right after staging a confirmation card emits clear card-ready guidance instead of generic continue hint and card can still be confirmed', async t => {
+  const llm = scriptedLlm([
+    { calls: [{ id: 's1', name: 'wb_patch_definition', args: { changes: [{ op: 'replace', path: '/views/0/title', value: '责编新标题A' }] } }] },
+    { calls: [{ id: 's2', name: 'wb_validate_definition', args: {} }] },
+    { calls: [{ id: 's3', name: 'wb_stage_design_card', args: { summary: '调整视图标题为责编新标题A' } }] },
+  ]);
+  const h = await createHostHarness(t, {
+    definition: novelDef(), data: seedData(),
+    assistant: { llm, authorizeModel: async () => {}, limits: { maxStepsPerTurn: 3, maxStepsPerHour: 20, maxTokensPerHour: 200000, maxSessionTokens: 200000 } },
+  });
+  const peer = peerOf();
+  const sid = await openSession(h, peer);
+  await runStudio(h, { action: 'assistantSend', sessionId: sid, text: '把视图标题改一下并发卡' }, peer);
+  const done = await waitIdle(h, sid, peer);
+
+  assert.equal(llm.calls.length, 3, 'capped at 3 model calls without spending a 4th summary call');
+  const lastAssistant = [...done.items].reverse().find(i => i.role === 'assistant');
+  assert.ok(lastAssistant, 'assistant completion item exists');
+  assert.equal(lastAssistant.pause, true, 'pause flag still records loop hit step cap truthfully');
+  assert.match(lastAssistant.text, /确认卡已生成/);
+  assert.match(lastAssistant.text, /尚未写入工作台/);
+  assert.match(lastAssistant.text, /无需回复「继续」/);
+  assert.doesNotMatch(lastAssistant.text, /先在这里暂停/);
+
+  const cards = cardItems(done, 'design');
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].status, 'pending');
+  const before = await runStudio(h, { action: 'get', id: h.board.id }, peer);
+  assert.equal(before.revision, h.board.revision, 'board not modified before user confirm');
+
+  const confirmed = await runStudio(h, { action: 'assistantConfirmCard', sessionId: sid, cardId: cards[0].cardId, requestId: 'req-cap-card-confirm' }, peer);
+  assert.equal(cardItems(confirmed, 'design')[0].status, 'committed');
+  const after = await runStudio(h, { action: 'get', id: h.board.id }, peer);
+  assert.equal(after.revision, before.revision + 1, 'card staged at step cap applies normally');
+});
+
+test('step cap without staging any card this turn keeps original generic pause prompt', async t => {
+  const llm = scriptedLlm([
+    { calls: [{ id: 'o1', name: 'wb_overview', args: {} }] },
+    { calls: [{ id: 'o2', name: 'wb_overview', args: {} }] },
+    { calls: [{ id: 'o3', name: 'wb_overview', args: {} }] },
+  ]);
+  const h = await createHostHarness(t, {
+    definition: novelDef(), data: seedData(),
+    assistant: { llm, authorizeModel: async () => {}, limits: { maxStepsPerTurn: 3, maxStepsPerHour: 20, maxTokensPerHour: 200000, maxSessionTokens: 200000 } },
+  });
+  const peer = peerOf();
+  const sid = await openSession(h, peer);
+  await runStudio(h, { action: 'assistantSend', sessionId: sid, text: '多看看概览先别改' }, peer);
+  const done = await waitIdle(h, sid, peer);
+  const lastAssistant = [...done.items].reverse().find(i => i.role === 'assistant');
+  assert.equal(lastAssistant.pause, true);
+  assert.match(lastAssistant.text, /先在这里暂停/);
+  assert.doesNotMatch(lastAssistant.text, /无需回复「继续」/);
+});

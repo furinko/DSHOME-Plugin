@@ -408,3 +408,102 @@ test('sticky context bar lives outside scroll body, smart follow scrolls to bott
   assert.equal(fakeEl.scrollTop, fakeEl.scrollHeight, 'clicking jump button scrolls back to bottom');
   assert.equal(jumpBtn(), undefined, 'jump button hidden after returning to bottom');
 });
+
+test('jump-to-latest button uses opaque layer background styling and appears on scroll-up without model calls', async t => {
+  const ctx = await mountDrawerWithHost(t, { steps: [{ text: '无需触发' }] });
+  const bodyNode = () => ctx.findAll(n => n.props?.['data-assistant-body'] === 'true')[0];
+  const aside = ctx.findAll(n => n.props?.['data-assistant-drawer'] === 'true')[0];
+  bodyNode().props.ref.current = { scrollTop: 0, scrollHeight: 2000, clientHeight: 400 };
+  bodyNode().props.onScroll({ currentTarget: { scrollTop: 0, scrollHeight: 2000, clientHeight: 400 } });
+  await ctx.runtime.settle();
+
+  const jump = () => ctx.findAll(n => n.props?.['data-assistant-scroll-bottom'] === 'true')[0];
+  assert.ok(jump(), 'jump button rendered after user scrolls away from bottom');
+  assert.match(jump().props.style.backgroundColor, /var\(--dsw-alias-bg-layer-1/);
+  assert.equal(jump().props.style.fontWeight, '600');
+  const drawerStyle = ctx.findAll(n => n.type === 'style' && n.path.startsWith(aside.path)).map(n => ctx.runtime.textOf(n)).join('\n');
+  assert.match(drawerStyle, /\.wsc-asst \.wsc-asst-jump\.wsc-btn\{[^}]*background-color:var\(--dsw-alias-bg-layer-1/);
+
+  ctx.runtime.click(jump());
+  await ctx.runtime.settle();
+  assert.equal(jump(), undefined, 'jump button hides after returning to bottom');
+  assert.equal(ctx.llmCalls.length, 0, 'scroll interactions never call model');
+});
+
+test('assistant confirm refreshes open tab, catalog summaries and onCatalog projection used by outer rail labels', async t => {
+  const store = createStore(taskMemory());
+  const def = validateDefinition(structuredClone(boardDef()));
+  const seeded = await store.run({ action: 'create', requestId: 'seed-catalog-sync', project: '', draft: { definition: def, data: structuredClone(seedData()) } });
+  const steps = [
+    { calls: [{ id: 'd1', name: 'wb_propose_data_change', args: { summary: '新增一章验证外层版本同步', actions: [{ type: 'add', table: 'chapter', values: { ch_no: 5, title: '第五章', content: '外层标签同步测试正文' } }] } }] },
+    { text: '确认卡已生成，请确认。' },
+  ];
+  let stepIdx = 0;
+  const llm = {
+    stream(opts) {
+      const spec = steps[Math.min(stepIdx++, steps.length - 1)];
+      return (async function* () { for (const chunk of makeChunks(spec)) { if (opts.signal?.aborted) return; yield structuredClone(chunk); } })();
+    },
+  };
+  const manager = createAssistantManager({ store, tasks: null, budget: createModelBudget(), llm, authorizeModel: async () => {} });
+  const access = { peer: new AbortController().signal, owner: () => true, authorized: () => true, signal: new AbortController().signal };
+  const rpcs = [];
+  const api = {
+    t: (_k, fb) => fb,
+    setDirty() {}, subscribe() { return () => {}; },
+    async ai() { return { models: [{ provider: 'fixture', model: 'm1', name: 'Model One' }] }; },
+    async studio(req) {
+      rpcs.push(structuredClone(req));
+      if (req.action === 'list') return { boards: await store.run({ action: 'list' }, () => true) };
+      if (req.action === 'get') return store.run({ action: 'get', id: req.id }, () => true);
+      if (req.action.startsWith('assistant')) return manager.run(req, access);
+      throw new Error('unexpected studio action in test: ' + req.action);
+    },
+  };
+  t.after(async () => { await manager.dispose(); await store.close(); });
+  const { studioSession, disposeStudio } = await import('../../src/dshome/platform/studio/client/session.mjs');
+  t.after(() => { try { disposeStudio(api); } catch {} });
+  const session = studioSession(api);
+  await session.reload();
+  const tab = session.open('desk', { id: seeded.id });
+  session.select(tab);
+
+  const catalogPushes = [];
+  const runtime = createRuntime();
+  const Studio = createStudio(runtime.React, { assistantPollMs: 25 });
+  runtime.mount(runtime.h(Studio, {
+    api, state: {}, active: true, locale: 'zh', initialMode: 'resume', navigationKey: 1,
+    onCatalog: boards => catalogPushes.push(boards.map(b => ({ id: b.id, name: b.name, revision: b.revision }))),
+  }));
+  t.after(() => { try { runtime.unmount(); } catch {} disposeStudio(api); });
+  await runtime.settle();
+  await untilDom(runtime, () => tab.read().board?.revision === 1 && catalogPushes.some(p => p.some(b => b.id === seeded.id && b.revision === 1)), 3000, 'initial board open and onCatalog v1');
+
+  // Open assistant drawer from Studio toolbar and run real loop to pending card, then confirm via button.
+  const toggle = await untilDom(runtime, () => runtime.elements().find(n => n.props?.['data-assistant-toggle'] === 'true'), 2000, 'assistant toggle');
+  runtime.click(toggle);
+  await runtime.settle();
+  await untilDom(runtime, () => runtime.elements().find(n => n.type === 'select' && n.props['aria-label'] === '助手模型' && n.props.value !== ''), 2000, 'model selected');
+
+  const input = () => runtime.elements().find(n => n.props?.['data-assistant-input'] === 'true');
+  runtime.change(input(), '帮我加一章');
+  await runtime.settle();
+  const send = () => runtime.elements().find(n => n.props?.['data-assistant-send'] === 'true');
+  await untilDom(runtime, () => send() && !send().props.disabled, 2000, 'send enabled');
+  runtime.click(send());
+
+  const cardNode = await untilDom(runtime, () => runtime.elements().find(n => n.props?.['data-card-kind'] === 'data' && n.props?.['data-card-status'] === 'pending'), 4000, 'pending data card in Studio');
+  const listCallsBeforeConfirm = rpcs.filter(r => r.action === 'list').length;
+  const confirmBtn = runtime.elements().find(n => n.props?.['data-confirm-card-btn'] === cardNode.props['data-assistant-card']);
+  runtime.click(confirmBtn);
+
+  await untilDom(runtime, () => {
+    const latestPush = catalogPushes.at(-1) ?? [];
+    const pushed = latestPush.find(b => b.id === seeded.id);
+    const listed = session.read().boards.find(b => b.id === seeded.id);
+    return pushed?.revision === 2 && listed?.revision === 2 && tab.read().board?.revision === 2;
+  }, 4000, 'tab board, session catalog summaries and outer onCatalog all synced to v2');
+
+  assert.ok(rpcs.filter(r => r.action === 'list').length > listCallsBeforeConfirm, 'catalog list RPC reloaded after confirm on active clean tab');
+  assert.equal((await store.run({ action: 'get', id: seeded.id }, () => true)).revision, 2, 'exactly one board revision written');
+});

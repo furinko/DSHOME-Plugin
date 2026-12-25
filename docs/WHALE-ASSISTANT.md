@@ -26,8 +26,9 @@
 ## 3. 界面渲染、布局与安全约定
 
 - **安全 Markdown 子集（仅助手回复与流式预览，用户消息保持纯文本）**：`client/assistant-markdown.mjs` 零外部依赖，先用纯函数解析为 JSON AST（`parseAssistantMarkdown`），再由 `createMarkdownRenderer` 只用 `React.createElement` 文本子节点渲染；不使用 `dangerouslySetInnerHTML`，不生成 `a`/`img`/`script` 等标签或 `href`/`src`/`on*` 属性，原始 HTML/脚本一律按字面文本显示。支持 `**粗体**`（不解析 `__` 以免误伤 `__proto__` 等标识符）、`` `行内代码` ``、围栏代码块（含流式未闭合围栏、语言标签白名单清洗）、1–4 级标题、连续无序/有序列表与段落内换行；未闭合的 `**` 或 `` ` `` 原样保留字面字符，线性扫描无回溯爆炸。
-- **滚动跟随**：消息滚动体（`data-assistant-body`）默认在距底部 80px 内跟随新消息/流式文字/卡片状态变化自动滚到底；用户上翻超过阈值即暂停跟随并浮出「↓ 回到最新」按钮（`data-assistant-scroll-bottom`），点击后回到最新并恢复跟随；用户主动发消息时自动回到最新。切换工作台或「新对话」重置为跟随状态。
-- **紧凑确认卡**：改台确认卡默认折叠详细角色权限矩阵，但常显权限摘要条（`受控执行权限摘要（execution@1）` 标题 + `propose-only` 标签 + 「展开权限明细」按钮，`data-assistant-exec-toggle`）；展开后渲染完整 `renderExecutionSummaryNode`（含各角色读写授权与 `propose-only` 黄框说明）。确认/暂不应用按钮在默认折叠态下首屏即可点击，卡片状态徽标、说明与「查看详情」保持不变。
+- **滚动跟随**：消息滚动体（`data-assistant-body`）默认在距底部 80px 内跟随新消息/流式文字/卡片状态变化自动滚到底；用户上翻超过阈值即暂停跟随并浮出「↓ 回到最新」按钮（`data-assistant-scroll-bottom`，使用不透明的 `--dsw-alias-bg-layer-1` 背景与加深阴影，避免叠在文字上透底），点击后回到最新并恢复跟随；用户主动发消息时自动回到最新。切换工作台或「新对话」重置为跟随状态。
+- **紧凑确认卡与满步提示**：改台确认卡默认折叠详细角色权限矩阵，但常显权限摘要条（`受控执行权限摘要（execution@1）` 标题 + `propose-only` 标签 + 「展开权限明细」按钮，`data-assistant-exec-toggle`）；展开后渲染完整 `renderExecutionSummaryNode`（含各角色读写授权与 `propose-only` 黄框说明）。确认/暂不应用按钮在默认折叠态下首屏即可点击。若单轮达到 `maxStepsPerTurn` 步数上限暂停、且本轮已成功发出确认卡且卡片仍为 `pending`，Host 将结尾助手文案替换为明确的「确认卡已生成并放在上方（尚未写入工作台）…无需回复『继续』」指引（仍保留 `pause` 标记如实记录循环触顶），避免用户误以为尚未生成卡片而误点「继续」多花模型调用；本轮未发卡而触顶时保留原通用暂停文案。
+- **确认后目录与外层标签同步**：确认卡写回成功后，若当前标签干净且不忙，`onAssistantBoardCommitted` 同时调用 `current.load()` 刷新 Desk 详情与 `session.reload()` 刷新目录摘要 `snap.boards`——后者驱动 `onCatalog` 把最新 `revision` 投影给外层导航（`center/session.mjs` 的 `studioBoards`），使外层左侧栏工作台标签的版本号后缀与 Studio 主区同步更新。
 - **防挤压底栏**：底栏自上而下为「模型下拉整行 +（运行中）停止生成」、输入框、「左侧快捷键/运行提示 + 右侧发送/插话发送按钮」操作行（发送按钮 `flex:none; white-space:nowrap; min-width:76px`，不会竖排换行）、独立小字内存/确认提示行。
 
 ## 4. 安全、生命周期与预算模型
@@ -58,7 +59,7 @@
 ## 6. 已验证与未验证边界（诚实清单）
 
 - **离线已验证（零真实模型、零网络）**：
-  - Node 单元/集成/UI 测试：`test/studio-host/assistant.test.mjs`、`test/studio-client/assistant-drawer.test.mjs`（抽屉 + 真实 Host 管理器 + 真实内存 store 的端到端组件流）与 `test/studio-client/assistant-markdown.test.mjs`（纯 AST 解析、未闭合标记字面保留、原始 HTML/脚本按字面转义、零 `dangerouslySetInnerHTML`/`href`/`src`/`on*` 属性断言、滚动阈值边界）。除原有覆盖外，新增覆盖权限明细默认折叠/点击展开与收起、Markdown 在助手气泡内渲染而用户气泡保持纯文本、固定上下文条不在滚动体内、流式中智能跟随底部 → 用户上翻后暂停跟随且浮出回到最新 → 点击回到最新恢复跟随、发送按钮防竖排样式属性。
+  - Node 单元/集成/UI 测试：`test/studio-host/assistant.test.mjs`、`test/studio-client/assistant-drawer.test.mjs`（抽屉 / `createStudio` + 真实 Host 管理器 + 真实内存 store 的端到端组件流）与 `test/studio-client/assistant-markdown.test.mjs`（纯 AST 解析、未闭合标记字面保留、原始 HTML/脚本按字面转义、零 `dangerouslySetInnerHTML`/`href`/`src`/`on*` 属性断言、滚动阈值边界）。覆盖权限明细默认折叠/点击展开与收起、Markdown 在助手气泡内渲染而用户气泡保持纯文本、固定上下文条不在滚动体内、流式智能跟随与上翻暂停及回到最新（含不透明背景样式断言）、发送按钮防竖排、满步发卡专属提示与确认闭环（对照组无卡满步保留原提示）、以及确认后 `tab`/`session.reload`/`onCatalog` 外层投影三处版本同步刷新。
   - 真实 rc.5 `LlmRuntime` Electron 离线探针：`test/studio-host/sdk-assistant.mjs`（`ELECTRON_RUN_AS_NODE=1` + 本地脚本 `LlmAdapter`）。
   - 全量离线套件、打包字节一致性、既有 rc.5 Electron 探针与内存变异负控（本地审计证据目录见 `audits/` 下各轮报告）。
 - **桌面真机与小预算真模型已验证**：

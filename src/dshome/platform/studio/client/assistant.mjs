@@ -44,7 +44,8 @@ const style = `
 .wsc-asst-codelang{font-size:11px;color:var(--ws-muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .wsc-asst-code{margin:0;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-base,var(--ws-tint));border:1px solid var(--ws-line);font-size:12px;line-height:1.5;overflow:auto;max-height:280px;white-space:pre;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .wsc-asst-cursor{color:var(--ws-muted)}
-.wsc-asst-jump{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:4;box-shadow:0 4px 14px rgba(0,0,0,.16);font-size:12px;min-height:30px;padding:4px 12px;white-space:nowrap}
+.wsc-asst-jump{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:4;box-shadow:0 4px 16px rgba(0,0,0,.22);font-size:12px;font-weight:600;min-height:30px;padding:4px 12px;white-space:nowrap}
+.wsc-root .wsc-asst .wsc-asst-jump.wsc-btn{background:var(--dsw-alias-bg-layer-1,#ffffff);background-color:var(--dsw-alias-bg-layer-1,#ffffff);border-color:color-mix(in srgb,var(--ws-accent) 35%,var(--ws-line))}
 .wsc-asst-card{border:1px solid var(--ws-line);border-radius:12px;padding:10px;background:var(--ws-paper);display:flex;flex-direction:column;gap:6px;font-size:13px}
 .wsc-asst-card .wsc-card{padding:10px}
 .wsc-asst-execbox{border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper));overflow:hidden}
@@ -387,6 +388,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
           modelsIssue ? h('div', { className: 'wsc-asst-notice' }, t('NoModels')) : null),
         !stickToBottom ? btn(t('BackToLatest'), scrollToLatest, false, 'primary', {
           'data-assistant-scroll-bottom': 'true', className: 'wsc-btn primary wsc-asst-jump',
+          style: { backgroundColor: 'var(--dsw-alias-bg-layer-1, #ffffff)', fontWeight: '600' },
         }) : null),
       h('div', { className: 'wsc-asst-foot' },
         h('div', { className: 'wsc-asst-modelrow' },

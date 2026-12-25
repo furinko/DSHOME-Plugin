@@ -227,6 +227,7 @@ export function createAssistantManager(deps, options = {}) {
     s.updatedAt = now();
     const signal = s.peer && !s.peer.aborted ? AbortSignal.any([ctrl.signal, s.peer]) : ctrl.signal;
     const historyRef = s.messages;
+    let cardToolOkThisTurn = false;
     const turnAuthorized = () => {
       try { return sessionAlive(s, signal) && s.generation === gen; } catch { return false; }
     };
@@ -260,6 +261,7 @@ export function createAssistantManager(deps, options = {}) {
           },
           onTextDelta: delta => { if (s.streamText.length < limits.maxStreamTextChars) s.streamText += delta; },
           onToolEvent: ev => {
+            if (ev.phase === 'end' && ev.ok && (ev.name === 'wb_stage_design_card' || ev.name === 'wb_propose_data_change')) cardToolOkThisTurn = true;
             const entry = {
               name: ev.name, phase: ev.phase, step: ev.step, ts: now(),
               ...(ev.phase === 'end' ? { ok: ev.ok === true } : {}),
@@ -280,7 +282,11 @@ export function createAssistantManager(deps, options = {}) {
         });
 
         if (s.generation === gen) {
-          s.items.push({ seq: ++s.seq, role: 'assistant', text: String(out.text || '').slice(0, 32000), ts: now(), ...(out.capped ? { pause: true } : {}) });
+          const stagedPendingCard = cardToolOkThisTurn && [...s.cards.values()].some(c => c.status === 'pending');
+          const replyText = out.capped && stagedPendingCard
+            ? '确认卡已生成并放在上方（尚未写入工作台）。你可以直接审阅卡片并点击「确认应用」或「确认写入」使其生效，无需回复「继续」；只有还想让我继续调整时才需要再发消息。'
+            : String(out.text || '').slice(0, 32000);
+          s.items.push({ seq: ++s.seq, role: 'assistant', text: replyText.slice(0, 32000), ts: now(), ...(out.capped ? { pause: true } : {}) });
           s.trimItems();
         }
       } catch (err) {
