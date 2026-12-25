@@ -5,7 +5,7 @@ import { amendDraft, clean, checkedDraft, draftOf, fromSource, localDraft, refre
 import { aggregateUsage } from '../../ai/usage.mjs';
 import { createModelBudget } from '../engine/budget.mjs';
 
-const timeout = 300_000, expiry = 1_800_000;
+const timeout = 600_000, expiry = 1_800_000;
 const leaseMs = 300_000;
 const background = new Set(['start','refresh','bind']);
 const inactive = job => ['failed','stopped','committed'].includes(job.status);
@@ -31,6 +31,7 @@ function forget(job) {
   delete job.input;
   delete job.question;
   delete job.transcript;
+  if (job.status === 'committed') { delete job.savedDefinition; delete job.resumeSeed; }
 }
 function end(job, status, message) {
   job.status = status;
@@ -41,6 +42,7 @@ function snapshot(job, budget) {
   const {jobId, status, revision, events} = job;
   const result = { jobId, status, revision, events };
   for (const key of ['error','errorCode','question','questionKind','questionGaps','refresh','boardId']) if (job[key] !== undefined) result[key] = job[key];
+  if (['failed','stopped'].includes(status) && job.savedDefinition) result.hasWorkDraft = true;
   if (job.usage) result.usage = job.usage;
   if (job.modelJob || job.usage) result.budget = budget?.snapshot();
   if (status === 'ready') result.draft = clean(job.draft);
@@ -108,7 +110,6 @@ function prepare(job, ports, draft, amended = false, budget) {
   job.proposal = draft;
   job.draft = checkedDraft(ports, draft, job.input.action === 'refresh' ? null : job.board);
   if (!job.board) {
-    // A new board has both an immutable baseline and a mutable data snapshot.
     check(bytes(clean(job.draft)) + bytes(job.draft.data) + 1024 <= 32 * 1024 * 1024, 'CAPACITY');
   }
   job.status = 'ready';
@@ -116,7 +117,7 @@ function prepare(job, ports, draft, amended = false, budget) {
   log(job, '草案已通过结构及计算检查，请预览并核对来源。');
 }
 
-async function make(job, ports, load, budget) {
+async function make(job, ports, load, budget, taskTimeout) {
   const r = job.input, signal = job.controller.signal;
   const onProgress = event => {
     if (active(job) && job.status === 'running') log(job, typeof event === 'string' ? event : event?.message);
@@ -168,8 +169,12 @@ async function make(job, ports, load, budget) {
     return;
   }
   const previous = job.proposal ?? (job.board ? draftOf(job.board) : undefined);
+  const seed = job.resumeSeed;
+  delete job.resumeSeed;
   const output = await ports.make({prompt:job.transcript, provider:r.provider, model:r.model, signal,
-    onProgress, onUsage, budget, source:job.source, draft:previous && structuredClone(previous)});
+    onProgress, onUsage, budget, source:job.source, draft:previous && structuredClone(previous),
+    timeoutMs:taskTimeout, ...(seed ? { seedDefinition:structuredClone(seed), resuming:true } : {}),
+    onDraft:def => { if (def && typeof def === 'object') job.savedDefinition = structuredClone(def); }});
   assertLive(job);
   if (output.kind === 'question') {
     check(typeof output.question === 'string' && output.question.trim() && output.question.length <= 1000);
@@ -177,8 +182,8 @@ async function make(job, ports, load, budget) {
       check(['ambiguity','missing_source','capability_gap'].includes(output.questionKind), 'INVALID', '问题类型无效。');
     }
     if (output.gaps !== undefined) {
-      check(Array.isArray(output.gaps) && output.gaps.length > 0 && output.gaps.length <= 8 &&
-        output.gaps.every(item => typeof item === 'string' && item.trim() && item.length <= 200 && !/[\u0000-\u001f\u007f]/.test(item)),
+            check(Array.isArray(output.gaps) && output.gaps.length > 0 && output.gaps.length <= 8 &&
+        output.gaps.every(item => typeof item === 'string' && item.trim() && item.length <= 200 && !/[\u0000-\u001f]/.test(item)),
       'INVALID', '能力缺口列表无效。');
     }
     job.status = 'question';
@@ -204,6 +209,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       'CAPACITY', '待处理草案较多，请先关闭或确认已有草案。');
     const now = Date.now();
     const job = { jobId:randomUUID(), status:'running', revision:1, input:r, events:[],
+      boardId:r.id, baseRevision:r.expectedRevision,
       modelJob: ['start','refresh','revise'].includes(r.action),
       expiresAt:now + taskExpiry, turnUntil:Infinity,
       leaseUntil:background.has(r.action) ? now + leaseMs : Infinity,
@@ -214,8 +220,6 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       clearTimeout(job.expiry);
     };
     peer?.addEventListener('abort', job.disconnect, {once:true});
-    // Sweep expired/stopped jobs in place so poll/renew can return the specific reason;
-    // map reclamation still happens via allocate pruning and job.disconnect.
     job.monitor = setInterval(() => { sweepJob(job); }, 1000);
     job.monitor.unref?.();
     job.expiry = setTimeout(() => { sweepJob(job); }, taskExpiry);
@@ -253,9 +257,11 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     timer.unref?.();
     job.timer = timer;
     const load = (id, version) => ports.load(id, version, () => active(job));
-    const task = make(job, ports, load, budget).catch(e => {
+    const task = make(job, ports, load, budget, taskTimeout).catch(e => {
       if (inactive(job)) return;
-      const mapped = e?.code === 'AGENT_OVER_BUDGET'
+      const mapped = e?.code === 'AGENT_TIMEOUT'
+        ? problem('TIMEOUT', '制作超时，任务已取消。')
+        : e?.code === 'AGENT_OVER_BUDGET'
         ? problem('OVER_BUDGET', '模型调用预算已耗尽，已停止且不会自动重试。 [WH-A-BUDGET]')
         : e?.code === 'AGENT_CAPACITY'
           ? problem('CAPACITY', '当前模型调用并发已达上限，已停止且不会自动重试。 [WH-A-CAPACITY]')
@@ -273,6 +279,14 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     const {peer, owner, signal, authorized} = access;
     const job = allocate(r, peer, owner);
     try {
+      if (r.action === 'start' && r.retryOf) {
+        const prior = jobs.get(r.retryOf);
+        check(prior && prior !== job && prior.peer === peer, 'NOT_FOUND');
+        check(['failed', 'stopped'].includes(prior.status) && prior.savedDefinition, 'STALE', '可续改的工作草案快照不存在或原任务状态已变化，请重新发起。');
+        check((prior.boardId ?? undefined) === (job.boardId ?? undefined), 'STALE', '续改目标工作台与原任务不一致。');
+        check((prior.baseRevision ?? undefined) === (job.baseRevision ?? undefined), 'STALE', '工作台基线版本已变化，请先核对最新版本后重新发起。');
+        job.resumeSeed = structuredClone(prior.savedDefinition);
+      }
       if (background.has(r.action)) start(job, r.prompt);
       else {
         const load = (id, rev) => ports.load(id, rev, () => authorized() && active(job));
@@ -281,8 +295,6 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
           if (r.action !== 'inspectBinding') check(job.board.archived !== true, 'INVALID', archivedMessage);
         }
         if (r.action === 'inspectBinding') {
-          // One RPC, one consent, one reader. A header read never issues a
-          // transferable source handle and never starts a background maker.
           job.turnUntil = Date.now() + leaseMs;
           const live = () => authorized() && active(job);
           const linked = AbortSignal.any([signal,job.controller.signal]);
@@ -381,8 +393,6 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
         const draft = amendDraft(job.proposal, r.definition, job.draft.base);
         const next = {...job, events:[...job.events], revision:job.revision+1};
         prepare(next, ports, draft, true, budget);
-        // Evidence removed from the visible draft cannot be silently restored;
-        // retain the original proof set privately for the final source recheck.
         next.receipts = [...new Set([...job.receipts,...next.receipts])];
         Object.assign(job, next);
       }

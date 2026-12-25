@@ -141,10 +141,12 @@ export function preview(React, ui, options = {}) {
       h(UsagePanel, { t, job }),
       row(btn(t(s.expired ? 'BackForm' : 'Stop'), tab.stop, false, 'danger'), s.stalled && !s.expired && btn(t('RetryPoll'), tab.poll))), log);
     if (status === 'question') return box('form', box('hero', h(Followup, { x }), btn(t('Stop'), tab.stop), h(UsagePanel, { t, job })), log);
+    const resume = job.hasWorkDraft && ['failed','stopped'].includes(status)
+      ? stack(note(t('ResumeDraftHint')), row(btn(t('ResumeDraft'), () => tab.resumeDraft(), !!s.busy || !s.form.model?.model, 'primary', { 'data-resume-draft': 'true' }))) : null;
     if (status === 'failed' && s.lastFailure) return box('form', heading(t('Failed')),
-      row(btn(t('BackForm'), tab.stop)), h(UsagePanel, { t, job }), ui.failedRun(t, s.lastFailure));
+      row(btn(t('BackForm'), tab.stop)), resume, h(UsagePanel, { t, job }), ui.failedRun(t, s.lastFailure));
     if (status !== 'ready' || !draft) return box('form', heading(t(status === 'stopped' ? 'Stopped' : 'Failed')),
-      h('div', { role: 'alert' }, failureReason(t, job.error)), h(UsagePanel, { t, job }), log, btn(t('BackForm'), tab.stop));
+      h('div', { role: 'alert' }, failureReason(t, job.error)), resume, h(UsagePanel, { t, job }), log, btn(t('BackForm'), tab.stop));
     if (s.amendment) return stack(row(heading(t('EditDraft')), box('grow'),
       btn(t('CancelEdit'), tab.cancelDraftEdit), btn(t('Check'), tab.previewAmendment, !s.valid || s.stale, 'primary')),
     h(Editor, { definition: s.amendment, data: draft.data, onChange: amendment => tab.set({ amendment }),

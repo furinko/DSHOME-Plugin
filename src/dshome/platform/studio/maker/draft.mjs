@@ -1,5 +1,5 @@
 import { evaluate, applyAction, validateDefinition } from '../engine/index.mjs';
-import { check, fail, object, own, shape, line, texts, patch } from './contract.mjs';
+import { check, fail, object, own, shape, line, texts, patch, conceal } from './contract.mjs';
 
 const tableOf = (def, key) => def?.tables.find(t => t.key === key);
 const fieldOf = (t, key) => t?.fields.find(f => f.key === key);
@@ -107,7 +107,7 @@ function mapped(table, fields) {
 // This closure holds ONLY the ephemeral draft. Real rows may come from the
 // trusted host's prior state or materialize(), never tool arguments. A separate
 // scratch evaluation is used for model-proposed fixtures, never for publication.
-export function workspace({source, draft, active}) {
+export function workspace({source, draft, active, seedDefinition}) {
   const prior = draft?.definition;
   let definition = prior;
   let revision = 0, validated = -1, terminal, checked = 0, simulated = 0, issueCount;
@@ -130,14 +130,14 @@ export function workspace({source, draft, active}) {
     check(definition,'先调用 workbench_define。');
     return definition;
   }
-  function update(input) {
+  function checkCandidate(input) {
     const next = validateDefinition(input);
-    // Do not reveal which of the original tables contains private rows.
     for (const t of prior?.tables ?? []) {
       check(preserves(t, tableOf(next,t.key)), '修订须保留原始表、主键以及原始字段键、类型与单位；结构迁移请另存新台。');
     }
-    // Incompatible revisions discard only the temporary mapping, never the
-    // original table or its binding (even if this attempt is later abandoned).
+    return next;
+  }
+  function commitCandidate(next) {
     for (const key of Object.keys(pendingBindings)) {
       const table = tableOf(next,key);
       if (!preserves(tableOf(definition,key),table)) {
@@ -150,6 +150,48 @@ export function workspace({source, draft, active}) {
     const calculations = !definition || JSON.stringify([definition.tables,definition.actions]) !== JSON.stringify([next.tables,next.actions]);
     definition = next;
     return changed({calculations});
+  }
+  function update(input) {
+    return commitCandidate(checkCandidate(input));
+  }
+  if (seedDefinition !== undefined && seedDefinition !== null) {
+    definition = checkCandidate(seedDefinition);
+  }
+  function patchIncremental(args) {
+    check(Array.isArray(args?.changes) && args.changes.length >= 1 && args.changes.length <= 64, '一次提交 1–64 个局部改动。');
+    requireDef();
+    const results = [];
+    let applied = 0, latest = status(definition, revision);
+    for (const [index, change] of args.changes.entries()) {
+      const changePath = typeof change?.path === 'string' ? change.path.slice(0, 160) : undefined;
+      try {
+        const next = checkCandidate(patch(definition, [change]));
+        latest = commitCandidate(next);
+        applied++;
+        results.push({ index, ok: true, ...(changePath ? { path: changePath } : {}), revision: latest.revision });
+      } catch (error) {
+        const knownCode = typeof error?.code === 'string' && /^[A-Z_]{2,32}$/.test(error.code);
+        const code = knownCode ? error.code : 'INVALID';
+        const rawMsg = typeof error?.publicMessage === 'string' ? error.publicMessage : (knownCode && typeof error?.message === 'string' ? error.message : null);
+        const detail = rawMsg ? conceal(rawMsg).slice(0, 200) : '该补丁项未通过定义或保留约束校验。';
+        results.push({
+          index, ok: false, ...(changePath ? { path: changePath } : {}), code, error: detail,
+          ...(typeof error?.path === 'string' && error.path !== changePath ? { fieldPath: String(conceal(error.path)).slice(0, 160) } : {}),
+        });
+      }
+    }
+    const failedCount = results.length - applied;
+    const firstFail = results.find(r => !r.ok);
+    return {
+      ...latest, ok: failedCount === 0, appliedCount: applied, failedCount, results,
+      ...(failedCount ? {
+        partial: applied > 0, code: firstFail?.code ?? 'INVALID',
+        error: `${failedCount} 项未应用（首项 index=${firstFail.index} [${firstFail.code}]：${firstFail.error}）`,
+      } : {}),
+      note: failedCount === 0
+        ? '本批改动已全部生效。改动后版本已变更，请调用 workbench_validate（或 workbench_submit({validate:true})）后再提交。'
+        : `已保留 ${applied} 项成功改动，未应用 ${failedCount} 项；当前草案本身合法。只针对 results 中 ok:false 的 index 按 error 修正后单独重发这些失败项，不要重发已成功项。`,
+    };
   }
   async function bind({table:key,receipt,sheet,fields}, signal) {
     const table = tableOf(requireDef(),key);
@@ -268,9 +310,6 @@ export function workspace({source, draft, active}) {
   function finish() {
     if (!terminal) fail('制作助手未通过工具提交有效草案或问题，未采纳文本输出。','INCOMPLETE');
     if (terminal.kind === 'question') return terminal;
-    // Final private evaluation after the agent finished: no side channel for
-    // testing predicates against old project data, including through errors.
-    // Host/Store check the authoritative base again on preview and confirmation.
     for (const key of Object.keys(pendingBindings)) {
       if (own(bindings,key) || draft?.data?.[key]?.length || draft?.base?.[key]?.length) {
         fail('首次取数仅适用于无记录、无历史基线且未绑定的表。已有来源请刷新，换源请另存新台。','DENIED');
@@ -295,8 +334,7 @@ export function workspace({source, draft, active}) {
     get done() { return !!terminal; },
     get outcome() { return terminal?.kind; },
     get definition() { return definition; },
-    // Only this turn's decisions are visible. Historical bindings, data and
-    // citations are never reflected in the budget or next-action guidance.
+    snapshotForResume: () => definition ? structuredClone(definition) : null,
     get progress() {
       const trials = outstanding(failedTrials).length, comparisons = outstanding(failedComparisons).length;
       return {revision,defined:!!definition,validated:validated===revision && !trials && !comparisons,
@@ -308,7 +346,7 @@ export function workspace({source, draft, active}) {
     data_bind:bind,
     data_cite: cite,
     workbench_define:args=>update(args.definition),
-    workbench_patch:args=>update(patch(requireDef(),args.changes)),
+    workbench_patch:patchIncremental,
     workbench_layout:args=>update({...requireDef(),layout:args.layout}),
     workbench_validate:validate,
     workbench_simulate:simulate,

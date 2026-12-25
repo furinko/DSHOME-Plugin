@@ -6,7 +6,7 @@
 ## S0 适配器参数化与任务预算
 
 - `studio/agent/index.mjs` 仍是唯一宿主 Agent 接入点，内部仍只走 `ctx.agents.createFromData(transientData(...))`；`execution/kernel.mjs` 不实现第二套 Agent loop。
-- `runAgent(ctx, options)`（maker）只接受显式 allowlist（`prompt/provider/model/signal/tools/onProgress/onUsage/budget/timeoutMs/maxSteps`），task-only 覆盖项（`role/title/source/budgetKind/maxCalls/allowEmptyFinal/hasOutput/allowRetry`）一律 `AGENT_INPUT`；maker 默认值保持不变：角色/标题/来源 `whale-studio`、`budgetKind:'maker'`、`maxSteps` 默认 24（硬顶 24）、`maxCalls` 默认/硬顶 64、要求非空最终文本、允许宿主请求重试、超时上限 300000ms。
+- `runAgent(ctx, options)`（maker）只接受显式 allowlist（`prompt/provider/model/signal/tools/onProgress/onUsage/budget/timeoutMs/maxSteps`），task-only 覆盖项（`role/title/source/budgetKind/maxCalls/allowEmptyFinal/hasOutput/allowRetry`）一律 `AGENT_INPUT`；maker 默认值：角色/标题/来源 `whale-studio`、`budgetKind:'maker'`、`maxSteps` 默认 24（硬顶 24）、`maxCalls` 默认/硬顶 64、要求非空最终文本、允许宿主请求重试、超时上限 600000ms（Host `jobs` 经 `taskTimeout` 默认传入 600000ms 作为唯一墙钟时长，与 `jobs` 定时器一致）。
 - `runTaskAgent(ctx, options)` 是同一核心的薄封装：要求显式 `role`；来源默认 `whale-task`、标题默认 `鲸鱼工作台任务`、`budgetKind:'task'`、`maxSteps` 默认 16（硬顶 24）、`maxCalls` 默认 32（硬顶 64）、`timeoutMs` 默认 180000（硬顶 300000）；强制不自动重试；允许空最终文本但要求注入的 `hasOutput()` 明确证明本轮已产出草稿或提案，否则 `AGENT_FAILED`。`hasOutput` 缺失按 `AGENT_INPUT` 拒绝。
 - 注入的 `provider/model` 是唯一模型路线；`onUsage` 按已提交阶段回报 usage（缺失为 `{available:false}`，不造零）；`onProgress` 多步间逐 step 发送 `started/step/tool/result/completed`（工具事件带当前 `step`）。
 - `engine/budget.mjs`：`MODEL_BUDGET_DEFAULTS.maxTaskStepsPerHour` 默认 30，可配置；`reserve('task')` 与 operation/trigger/maker 共用一小时调用槽、token 与 `maxActiveCalls`，同时单独计数 `taskSteps`；`snapshot()` 含 `used.taskSteps`、`remaining.taskSteps`、`limits.maxTaskStepsPerHour`；保留 `makerSteps`；无任何货币字段。

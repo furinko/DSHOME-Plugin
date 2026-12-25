@@ -110,7 +110,7 @@ function installTools(registry, agent, tools, run) {
         const signal = AbortSignal.any([run.signal, exec.signal]);
         signal.throwIfAborted();
         run.progress({ type: 'tool', name, ...(run.budget ? { step: run.budget.step } : {}) });
-        let ok = false, code;
+        let ok = false, code, detail;
         try {
           signal.throwIfAborted();
           const result = await execute(args, signal, run.budget);
@@ -120,17 +120,20 @@ function installTools(registry, agent, tools, run) {
           // to disk. Its estimate for one text block is ceil(length / 4) + 4.
           if (text.length > 48000 || Buffer.byteLength(text) > 131072) {
             call.text = '{"ok":false,"error":"结果过大，请缩小范围或分页"}';
+            code = 'LIMIT';
+            detail = '结果过大，请缩小范围或分页';
           } else {
             ok = result?.ok !== false;
             if (!ok && typeof result?.code === 'string' && /^[A-Z_]{2,32}$/.test(result.code)) code = result.code;
             else if (!ok) code = 'TOOL_FAILED';
+            if (!ok && typeof result?.error === 'string' && result.error) detail = result.error.slice(0, 160);
             call.text = text;
           }
         } catch (error) {
           if (signal.aborted) throw new StudioError('AGENT_ABORTED');
           code = error?.code === 'AGENT_LIMIT' ? 'AGENT_LIMIT' : 'TOOL_FAILED';
           call.text = JSON.stringify({ ok: false, error: '工具未能完成，请检查参数与资料范围', code });
-        } finally { run.progress({ type: 'result', name, ok, ...(code ? { code } : {}), ...(run.budget ? { step: run.budget.step } : {}) }); }
+        } finally { run.progress({ type: 'result', name, ok, ...(code ? { code } : {}), ...(detail ? { error: detail } : {}), ...(run.budget ? { step: run.budget.step } : {}) }); }
         return call.text;
       },
     });
@@ -407,6 +410,7 @@ export async function runAgent(ctx, options) {
 export async function runTaskAgent(ctx, options) {
   requireThat(nonempty(options?.role), 'AGENT_INPUT');
   requireThat(options.budgetKind === undefined || options.budgetKind === 'task', 'AGENT_INPUT');
+  requireThat((options.timeoutMs ?? TASK_RUN_DEFAULTS.timeoutMs) <= 300000, 'AGENT_INPUT');
   requireThat(options.allowRetry === undefined || options.allowRetry === false, 'AGENT_INPUT');
   requireThat(options.allowEmptyFinal === undefined || options.allowEmptyFinal === true, 'AGENT_INPUT');
   return isolatedAgent(ctx, {
@@ -425,7 +429,7 @@ export async function runTaskAgent(ctx, options) {
 async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onProgress, onUsage, budget, timeoutMs = 300000, maxSteps = MAX_STEPS,
   role = ROLE, title = TITLE, source = SOURCE, budgetKind = 'maker', maxCalls = MAX_CALLS, allowEmptyFinal = false, hasOutput, allowRetry = true }, probe) {
   requireThat((probe || nonempty(prompt)) && nonempty(provider) && nonempty(model) && Array.isArray(tools)
-    && Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 300000
+    && Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 600000
     && Number.isInteger(maxSteps) && maxSteps > 0 && maxSteps <= MAX_STEPS
     && nonempty(role) && role.length <= 16000
     && typeof title === 'string' && title.length > 0 && title.length <= 160 && !/[\u0000-\u001f\u007f]/.test(title)

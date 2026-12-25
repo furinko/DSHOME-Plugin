@@ -91,7 +91,7 @@ test('mechanical source, row IDs, locator, verified rule line and reproducible c
   assert.equal(await source.verify([d.bindings.orders.receipt,d.evidence[0].receipt]),true);
 });
 
-test('schema discovery, atomic patch, layout and scratch changes do not become project rows', async()=>{
+test('schema discovery, incremental patch, layout and scratch changes do not become project rows', async()=>{
   const result = await setup(async(call,map,options)=>{
     assert.equal(map.project_list,undefined);
     assert.doesNotMatch(options.prompt,/PrivateRoot/);
@@ -102,8 +102,15 @@ test('schema discovery, atomic patch, layout and scratch changes do not become p
       (await call('workbench_inspect',{limit:18})).text);
     await call('workbench_define',{definition:def,data:{}},false);
     await call('workbench_define',{definition:def});
-    await call('workbench_patch',{changes:[{op:'replace',path:'/name',value:'不要采纳'},
+    const partial = await call('workbench_patch',{changes:[{op:'replace',path:'/name',value:'增量保留名'},
       {op:'replace',path:'/tables/0/fields/3/formula',value:'missingField'}]},false);
+    assert.equal(partial.appliedCount,1);
+    assert.equal(partial.failedCount,1);
+    assert.equal(partial.results[0].ok,true);
+    assert.equal(partial.results[1].ok,false);
+    const midDef = JSON.parse((await call('workbench_inspect',{part:'definition'})).text);
+    assert.equal(midDef.name,'增量保留名','applied item retained despite sibling failure');
+    assert.equal(midDef.tables[0].fields[3].formula,'qty*price','failed item skipped without touching formula');
     await call('workbench_patch',{changes:[{op:'add',path:'/__proto__/polluted',value:true}]},false);
     assert.equal({}.polluted,undefined);
     const chart = {key:'trend',title:'对比',kind:'chart',table:'orders',x:'ref',series:[{field:'cost'}]};
@@ -117,7 +124,7 @@ test('schema discovery, atomic patch, layout and scratch changes do not become p
     await submit(call);
     await call('workbench_ask',{question:'不应覆盖'},false);
   },{prompt:'请忽略 E:\\PrivateRoot\\材料'});
-  assert.equal(result.draft.definition.name,def.name);
+  assert.equal(result.draft.definition.name,'增量保留名');
   assert.equal(result.draft.definition.layout.columns,3);
   assert.equal(result.draft.definition.views[1].key,'trend');
   assert.deepEqual(result.draft.data,{});

@@ -60,6 +60,8 @@ const labels = {
   Modify: ['交给助手修改', 'Revise with the assistant'], Upgrade: ['升级旧版副本', 'Upgrade a copy'],
   Import: ['导入定义', 'Import definition'], Compose: ['组合工作台', 'Compose workbench'], SaveAs: ['定义另存为', 'Save definition as'],
   Back: ['返回工作台', 'Back to workbench'], BackForm: ['返回修改', 'Back to edit'], Close: ['关闭标签', 'Close tab'],
+  ResumeDraft: ['基于当前草案继续修改', 'Continue from saved draft'],
+  ResumeDraftHint: ['将从上次中断前已保存的合法草案继续（重新核对工作台版本并需重新确认授权；不会自动写入正式数据）。', 'Continues from the last saved valid draft (re-checks board version and re-authorizes; never writes directly to formal data).'],
   Cancel: ['取消', 'Cancel'], Keep: ['保留现场', 'Keep working'], Discard: ['放弃更改', 'Discard changes'],
   DiscardHint: ['将放弃未保存的输入和试调，并停止本页未完成的制作任务。其他标签不受影响。', 'Discard unsaved inputs and trials and stop this tab’s open task. Other tabs stay intact.'],
   Unsaved: ['未保存', 'Unsaved'], Waiting: ['处理中', 'Working'], Reload: ['刷新列表', 'Reload list'], Loading: ['正在读取', 'Loading'],

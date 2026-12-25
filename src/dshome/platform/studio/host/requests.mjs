@@ -11,7 +11,7 @@ const allowed = {
   export: 'id revision', import: 'text project?', upgrade: 'boardId project?', compose: 'name selections project?',
   manual: 'definition data? project? id? expectedRevision?',
   preflight: 'provider model withSource',
-  start: 'prompt provider model consent root? project? id? expectedRevision?',
+  start: 'prompt provider model consent root? project? id? expectedRevision? retryOf?',
   refresh: 'id expectedRevision root consent', revise: 'jobId revision prompt',
   inspectBinding: 'id expectedRevision root consent path',
   bind: 'id expectedRevision root consent bindings',
@@ -208,6 +208,7 @@ export function parse(input) {
   if (r.action === 'archive') check(typeof r.value === 'boolean');
   if ('project' in r && r.project !== '') line(r.project, 256);
   if ('root' in r) line(r.root, 2048);
+  if ('retryOf' in r) line(r.retryOf, 64);
   if ('path' in r) line(r.path, 4096);
   if (r.action === 'bind') {
     check(Array.isArray(r.bindings) && r.bindings.length > 0 && r.bindings.length <= 64);

@@ -578,6 +578,23 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         return call({ action: 'get', id }, ({ definition, revision }) => set({ form: { ...s.form, modified: true,
           parts: [...parts, { id, revision, views: definition.views, keys: definition.views.map(v => v.key) }] } }));
       },
+      resumeDraft() {
+        if (s.pending || closed || disposed || !!s.busy || !s.job || !['failed','stopped'].includes(s.job.status) || !s.job.hasWorkDraft) return;
+        const model = s.form.model || {};
+        if (!model.provider || !model.model) { fail({ code: 'NO_MODEL', message: '请先选择模型。' }); return; }
+        const root = typeof s.form.root === 'string' ? s.form.root.trim() : '';
+        const fallbackPrompt = '继续完成这份草案尚未完成的修改：保留已正确应用的改动，只补全未完成部分并校验提交预览。';
+        const prompt = String(s.form.prompt || '').trim() || fallbackPrompt;
+        const request = {
+          action: 'start', prompt: prompt.length <= 4000 ? prompt : prompt.slice(0, 4000),
+          provider: model.provider, model: model.model, consent: true,
+          ...(root ? { root } : {}),
+          ...(s.board ? { id: s.board.id, expectedRevision: s.board.revision } : s.form.project?.trim() ? { project: s.form.project.trim() } : {}),
+          retryOf: s.job.jobId,
+        };
+        fresh({ job: null, lastFailure: null, stale: false, expired: false, issue: null, notice: '', trial: null, resolutions: {} });
+        return call(request, job => accept(job, prompt), false);
+      },
       dispose() {
         closed = true;
         clearPoll(); clearLease(); flight?.abort();

@@ -230,3 +230,21 @@ await withKernel(()=>[rpc('lookup'),{...rpc('lookup'),id:'queued'}],async({ctx,r
   await assertRetired(ctx, events, logs);
 });
 console.log('PASS: rc.5 stop suppresses queued tool and late success, no resumable session');
+
+await withKernel((_, n) => n === 1
+  ? rpc('lookup')
+  : { type: 'text', text: 'done' }, async ({ ctx, events, logs }) => {
+  const progress = [];
+  const response = await runAgent(ctx, { ...route, prompt: 'unit-fail-progress', onProgress: e => progress.push(e), tools: [{
+    name: 'lookup', description: 'returns domain failure with detail', parameters: { type: 'object', properties: {} },
+    async execute() { return { ok: false, code: 'UNIT', error: '单位不一致 m 和 s' }; },
+  }] });
+  assert.equal(response, 'done');
+  const resultEvents = progress.filter(e => e.type === 'result');
+  assert.equal(resultEvents.length, 1);
+  assert.equal(resultEvents[0].ok, false);
+  assert.equal(resultEvents[0].code, 'UNIT');
+  assert.equal(resultEvents[0].error, '单位不一致 m 和 s', 'real tool pipeline progress result carries sanitized error detail for maker logs');
+  await assertRetired(ctx, events, logs);
+  console.log('PASS: rc.5 real AgentLoop failing tool progress carries error detail');
+});
