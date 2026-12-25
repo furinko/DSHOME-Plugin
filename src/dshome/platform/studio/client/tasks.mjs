@@ -114,6 +114,8 @@ export function createTasks(React, ui, options = {}) {
   const { h, box, row, stack, note, btn, field, input, area, select, check, progress } = ui;
   const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 5 ? options.pollMs : 750;
   const labelOf = (t, prefix, value) => t(prefix ? `${prefix}_${value}` : String(value));
+  const runStatusLabel = (t, runLike) => runLike && runLike.status === 'budget_exhausted' && runLike.error?.code === 'LIMIT'
+    ? t('TaskError_LIMIT') : labelOf(t, 'TaskRunStatus', runLike?.status);
 
   function DraftContent({ api, t, boardId, taskId, draftId, revision, limit, compact, onOpen, linkLost }) {
     const [state, setState] = React.useState({ status: 'loading', text: '', nextOffset: null, chars: null, sha: null, title: '', label: DRAFT_LABEL, issue: null });
@@ -531,6 +533,19 @@ export function createTasks(React, ui, options = {}) {
       setAccount({
         startOpen: true, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
         modelIndex: null, startChecking: false,
+      });
+      startReq.current = null;
+      if (accounts.models === null) loadModels();
+    }
+    function openStartFor(key) {
+      if (writesBlocked || !templates.length || lockedNow()) return;
+      if (!templates.some(tp => tp.key === key)) return;
+      setIssue(null);
+      setNotice('');
+      setConfirm(null);
+      setDecide(null);
+      setAccount({
+        startOpen: true, templateKey: key, selections: {}, root: '', rootConsent: false, consent: false,
       });
       startReq.current = null;
       if (accounts.models === null) loadModels();
@@ -988,7 +1003,7 @@ export function createTasks(React, ui, options = {}) {
           'aria-label': format(t('TaskSelectAria'), { name: title }), 'aria-pressed': selectedId === taskSummary.id,
         }), h('strong', null, title)),
         note(summaryNote),
-        note(`${t('TaskLastRun')}: ${last ? `${labelOf(t, 'TaskRunStatus', last.status)} · ${t('TaskSteps')} ${steps} · ${t('TaskBudgetCalls')} ${Number.isSafeInteger(last.calls) ? last.calls : t('TaskUnavailable')}` : t('TaskNoRuns')}`),
+        note(`${t('TaskLastRun')}: ${last ? `${runStatusLabel(t, last)} · ${t('TaskSteps')} ${steps} · ${t('TaskBudgetCalls')} ${Number.isSafeInteger(last.calls) ? last.calls : t('TaskUnavailable')}` : t('TaskNoRuns')}`),
         note(`${t('TaskPending')} ${taskSummary.pendingProposals ?? 0}${taskSummary.uncertainProposals ? ` · ${t('TaskUncertainCount')} ${taskSummary.uncertainProposals}` : ''} · ${t('TaskDrafts')} ${taskSummary.draftCount ?? 0}`),
         note(`${t('TaskTaskUsage')}: ${usageSummaryText(t, taskSummary.usageTotals)}`),
         last?.error?.code && h('div', { role: 'alert', className: 'wsc-alert' }, `${t('TaskError')}: ${codeText(t, last.error.code)}`),
@@ -1041,7 +1056,7 @@ export function createTasks(React, ui, options = {}) {
           h('strong', null, t('TaskRunDetails')),
           runs.length === 0 ? note(t('TaskNoRuns'))
             : runs.map((run, index) => h('details', { key: run.id, open: index === runs.length - 1 || undefined },
-              h('summary', null, `${format(t('TaskRunLine'), { attempt: run.attempt })} · ${labelOf(t, 'TaskRunStatus', run.status)} · ${run.provider} / ${run.model}`),
+              h('summary', null, `${format(t('TaskRunLine'), { attempt: run.attempt })} · ${runStatusLabel(t, run)} · ${run.provider} / ${run.model}`),
               h('div', { className: 'wsc-stack' },
                 note(`${t('TaskRunBase')} v${run.baseRevision} · ${t('TaskSteps')} ${Number.isSafeInteger(run.steps?.length) ? run.steps.length : t('TaskUnavailable')} · ${t('TaskBudgetCalls')} ${run.calls} · ${t('TaskRunLimits')} ${run.maxSteps}/${run.maxCalls}/${run.maxTokens}/${run.timeoutMs}ms`),
                 note(`${t('TaskRunUsage')}: ${usageSummaryText(t, run.usage)}`),
@@ -1086,6 +1101,10 @@ export function createTasks(React, ui, options = {}) {
     const historyTasks = Array.isArray(listData?.tasks)
       ? listData.tasks.filter(item => TASK_TERMINAL.has(item.status)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
       : [];
+    const boardTaskSummaries = Array.isArray(listData?.tasks) ? listData.tasks : [];
+    const pendingOverviewTotal = boardTaskSummaries.reduce((sum, item) => sum + (Number.isSafeInteger(item.pendingProposals) ? item.pendingProposals : 0), 0);
+    const uncertainOverviewTotal = boardTaskSummaries.reduce((sum, item) => sum + (Number.isSafeInteger(item.uncertainProposals) ? item.uncertainProposals : 0), 0);
+    const firstReviewTask = boardTaskSummaries.find(item => (item.pendingProposals ?? 0) > 0 || (item.uncertainProposals ?? 0) > 0);
     return h('section', { className: 'wsc-card wsc-stack', 'aria-label': t('TasksTitle'), 'data-tasks-panel': 'true' },
       row(h('h3', { className: 'wsc-title' }, t('TasksTitle')),
         note(`${t('TaskBoardRevision')} · v${boardRevision}`),
@@ -1102,11 +1121,20 @@ export function createTasks(React, ui, options = {}) {
           'aria-label': t('TaskEnable'),
         })),
       note(t('TasksHint')),
-      templates.length > 0 && h('details', { className: 'wsc-details', 'aria-label': t('TasksTemplates') },
+      (pendingOverviewTotal > 0 || uncertainOverviewTotal > 0) && h('div', { className: 'wsc-flag wsc-stack', 'data-pending-overview': 'true' },
+        pendingOverviewTotal > 0 && note(format(t('TaskPendingOverview'), { n: pendingOverviewTotal })),
+        uncertainOverviewTotal > 0 && note(format(t('TaskUncertainOverview'), { m: uncertainOverviewTotal })),
+        row(btn(t('TaskViewPending'), () => { if (firstReviewTask) selectTask(firstReviewTask.id); }, !firstReviewTask || linkLost, 'primary', {
+          'aria-label': t('TaskViewPending'),
+        }))),
+      templates.length > 0 && h('details', { className: 'wsc-details', 'aria-label': t('TasksTemplates'), open: true },
         h('summary', null, `${t('TasksTemplates')} · ${templates.length}`),
         h('div', { className: 'wsc-stack' },
           ...templates.map(tp => h('div', { key: tp.key, className: 'wsc-stack' },
-            h('strong', null, tp.label),
+            row(h('strong', null, tp.label), h('div', { className: 'wsc-grow' }),
+              btn(t('TaskStartThis'), () => openStartFor(tp.key), archived || halted || !!busy || linkLost || accounts.startUncertain, 'plain', {
+                'aria-label': `${t('TaskStartThis')} · ${tp.label}`,
+              })),
             note(`${t('TaskRole')} · ${roleLabel(tp.role)} · ${t('TaskGoal')} · ${tp.goal}`))))),
       archived && note(t('TasksArchived')),
       linkLost && h('div', { role: 'alert', className: 'wsc-alert' }, t('TasksDisconnected')),

@@ -42,6 +42,7 @@ export const CAPABILITIES = Object.freeze({
     credentialsInDefinition: false,
   }),
   writeback: Object.freeze({
+    appliesTo: 'operations@1',
     supported: true,
     mode: 'proposal-then-human-confirm',
     atomicStoreEdit: true,
@@ -96,11 +97,16 @@ export const CAPABILITIES = Object.freeze({
   execution: Object.freeze({
     supported: true,
     extension: 'execution@1',
-    scope: 'host-and-client-without-desktop-verification',
+    scope: 'electron-gui-and-synthetic-real-model-verified',
     hostWired: true,
     runtimeSupported: true,
     uiWired: true,
     taskRpc: true,
+    toolCalling: true,
+    toolScope: 'fixed-deterministic-tools-only',
+    newRecords: true,
+    crossTable: true,
+    maxStepsSemantics: 'includes-final-text-step-tools-only-before-last-step',
     fixedTools: Object.freeze([
       'board_describe', 'board_query', 'project_read', 'draft_read', 'draft_write',
       'proposal_stage', 'plan_update',
@@ -109,7 +115,7 @@ export const CAPABILITIES = Object.freeze({
     taskLedgerPersistence: 'durable',
     taskDraftPersistence: 'content-addressed',
     approvalCommit: 'single-store-edit-with-receipt-reconcile',
-    uiNote: 'Studio 任务面板已接线（client/tasks.mjs，仅声明 execution@1 的台显示）；客户端组件/控制器与离线探针已验证，真实桌面 GUI、真实模型与真机重启未验证。',
+    uiNote: 'Studio 任务面板已接线（client/tasks.mjs，仅声明 execution@1 的台显示）；已在真实 Electron 桌面窗口与合成示例的真实 DeepSeek 模型上验证两模板提案→人工批准→单次 store.edit 写回；真机断网/崩溃恢复、多连接并发与真模型驳回未验证。',
     rolesMax: X.roles,
     tasksMax: X.tasks,
     instructionsMaxChars: X.instructionsChars,
@@ -158,13 +164,14 @@ export const CAPABILITIES = Object.freeze({
     'model-or-credential-binding-in-definition', 'persistent-run-ledger',
     'new-record-or-cross-table-writeback', 'scripts-or-urls-in-operations',
   ]),
+  unsupportedNote: 'unsupported 列表描述 operations@1/无控制基线的缺口（operations@1 无工具、只改已有行字段、运行记录仅在内存）；execution@1 受控任务在 propose-only 人工批准前提下支持固定 7 工具调用、持久任务台账与草稿、新建记录与跨表提案写回（见 execution.toolCalling/newRecords/crossTable），但仍不支持后台自治、自动审批/提交、自动重试或任意脚本/不受控工具。',
 });
 
 export const CAPABILITY_GUIDE = [
   `operations 扩展（operations@1）：定义可声明 operations:[{key,label,table,when?,input:{fields:[字段key...]},instruction,output:{fields:[{field,maxChars?}]},limits?:{timeoutMs?,maxOutputChars?},approval?}]；视图用 operations:[作业key...] 引用同表作业；可选 triggers:[{key,label?,operation,on}] 绑定同表已声明作业。最多 ${OPERATION_LIMITS.operations} 个作业、${OPERATION_LIMITS.fields} 个输入字段、${OPERATION_LIMITS.outputFields} 个输出字段、${OPERATION_LIMITS.triggers} 个触发器。`,
   `triggers 仅支持两种显式条件：on:{type:'edit',field,to?} 命中同表可写原始字段（field 为该表可写字段 key，给出 to 时必须符合字段约束；省略 to 表示该字段所在行被本次提交触及）和 on:{type:'interval',seconds}（整数 ${OPERATION_LIMITS.triggerIntervalMinSeconds}–${OPERATION_LIMITS.triggerIntervalMaxSeconds} 秒）。未知类型、凭据、模型绑定、脚本、URL 或未声明 operations@1 的 triggers 一律拒绝。没有 manual 触发器：手动运行使用 operationStart。`,
   `作业仅在 owner 显式选择 provider/model 并明确同意后运行一次无工具 completion；input.fields 只发送本表当前行的这些字段快照（原始或公式可读字段），instruction 是纯文本任务描述（≤${OPERATION_LIMITS.instructionChars} 字符），不得含 URL、脚本、凭据或模型绑定。output.fields 只能引用同表原始可写字段，排除主键、只读、公式、带 transitions 的状态字段；运行时按类型/枚举/范围/maxChars 校验。limits 只可收紧：timeoutMs ≤ ${OPERATION_LIMITS.timeoutMsHard}，maxOutputChars ≤ ${OPERATION_LIMITS.outputCharsHard}；approval 首版只支持 required。`,
-  '执行只产出字段级 diff 提案，Board/data/revision 不变；人工确认后才经既有 store edit 原子写回并留下可恢复的历史修订。触发器不自启、不自动恢复：定义只能声明，必须由 owner 对具体 provider/model 与预算显式武装；武装只在 Host 内存中并绑定当前连接，断连/降权/卸载/归档/重启即撤防。edit 只在成功提交命中后入队，interval 由 Host 受控滴答；触发与手动运行共用并发、容量、预算守卫及人工确认流程。仍无后台常驻、不自动提交、不自动重试、不调用工具、不新建记录或跨表写入、无持久运行台账；运行记录仅在内存。能力清单可通过 workbench_capabilities 读取。',
-  `execution 扩展（execution@1）：extensions 须声明 {"key":"execution","version":1} 才允许顶层 execution:{roles,tasks}，未知键/版本或其它顶层字段拒绝。roles 1–${X.roles} 个、tasks 1–${X.tasks} 个；角色含 key/label/instructions(1–${X.instructionsChars}字符)/grants/limits?，任务含 key/label/role/goal(1–${X.goalChars}字符)/inputs?/allowRoot?。grants.read 最多 ${X.readTablesPerRole} 表、fields 显式列出（可含可读公式列）；propose.create/update 的 fields 显式、≤${X.grantFields} 个、每表一次，update 排除主键/公式/只读，create 允许主键但排除公式/只读。limits 只可收紧：${JSON.stringify(TASK_RUN_DEFAULTS)}。定义禁止 autonomy、autoCommit、schedule、webhook、script、model、provider、credentials 等自治/绑定/凭据/脚本字段。`,
-  `execution 已接线 RPC/内核/7 工具/台账/单次 store.edit 对账/Studio 任务面板（hostWired=true, runtimeSupported=true, uiWired=true, scope=host-and-client-without-desktop-verification）；仅 execution@1 台显示；真实桌面 GUI/真实模型未验证；propose-only（不自动审批/提交/重试，无后台；正式写入须 owner 批准），无货币。`,
+  '执行只产出字段级 diff 提案，Board/data/revision 不变；人工确认后才经既有 store edit 原子写回并留下可恢复的历史修订。触发器不自启、不自动恢复：定义只能声明，必须由 owner 对具体 provider/model 与预算显式武装；武装只在 Host 内存中并绑定当前连接，断连/降权/卸载/归档/重启即撤防。edit 只在成功提交命中后入队，interval 由 Host 受控滴答；触发与手动运行共用并发、容量、预算守卫及人工确认流程。operations@1 无后台常驻、不自动提交、不自动重试、不调用工具、不新建记录或跨表写入、无持久运行台账（这些受控任务能力由 execution@1 提供）。能力清单可通过 workbench_capabilities 读取。',
+  `execution 扩展（execution@1）：声明 extensions:[{key:"execution",version:1}] 后允许顶层 execution:{roles,tasks}（roles 1–${X.roles}、tasks 1–${X.tasks}；角色 {key,label,instructions,grants,limits?}，任务 {key,label,role,goal,inputs?,allowRoot?}）。grants:{read?,projectRead?,draftWrite?,propose?:{create?,update?}} 字段均显式：create 排公式/只读可含主键（表含非公式 readonly 禁 add）；update 排主键/公式/只读，transitions 经 update。limits 只收紧含末步纯文本：${JSON.stringify(TASK_RUN_DEFAULTS)}。禁 autonomy/autoCommit/schedule/webhook/model/provider/credentials/script。`,
+  `execution 已接线 RPC/内核/7 工具/台账草稿/单次 store.edit 对账/Studio 任务面板（hostWired=true, uiWired=true, scope=electron-gui-and-synthetic-real-model-verified）；仅 execution@1 台显示；Electron 桌面 GUI 与合成示例真模型两模板批准写回已验证；propose-only（不自动审批/提交/重试，无后台；正式写入须 owner 批准），无货币。`,
 ].join('\n');

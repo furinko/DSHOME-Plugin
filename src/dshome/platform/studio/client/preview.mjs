@@ -9,8 +9,34 @@ import { caption, definitionChanges, measure } from './forms.mjs';
 import { createOperations, usageText, budgetText } from './operations.mjs';
 import { createTasks } from './tasks.mjs';
 import { failureReason } from './locale.mjs';
+import { buildExecutionSummaryModel } from './execution-summary.mjs';
 
 export const hasAuthoringNotes = draft => [draft.warnings, draft.assumptions, draft.checks].some(list => list?.length);
+
+export function renderExecutionSummaryNode(model, ui, t) {
+  const { h, box, note } = ui;
+  if (!model) return null;
+  const grantsText = list => list.length
+    ? list.map(item => `${item.tableLabel} (${item.fields.map(field => field.label).join(', ')})`).join('; ')
+    : t('ExecNoGrants');
+  return h('div', { className: 'wsc-card wsc-stack', 'aria-label': t('ExecSummaryTitle'), 'data-execution-summary': 'true' },
+    h('strong', null, t('ExecSummaryTitle')),
+    box('flag', t('ExecSummaryProposeOnly')),
+    ...model.roles.map(role => h('div', { className: 'wsc-stack', key: role.key },
+      h('strong', null, `${t('TaskRole')}: ${role.label} (${role.key})`),
+      note(`${t('ExecRoleRead')}: ${grantsText(role.read)}`),
+      note(`${t('ExecRoleCreate')}: ${grantsText(role.create)}`),
+      note(`${t('ExecRoleUpdate')}: ${grantsText(role.update)}`),
+      note([role.projectRead ? t('ExecFlagProjectRead') : t('ExecFlagNoProjectRead'), role.draftWrite ? t('ExecFlagDraftWrite') : ''].filter(Boolean).join(' · ')),
+      note(`${t('ExecLimits')}: maxSteps=${role.limits.maxSteps} (${t('ExecToolSteps').replaceAll('%k%', String(role.limits.maxToolSteps))}) · maxCalls=${role.limits.maxCalls} · ${role.limits.timeoutMs}ms · maxTokensPerRun=${role.limits.maxTokensPerRun}`))),
+    h('div', { className: 'wsc-stack' },
+      h('strong', null, t('ExecTasksList')),
+      ...model.tasks.map(task => h('div', { key: task.key, className: 'wsc-stack' },
+        note(`${task.label} · ${t('TaskRole')}: ${task.roleLabel} · ${task.allowRoot ? t('ExecAllowRoot') : t('ExecNoRoot')}`),
+        task.inputs.length > 0 && note(task.inputs.map(input =>
+          `${input.label} (${input.tableLabel} · ${input.required ? t('ExecRequired') : t('ExecOptional')}${input.multiple ? ` · ${t('ExecMultiple')}` : ''})`).join(', '))))),
+  );
+}
 
 export function preview(React, ui, options = {}) {
   const { h, row, stack, box, heading, btn, note, field, area, summary, progress, Paged } = ui;
@@ -139,6 +165,7 @@ export function preview(React, ui, options = {}) {
     s.stale && box('flag', t('ExpiredDraft')), portable && note(t('BindHint')),
     missing.length > 0 && box('flag', t('NoInput') + missing.map(table => table.label).join(' · ')),
     readonly && box('flag', t('ReadOnly')),
+    renderExecutionSummaryNode(buildExecutionSummaryModel(draft.definition), ui, t),
     h(Facts, { draft, old: board?.definition, t }), refresh && h(Differences, { x }),
     page === 'create' && summary(t('Revise'), h(Followup, { x }), !!form.reply), log),
     h(UsagePanel, { t, job }),

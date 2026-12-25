@@ -293,12 +293,18 @@ test('role limits may only tighten the per-run defaults; invalid integers and un
 test('capabilities add execution without rewriting operations facts or guides', () => {
   assert.ok(CAPABILITIES.extensions.some(ext => ext.key === 'execution' && ext.version === 1));
   assert.equal(CAPABILITIES.execution.supported, true);
-  assert.equal(CAPABILITIES.execution.scope, 'host-and-client-without-desktop-verification');
+  assert.equal(CAPABILITIES.execution.scope, 'electron-gui-and-synthetic-real-model-verified');
   assert.equal(CAPABILITIES.execution.hostWired, true);
   assert.equal(CAPABILITIES.execution.runtimeSupported, true);
   assert.equal(CAPABILITIES.execution.uiWired, true);
   assert.match(CAPABILITIES.execution.uiNote, /任务面板已接线/);
-  assert.match(CAPABILITIES.execution.uiNote, /真实桌面 GUI.*未验证/);
+  assert.match(CAPABILITIES.execution.uiNote, /真实 Electron 桌面窗口.*真实 DeepSeek 模型/);
+  assert.match(CAPABILITIES.execution.uiNote, /真机断网\/崩溃恢复.*未验证/);
+  assert.equal(CAPABILITIES.execution.toolCalling, true);
+  assert.equal(CAPABILITIES.execution.newRecords, true);
+  assert.equal(CAPABILITIES.execution.crossTable, true);
+  assert.equal(CAPABILITIES.writeback.appliesTo, 'operations@1');
+  assert.match(CAPABILITIES.unsupportedNote, /operations@1/);
   assert.equal(CAPABILITIES.execution.taskRpc, true);
   assert.deepEqual(CAPABILITIES.execution.taskStorageDomains, ['dshome_tasks', 'dshome_task_drafts']);
   assert.equal(CAPABILITIES.execution.autoResume, false);
@@ -330,9 +336,9 @@ test('capabilities add execution without rewriting operations facts or guides', 
   assert.match(CAPABILITY_GUIDE, /execution@1/);
   assert.match(CAPABILITY_GUIDE, /hostWired=true/);
   assert.match(CAPABILITY_GUIDE, /uiWired=true/);
-  assert.match(CAPABILITY_GUIDE, /host-and-client-without-desktop-verification/);
+  assert.match(CAPABILITY_GUIDE, /electron-gui-and-synthetic-real-model-verified/);
   assert.match(CAPABILITY_GUIDE, /Studio 任务面板/);
-  assert.match(CAPABILITY_GUIDE, /真实桌面 GUI\/真实模型未验证/);
+  assert.match(CAPABILITY_GUIDE, /Electron 桌面 GUI 与合成示例真模型两模板批准写回已验证/);
   assert.match(CAPABILITY_GUIDE, /propose-only/);
   // The maker's default workbench_inspect call slices the guide to 4000 chars;
   // the safety facts must stay inside that first slice, not only in the tail.
