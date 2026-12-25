@@ -637,15 +637,19 @@ export function createTasks(React, ui, options = {}) {
     }
     function selectTask(id) {
       if (disposed.current || linkLost) return;
+      const changed = selectedRef.current !== id;
       selectedRef.current = id;
       setSelectedId(id);
-      setDetailData(null);
+      if (changed) {
+        setDetailData(null);
+        setDraftSel(null);
+        setDecide(null);
+        setConfirm(null);
+        setIssue(null);
+        setNotice('');
+      }
       setDetailIssue(null);
-      setDraftSel(null);
-      setDecide(null);
-      setConfirm(null);
-      setIssue(null);
-      setNotice('');
+      if (!changed) void loadDetail(id);
     }
     function currentTask() {
       if (detailData?.task && detailData.task.id === selectedId) return detailData;

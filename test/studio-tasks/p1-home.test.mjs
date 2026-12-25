@@ -198,3 +198,27 @@ test('budget_exhausted LIMIT shows step/output limit label while OVER_BUDGET kee
   await runtime.settle();
   assert.match(runtime.textOf(runSummaries().at(-1)), /预算耗尽/);
 });
+
+test('reselecting an already-selected task via banner or card keeps detail visible instead of blanking it', async t => {
+  const board = makeBoard();
+  const task = makeTask({ id: 'task-same', title: '已选中审阅任务', status: 'awaiting_review', proposals: [] });
+  task.proposals = [makeProposal(task, { id: 'p-same', status: 'pending' })];
+  const { api } = makeApi({ board, tasks: [task] });
+  const { runtime } = mountTasks(t, { board, api, pollMs: 1000 });
+  await runtime.settle();
+
+  runtime.click(runtime.buttonAria('查看任务 · 已选中审阅任务'));
+  await runtime.settle();
+  const approveBtn = () => taskButton(runtime, '批准…');
+  assert.ok(approveBtn() && approveBtn().props.disabled === false, 'approve button visible after initial selection');
+
+  const bannerBtn = runtime.buttonAria('查看待处理任务');
+  assert.ok(bannerBtn && bannerBtn.props.disabled === false);
+  runtime.click(bannerBtn);
+  await runtime.settle();
+  assert.ok(approveBtn() && approveBtn().props.disabled === false, 'detail still shows proposal after banner reselect');
+
+  runtime.click(runtime.buttonAria('查看任务 · 已选中审阅任务'));
+  await runtime.settle();
+  assert.ok(approveBtn() && approveBtn().props.disabled === false, 'detail still shows proposal after card reselect');
+});
