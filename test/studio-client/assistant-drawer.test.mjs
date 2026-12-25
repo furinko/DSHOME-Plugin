@@ -178,11 +178,25 @@ test('design card renders execution permission summary inside drawer and dismiss
   ctx.runtime.click(ctx.sendBtn());
 
   const cardNode = await untilDom(ctx.runtime, () => ctx.findAll(n => n.props?.['data-card-kind'] === 'design')[0], 4000, 'design card');
-  assert.ok(ctx.findAll(n => n.props?.['data-execution-summary'] === 'true').length >= 1, 'permission summary rendered inside design card');
-  const cardText = ctx.runtime.textOf(cardNode);
-  assert.match(cardText, /受控执行权限摘要（execution@1）/);
-  assert.match(cardText, /propose-only/);
-  assert.match(cardText, /40000/);
+  const cardId = cardNode.props['data-assistant-card'];
+  const freshCard = () => ctx.findAll(n => n.props?.['data-assistant-card'] === cardId)[0];
+  // Collapsed by default: compact summary header + propose-only tag are visible, full role matrix expands on demand.
+  assert.equal(ctx.findAll(n => n.props?.['data-execution-summary'] === 'true').length, 0, 'permission matrix collapsed by default');
+  assert.match(ctx.runtime.textOf(freshCard()), /受控执行权限摘要（execution@1）/);
+  assert.match(ctx.runtime.textOf(freshCard()), /propose-only/);
+  assert.equal(ctx.findAll(n => n.props?.['data-confirm-card-btn'] === cardId).length, 1, 'confirm button immediately present without expanding permission matrix');
+
+  const execToggle = () => ctx.findAll(n => n.props?.['data-assistant-exec-toggle'] === cardId)[0];
+  assert.equal(execToggle().props['aria-expanded'], false);
+  ctx.runtime.click(execToggle());
+  await ctx.runtime.settle();
+  assert.equal(execToggle().props['aria-expanded'], true);
+  assert.ok(ctx.findAll(n => n.props?.['data-execution-summary'] === 'true').length >= 1, 'permission summary expanded inside drawer');
+  assert.match(ctx.runtime.textOf(freshCard()), /40000/);
+
+  ctx.runtime.click(execToggle());
+  await ctx.runtime.settle();
+  assert.equal(ctx.findAll(n => n.props?.['data-execution-summary'] === 'true').length, 0, 'permission matrix collapses again');
 
   const dismissBtn = ctx.findAll(n => n.type === 'button' && ctx.runtime.textOf(n) === '暂不应用')[0];
   ctx.runtime.click(dismissBtn);
@@ -295,4 +309,102 @@ test('createStudio mounts Whale Assistant toggle in tab bar and toggles right dr
   assert.equal(drawer().props.hidden, true);
   assert.equal(calls.some(r => String(r.action).startsWith('assistant')), false, 'open/close drawer makes no assistant session RPC');
   runtime.unmount();
+});
+
+test('drawer renders assistant Markdown safely while user bubble stays plain text and send button never wraps', async t => {
+  const ctx = await mountDrawerWithHost(t, {
+    steps: [{ text: '结论：**五张表 0 行**\n\n- 先填 `project`\n- 再补角色\n\n<img src=x onerror=alert(1)>' }],
+  });
+  const userText = '**用户输入不渲染Markdown** <b>原样</b>';
+  ctx.runtime.change(ctx.inputNode(), userText);
+  await ctx.runtime.settle();
+  ctx.runtime.click(ctx.sendBtn());
+
+  await untilDom(ctx.runtime, () => ctx.findAll(n => n.props?.['data-md-body'] === 'true')[0], 4000, 'markdown body in assistant bubble');
+  const aiBubble = ctx.findAll(n => n.props?.['data-msg-role'] === 'assistant')[0];
+  const userBubble = ctx.findAll(n => n.props?.['data-msg-role'] === 'user')[0];
+  const mdNodes = ctx.findAll(n => n.props?.['data-md-body'] === 'true');
+  assert.ok(mdNodes.length >= 1 && mdNodes.every(md => md.path.startsWith(aiBubble.path + '/')), 'Markdown container rendered inside assistant bubble only');
+
+  assert.ok(ctx.findAll(n => n.type === 'strong' && ctx.runtime.textOf(n) === '五张表 0 行').length === 1);
+  assert.equal(ctx.findAll(n => n.type === 'li').length, 2);
+  assert.equal(ctx.findAll(n => n.type === 'img' || n.type === 'script').length, 0);
+  for (const el of ctx.findAll(() => true)) {
+    assert.equal(Object.prototype.hasOwnProperty.call(el.props ?? {}, 'dangerouslySetInnerHTML'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(el.props ?? {}, 'onerror'), false);
+  }
+  assert.ok(ctx.runtime.textOf(aiBubble).includes('<img src=x onerror=alert(1)>'));
+
+  assert.equal(ctx.runtime.textOf(userBubble), userText);
+  assert.equal(ctx.findAll(n => n.path.startsWith(userBubble.path + '/') && (n.type === 'strong' || n.props?.['data-md-body'] === 'true')).length, 0, 'user bubble stays plain text');
+  assert.equal(ctx.sendBtn().props.style.flex, 'none');
+  assert.equal(ctx.sendBtn().props.style.whiteSpace, 'nowrap');
+});
+
+test('sticky context bar lives outside scroll body, smart follow scrolls to bottom and yields to user scroll-up until jump button', async t => {
+  const store = createStore(taskMemory());
+  const def = validateDefinition(structuredClone(boardDef()));
+  const seeded = await store.run({ action: 'create', requestId: 'seed-scroll-ui', project: '', draft: { definition: def, data: structuredClone(seedData()) } });
+  let releaseSecond = null;
+  const gate = new Promise(resolve => { releaseSecond = resolve; });
+  const llm = {
+    stream() {
+      return (async function* () {
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text: '前半段' };
+        await gate;
+        yield { type: 'text-delta', index: 0, text: '后半段' };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: '前半段后半段' } };
+        yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 } };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      })();
+    },
+  };
+  const budget = createModelBudget();
+  const manager = createAssistantManager({ store, tasks: null, budget, llm, authorizeModel: async () => {} });
+  t.after(async () => { await manager.dispose(); await store.close(); });
+  const peer = new AbortController().signal;
+  const access = { peer, owner: () => true, authorized: () => true, signal: new AbortController().signal };
+  const api = { t: (_k, fb) => fb, async ai() { return { models: [{ provider: 'fixture', model: 'm1', name: 'M1' }] }; }, async studio(r) { return manager.run(r, access); } };
+
+  const runtime = createRuntime();
+  const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 20 });
+  runtime.mount(runtime.h(Drawer, { api, board: seeded, selected: {}, locale: 'zh', open: true, onOpenChange: () => {}, onBoardCommitted: () => {} }));
+  t.after(() => { try { runtime.unmount(); } catch {} });
+  await runtime.settle();
+
+  const bodyNode = () => runtime.find(n => n.props?.['data-assistant-body'] === 'true');
+  const ctxBar = runtime.find(n => n.props?.['data-assistant-context'] === 'true');
+  assert.ok(ctxBar, 'sticky context bar rendered');
+  assert.match(runtime.textOf(ctxBar), /当前关联: 测试小说台 · v1/);
+  assert.equal(runtime.textOf(bodyNode()).includes('当前关联'), false, 'context bar not inside scrollable message body');
+
+  const fakeEl = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400 };
+  bodyNode().props.ref.current = fakeEl;
+
+  runtime.change(runtime.find(n => n.props?.['data-assistant-input'] === 'true'), '开始流式输出');
+  await runtime.settle();
+  runtime.click(runtime.find(n => n.props?.['data-assistant-send'] === 'true'));
+
+  await untilDom(runtime, () => runtime.find(n => n.props?.['data-streaming'] === 'true' && runtime.textOf(n).includes('前半段')), 3000, 'first stream chunk visible');
+  runtime.flush();
+  assert.equal(fakeEl.scrollTop, fakeEl.scrollHeight, 'auto-follows bottom while streaming when near bottom');
+
+  fakeEl.scrollTop = 0;
+  fakeEl.scrollHeight = 1800;
+  bodyNode().props.onScroll({ currentTarget: { scrollTop: 0, scrollHeight: 1800, clientHeight: 400 } });
+  await runtime.settle();
+  const jumpBtn = () => runtime.find(n => n.props?.['data-assistant-scroll-bottom'] === 'true');
+  assert.ok(jumpBtn(), 'jump-to-latest button appears after user scrolls up');
+
+  releaseSecond();
+  await untilDom(runtime, () => runtime.find(n => n.props?.['data-msg-role'] === 'assistant' && runtime.textOf(n).includes('前半段后半段')), 3000, 'second stream chunk rendered');
+  await runtime.settle();
+  assert.equal(fakeEl.scrollTop, 0, 'new stream text does not yank scroll position while user is reading above');
+  assert.ok(jumpBtn(), 'jump button still visible before user chooses to return');
+
+  runtime.click(jumpBtn());
+  await runtime.settle();
+  assert.equal(fakeEl.scrollTop, fakeEl.scrollHeight, 'clicking jump button scrolls back to bottom');
+  assert.equal(jumpBtn(), undefined, 'jump button hidden after returning to bottom');
 });

@@ -1,11 +1,11 @@
 # 鲸鱼助手（第一期：右侧常驻抽屉实时协作）
 
-适用版本：`dshome-plugin@0.5.0-preview.33-whale.8`、DSH `0.3.0-rc.5`。本文记录第一期已实现与验证的范围、权限与安全模型、已知边界和验证证据。鲸鱼助手是跨工作台的通用协作入口：不局限于声明 `execution@1` 的台，旧版/普通 v3 工作台同样可以使用。
+适用版本：`dshome-plugin@0.5.0-preview.33-whale.8`、DSH `0.3.0-rc.5`。本文记录第一期已实现与验证的范围、权限与安全模型、界面渲染约定、已知边界和验证证据。鲸鱼助手是跨工作台的通用协作入口：不局限于声明 `execution@1` 的台，旧版/普通 v3 工作台同样可以使用。
 
 ## 1. 定位与入口
 
 - 入口：Studio 顶栏标签栏最右侧的「鲸鱼助手」（`data-assistant-toggle`）开关按钮，打开右侧常驻抽屉（`data-assistant-drawer`，覆盖在工作台库与 Desk 右侧，不遮挡左侧区域，支持 Escape 收起）。
-- 上下文：抽屉自动跟随当前激活标签页的工作台（`boardId`、名称、revision）与用户当前选中行（`ui.selected` 归一化为 `selectedRowsByTable` 行 `_id` 列表，字符串单选与数组多选均兼容）。每张工作台各自记忆自己的助手会话（切换标签不串话）。
+- 上下文：抽屉自动跟随当前激活标签页的工作台（`boardId`、名称、revision）与用户当前选中行（`ui.selected` 归一化为 `selectedRowsByTable` 行 `_id` 列表，字符串单选与数组多选均兼容）。每张工作台各自记忆自己的助手会话（切换标签不串话）。关联台名与版本显示在头部下方的固定上下文条（`data-assistant-context`），不随消息列表滚动，工作台确认改台后实时刷新版本号。
 - 会话模型：抽屉与 Host 侧助手会话管理器通过既有 `api.studio` 桥通信（8 个子动作：`assistantOpen`、`assistantSend`、`assistantGet`、`assistantStop`、`assistantConfirmCard`、`assistantDismissCard`、`assistantReset`、`assistantCardDetail`）。**未修改** `wire.mjs` 的 zod envelope、`STUDIO_WRITE_ACTIONS` 或 `bridge.mjs` 的写栅栏。
 - 多轮模型循环：助手在 Host 侧使用自己的多轮工具循环（`host/assistant-core.mjs` 的 `runAssistantLoop`），直接调用宿主 `llm.stream` 流式接口（携带 `messages` 历史与 `tools` 声明），支持文字增量预览（前端运行期每 400ms 拉取快照渲染 `streamText`）。**不修改也不复用单轮隔离契约的 `runMaker` / `runTaskAgent` / `agent.runAgent`**。
 
@@ -23,7 +23,14 @@
   - 不做沙箱无人值守全托管直写；
   - 不接入任意 shell、任意网络、任意脚本工具；不授予目录文件读取工具（`project_read` 不在助手工具集中）。
 
-## 3. 安全、生命周期与预算模型
+## 3. 界面渲染、布局与安全约定
+
+- **安全 Markdown 子集（仅助手回复与流式预览，用户消息保持纯文本）**：`client/assistant-markdown.mjs` 零外部依赖，先用纯函数解析为 JSON AST（`parseAssistantMarkdown`），再由 `createMarkdownRenderer` 只用 `React.createElement` 文本子节点渲染；不使用 `dangerouslySetInnerHTML`，不生成 `a`/`img`/`script` 等标签或 `href`/`src`/`on*` 属性，原始 HTML/脚本一律按字面文本显示。支持 `**粗体**`（不解析 `__` 以免误伤 `__proto__` 等标识符）、`` `行内代码` ``、围栏代码块（含流式未闭合围栏、语言标签白名单清洗）、1–4 级标题、连续无序/有序列表与段落内换行；未闭合的 `**` 或 `` ` `` 原样保留字面字符，线性扫描无回溯爆炸。
+- **滚动跟随**：消息滚动体（`data-assistant-body`）默认在距底部 80px 内跟随新消息/流式文字/卡片状态变化自动滚到底；用户上翻超过阈值即暂停跟随并浮出「↓ 回到最新」按钮（`data-assistant-scroll-bottom`），点击后回到最新并恢复跟随；用户主动发消息时自动回到最新。切换工作台或「新对话」重置为跟随状态。
+- **紧凑确认卡**：改台确认卡默认折叠详细角色权限矩阵，但常显权限摘要条（`受控执行权限摘要（execution@1）` 标题 + `propose-only` 标签 + 「展开权限明细」按钮，`data-assistant-exec-toggle`）；展开后渲染完整 `renderExecutionSummaryNode`（含各角色读写授权与 `propose-only` 黄框说明）。确认/暂不应用按钮在默认折叠态下首屏即可点击，卡片状态徽标、说明与「查看详情」保持不变。
+- **防挤压底栏**：底栏自上而下为「模型下拉整行 +（运行中）停止生成」、输入框、「左侧快捷键/运行提示 + 右侧发送/插话发送按钮」操作行（发送按钮 `flex:none; white-space:nowrap; min-width:76px`，不会竖排换行）、独立小字内存/确认提示行。
+
+## 4. 安全、生命周期与预算模型
 
 - **确认卡与防覆盖**：
   - 改台/数据卡在 Host 侧保存完整执行载荷（`draftDefinition` / `actions`），快照轮询只下发轻量预览投影（权限摘要、`diff`、截断预览与字数），用户点「查看详情」才按需调 `assistantCardDetail` 取全文。
@@ -40,22 +47,23 @@
   - **不消耗** `makerStepsPerHour` / `taskStepsPerHour` 步数配额，也不改动 `budget.mjs` 的任何形状与默认值。
   - 助手管理器独立维护滚动一小时步数（默认 120 步）与 token（默认 400,000）、单会话累计 token（默认 300,000）、单轮最大模型步数（默认 8 步，到达后干净暂停并提示用户回复「继续」）、单步工具数（默认 8 个，超出部分不执行但补 `LIMIT` 工具结果保证工具链闭合），全部在 `llm.stream` 调用**之前**拦截。
 
-## 4. 构建与文件位置
+## 5. 构建与文件位置
 
-新增文件均在 `scripts/build-dshome.mjs` 白名单内（未放宽构建脚本）：
+新增文件均在 `scripts/build-dshome.mjs` 白名单规则内（未修改、未放宽构建脚本；`assistant-markdown.mjs` 位于 `client` 目录、零外部导入，符合 `client` 面无内建/外部依赖约束）：
 - Host：`studio/host/assistant-core.mjs`、`studio/host/assistant-tools.mjs`、`studio/host/assistant.mjs`（host 面仅用 `node:crypto` 外部依赖）。
-- 共享纯模型：`buildExecutionSummaryModel` 移至共享 `studio/execution/model.mjs`（`execution` 白名单共享模块）；`studio/client/execution-summary.mjs` 改为单行 re-export，既有引用与测试不变。
-- Client：`studio/client/assistant.mjs`、`studio/client/assistant-locale.mjs`（中英键集合一致，独立于 `studioZh`/`studioEn` 不改变原词典形状）；`studio/client/index.mjs` 挂载顶栏开关与右侧抽屉。
+- 共享纯模型：`buildExecutionSummaryModel` 位于共享 `studio/execution/model.mjs`；`studio/client/execution-summary.mjs` 为单行 re-export。
+- Client：`studio/client/assistant.mjs`、`studio/client/assistant-markdown.mjs`（纯 AST 解析 + React 文本节点渲染 + 滚动阈值判断）、`studio/client/assistant-locale.mjs`（中英键集合一致，独立于 `studioZh`/`studioEn` 不改变原词典形状）；`studio/client/index.mjs` 挂载顶栏开关与右侧抽屉。
 - 改台卡确认后通知父级 Studio：`onBoardCommitted` 在当前打开的就是该台且**无未保存编辑、不忙**时调用 `tab.load()` 刷新 Desk，否则只刷新列表目录（绝不静默丢弃用户在 Desk 未保存的手工编辑）。
 
-## 5. 已验证与未验证边界（诚实清单）
+## 6. 已验证与未验证边界（诚实清单）
 
-- **已验证（全部零真实模型、零网络）**：
-  - Node 单元/集成/UI 测试：`test/studio-host/assistant.test.mjs`（11 条）与 `test/studio-client/assistant-drawer.test.mjs`（6 条，含抽屉 + 真实 Host 管理器 + 真实内存 store 的端到端组件流），覆盖多轮流式、插话/停止/半截保留/恢复、批量工具上限闭合、预算前置硬闸、计费失败结算、草稿引用 15000 字写入与确认幂等、改台预览权限摘要/`revise` 保行/重命名同步、STALE 外部修改不覆盖与 `wb_reset_design_draft` 自纠、dismiss 同步模型、跨 peer 隔离、草稿旧 revision STALE 自纠、`[系统事件]` 防伪造、IME 组字 Enter 不发送、双击只发一次确认 RPC 与一次 `onBoardCommitted`、`createStudio` 顶栏开关真实挂载开关抽屉。
-  - 真实 rc.5 `LlmRuntime` Electron 离线探针：`test/studio-host/sdk-assistant.mjs`（`ELECTRON_RUN_AS_NODE=1` + 本地脚本 `LlmAdapter`，不连网络不调真模型），验证生产 `ports.getLlm = ctx.get('llm')` 路径下多轮工具调用、长草稿引用 `store.edit`、跨轮 `[系统事件]` 历史通过 `forAdapter`、usage 聚合精确与改台 `store.revise` 保行改名。
-  - 全量离线套件、打包字节一致性、既有 rc.5 Electron 探针与内存变异负控（详见本轮本地审计报告 `audits/whale-assistant-p1-20261226/`）。
-- **未验证（需用户另行授权）**：
-  - **真实模型**下鲸鱼助手的多轮工具调用稳定性、长篇章正文写作质量与提示词遵循度（本轮未申请也未调用任何真实模型）；
-  - 桌面真实 GUI 鼠标/键盘操作新抽屉的视觉与交互验收（本功能尚未部署到桌面，桌面仍运行原候选 `85d0808`）；
-  - 屏幕阅读器全流程、跨进程多窗口同时打开同一助手会话的并发一致性；
+- **离线已验证（零真实模型、零网络）**：
+  - Node 单元/集成/UI 测试：`test/studio-host/assistant.test.mjs`、`test/studio-client/assistant-drawer.test.mjs`（抽屉 + 真实 Host 管理器 + 真实内存 store 的端到端组件流）与 `test/studio-client/assistant-markdown.test.mjs`（纯 AST 解析、未闭合标记字面保留、原始 HTML/脚本按字面转义、零 `dangerouslySetInnerHTML`/`href`/`src`/`on*` 属性断言、滚动阈值边界）。除原有覆盖外，新增覆盖权限明细默认折叠/点击展开与收起、Markdown 在助手气泡内渲染而用户气泡保持纯文本、固定上下文条不在滚动体内、流式中智能跟随底部 → 用户上翻后暂停跟随且浮出回到最新 → 点击回到最新恢复跟随、发送按钮防竖排样式属性。
+  - 真实 rc.5 `LlmRuntime` Electron 离线探针：`test/studio-host/sdk-assistant.mjs`（`ELECTRON_RUN_AS_NODE=1` + 本地脚本 `LlmAdapter`）。
+  - 全量离线套件、打包字节一致性、既有 rc.5 Electron 探针与内存变异负控（本地审计证据目录见 `audits/` 下各轮报告）。
+- **桌面真机与小预算真模型已验证**：
+  - 通过官方 `pluginManager` 部署候选后，在桌面真实 GUI（可信鼠标点击与输入）完成了 0 模型抽屉开关/上下文绑定/模型选择检查，以及三环节真模型试用（只读查台问答 → 对话改台确认卡含权限摘要并确认应用 → 临时草稿引用生成数据确认卡并确认写入），事后用 `restore` 将工作台恢复至试用前内容并复核磁盘分块哈希。具体模型、预算数字与版本号以本地审计目录 `audits/whale-assistant-live-20261226/` 与后续审计目录的报告为准。
+- **仍未验证 / 限制（如实说明）**：
+  - 长篇连续多轮写作（几十轮、多章节成稿）的质量与 token 成本稳定性、完全开放式模糊需求下的工具规划泛化成功率（仅小样本验证）；
+  - 屏幕阅读器全流程、跨进程多窗口同时操作同一助手会话的并发一致性；
   - 助手对话历史跨宿主重启持久化（第一期为内存会话，重启清空，UI 已明示）；后台任务代跑、批次预授权与沙箱全托管属于第二期及以后。
