@@ -334,6 +334,18 @@ test('capabilities add execution without rewriting operations facts or guides', 
   assert.match(CAPABILITY_GUIDE, /Studio 任务面板/);
   assert.match(CAPABILITY_GUIDE, /真实桌面 GUI\/真实模型未验证/);
   assert.match(CAPABILITY_GUIDE, /propose-only/);
+  // The maker's default workbench_inspect call slices the guide to 4000 chars;
+  // the safety facts must stay inside that first slice, not only in the tail.
+  const wiredLine = CAPABILITY_GUIDE.split('\n').find(line => line.includes('execution 已接线'));
+  assert.ok(wiredLine);
+  assert.ok(ENGINE_GUIDE.indexOf(wiredLine) >= 0);
+  assert.ok(ENGINE_GUIDE.indexOf(wiredLine) + wiredLine.length <= 4000, 'execution wired facts fit the default inspect slice');
+  const defaultSlice = ENGINE_GUIDE.slice(0, 4000);
+  for (const fact of ['propose-only', '不自动审批/提交/重试', '无后台', '正式写入须 owner 批准']) {
+    assert.ok(CAPABILITY_GUIDE.includes(fact), `CAPABILITY_GUIDE keeps ${fact}`);
+    assert.ok(defaultSlice.includes(fact), `default 4000-char inspect slice keeps ${fact}`);
+  }
+  assert.match(defaultSlice, /canvas/, 'the canvas extension hint stays inside the default inspect slice');
   assert.match(ENGINE_GUIDE, /execution@1/);
   assert.ok(ENGINE_GUIDE.includes(CAPABILITY_GUIDE));
 });

@@ -111,6 +111,7 @@ export function createTasks(React, ui, options = {}) {
 
   function DraftContent({ api, t, boardId, taskId, draftId, revision, limit, compact, onOpen, linkLost }) {
     const [state, setState] = React.useState({ status: 'loading', text: '', nextOffset: null, chars: null, sha: null, title: '', label: DRAFT_LABEL, issue: null });
+    const [retryTick, setRetryTick] = React.useState(0);
     const alive = React.useRef(true);
     const flight = React.useRef(null);
     const more = React.useRef(false);
@@ -143,7 +144,7 @@ export function createTasks(React, ui, options = {}) {
         flight.current?.abort();
         if (flight.current === ctrl) flight.current = null;
       };
-    }, [api, boardId, taskId, draftId, revision, linkLost]);
+    }, [api, boardId, taskId, draftId, revision, linkLost, retryTick]);
     const loadMore = () => {
       if (more.current || linkLost || !state.nextOffset) return;
       more.current = true;
@@ -154,7 +155,7 @@ export function createTasks(React, ui, options = {}) {
       }, ctrl.signal)).then(result => {
         if (!alive.current || ctrl.signal.aborted) return;
         if (!result || result.ok !== true || typeof result.text !== 'string') throw Object.assign(Error('INVALID'), { code: 'INVALID' });
-        setState(current => ({ ...current, status: 'ready', text: current.text + result.text, nextOffset: result.nextOffset ?? null }));
+        setState(current => ({ ...current, status: 'ready', text: current.text + result.text, nextOffset: result.nextOffset ?? null, issue: null }));
       }).catch(error => {
         if (!alive.current || ctrl.signal.aborted) return;
         setState(current => ({ ...current, issue: errorInfo(t, error) }));
@@ -172,6 +173,9 @@ export function createTasks(React, ui, options = {}) {
       state.status === 'loading' && !state.text && h('div', { role: 'status', className: 'wsc-status' }, progress(t('TaskDraftLoading')), t('TaskDraftLoading')),
       state.status === 'blocked' && note(t('TasksDisconnected')),
       state.issue && h('div', { role: 'alert', className: 'wsc-alert' }, state.issue.text, state.issue.help ? ` · ${state.issue.help}` : ''),
+      state.status === 'error' && btn(t('TaskDraftRetry'), () => setRetryTick(value => value + 1), linkLost, 'plain', {
+        'aria-label': `${t('TaskDraftRetry')} · ${name}`,
+      }),
       state.text && h('pre', { className: 'wsc-code', 'aria-label': `${t('TaskDraftPreview')} · ${name} · ${t('TaskDraftLabel')}` }, state.text),
       state.nextOffset && compact && note(t('TaskDraftTruncated')),
       state.nextOffset && !compact && btn(t('TaskDraftMore'), loadMore, linkLost || !state.nextOffset, 'plain', { 'aria-label': `${t('TaskDraftMore')} · ${name}` }),
@@ -202,7 +206,7 @@ export function createTasks(React, ui, options = {}) {
     const [notice, setNotice] = React.useState('');
     const [accounts, setAccounts] = React.useState({
       startOpen: false, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
-      models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, startUncertain: false,
+      models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, startUncertain: false, startChecking: false,
     });
     const [confirm, setConfirm] = React.useState(null);
     const [decide, setDecide] = React.useState(null);
@@ -222,11 +226,21 @@ export function createTasks(React, ui, options = {}) {
     const writeFlight = React.useRef(null);
     const modelsFlight = React.useRef(null);
     const startReq = React.useRef(null);
-    const setAccount = patch => setAccounts(current => ({ ...current, ...patch }));
+    const checkFlight = React.useRef(false);
+    const lockedRef = React.useRef(false);
+    lockedRef.current = accounts.startUncertain === true;
+    const setAccount = patch => setAccounts(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }));
+    const lockedNow = () => disposed.current || linkRef.current || lockedRef.current;
 
-    const boardRevision = listData?.boardRevision ?? detailData?.boardRevision ?? board.revision;
-    const archived = listData?.archived ?? detailData?.archived ?? boardArchived;
-    const halted = listData?.halted ?? detailData?.halted ?? false;
+    // Board revision and safety flags come from both snapshots defensively:
+    // the highest revision wins and either snapshot reporting archived/halted
+    // keeps write controls disabled, so a briefly older list/detail response
+    // can never re-enable stale approve/resume/pause buttons.
+    const revisionNumbers = [listData?.boardRevision, detailData?.boardRevision, board.revision]
+      .filter(value => Number.isSafeInteger(value) && value >= 0);
+    const boardRevision = revisionNumbers.length ? Math.max(...revisionNumbers) : board.revision;
+    const archived = listData?.archived === true || detailData?.archived === true || boardArchived;
+    const halted = listData?.halted === true || detailData?.halted === true;
     const haltedAt = listData?.haltedAt ?? detailData?.haltedAt;
     const budget = listData?.budget ?? detailData?.budget;
     const busyNow = !!busy;
@@ -356,9 +370,10 @@ export function createTasks(React, ui, options = {}) {
       setDraftSel(null);
       setAccounts({
         startOpen: false, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
-        models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, startUncertain: false,
+        models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, startUncertain: false, startChecking: false,
       });
       startReq.current = null;
+      checkFlight.current = false;
       return () => {
         listFlight.current?.abort();
         detailFlight.current?.abort();
@@ -402,7 +417,9 @@ export function createTasks(React, ui, options = {}) {
     }, [active, linkLost, board.id, pollMs]);
 
     function loadModels() {
-      if (disposed.current || linkRef.current || modelsFlight.current) return;
+      // While an UNCERTAIN start is locked, loading the catalog must not clear
+      // the chosen route, consent or the saved idempotent start request.
+      if (disposed.current || linkRef.current || modelsFlight.current || lockedRef.current) return;
       const ctrl = modelsFlight.current = new AbortController();
       setAccount({ modelsBusy: true, modelsIssue: null });
       let call;
@@ -412,10 +429,15 @@ export function createTasks(React, ui, options = {}) {
       Promise.resolve(call).then(result => {
         if (disposed.current || ctrl.signal.aborted || linkRef.current || modelsFlight.current !== ctrl) return;
         if (!Array.isArray(result?.models)) throw Object.assign(Error('INVALID'), { code: 'INVALID' });
-        setAccount({ models: result.models, modelIndex: null, consent: false, startUncertain: false });
+        setAccount(current => lockedRef.current
+          ? { ...current, models: result.models }
+          : { ...current, models: result.models, modelIndex: null, consent: false });
       }).catch(error => {
         if (disposed.current || ctrl.signal.aborted || linkRef.current || modelsFlight.current !== ctrl) return;
-        setAccount({ models: [], modelIndex: null, modelsIssue: errorInfo(t, error) });
+        setAccount(current => ({
+          ...current, models: [], modelsIssue: errorInfo(t, error),
+          ...(lockedRef.current ? {} : { modelIndex: null }),
+        }));
       }).finally(() => {
         if (modelsFlight.current === ctrl) modelsFlight.current = null;
         if (!disposed.current && !ctrl.signal.aborted) setAccount({ modelsBusy: false });
@@ -441,13 +463,18 @@ export function createTasks(React, ui, options = {}) {
     const chosenModel = accounts.modelIndex !== null && Array.isArray(accounts.models) ? accounts.models[accounts.modelIndex] : null;
     const rootValue = accounts.root.trim();
     const rootNeedsConsent = Boolean(template?.allowRoot === true && rootValue);
+    const startLocked = accounts.startUncertain === true;
     const formValid = Boolean(template && chosenModel && accounts.consent
       && (!rootNeedsConsent || accounts.rootConsent)
       && Object.keys(inputProblems).length === 0
-      && !accounts.startUncertain);
-    const startDisabled = !formValid || !!(busy || accounts.modelsBusy) || archived || halted || linkLost;
+      && !startLocked);
+    const startDisabled = !formValid || !!(busy || accounts.modelsBusy || accounts.startChecking) || archived || halted || linkLost;
     function startKey(request) {
-      return JSON.stringify(request);
+      // expectedRevision is server state, not form input: when the board moved
+      // while an UNCERTAIN start awaited explicit verification, an unchanged
+      // form still replays the original request body and requestId.
+      const { expectedRevision, ...rest } = request;
+      return JSON.stringify(rest);
     }
     function buildStartRequest() {
       if (!template || !chosenModel) return null;
@@ -477,7 +504,9 @@ export function createTasks(React, ui, options = {}) {
       return request;
     }
     function openStart() {
-      if (writesBlocked || !templates.length) return;
+      // An unconfirmed start keeps the form (and its original request) locked:
+      // closing/reopening is not an escape hatch that drops the requestId.
+      if (writesBlocked || !templates.length || lockedNow()) return;
       if (accounts.startOpen) { setAccount({ startOpen: false }); setConfirm(null); return; }
       setIssue(null);
       setNotice('');
@@ -485,21 +514,24 @@ export function createTasks(React, ui, options = {}) {
       setDecide(null);
       setAccount({
         startOpen: true, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
-        modelIndex: null, startUncertain: false,
+        modelIndex: null, startChecking: false,
       });
       startReq.current = null;
       if (accounts.models === null) loadModels();
     }
     async function submitStart() {
-      if (disposed.current || linkRef.current || writeFlight.current || busy || !formValid || !template) return;
+      if (disposed.current || linkRef.current || writeFlight.current || busy || lockedNow() || !formValid || !template) return;
       if (archived || halted) return;
       const base = buildStartRequest();
       if (!base) return;
       const key = startKey(base);
       let stored = startReq.current;
-      if (!stored || stored.key !== key) stored = { key, requestId: newRequestId() };
+      if (!stored || stored.key !== key) stored = { key, requestId: newRequestId(), base };
       startReq.current = stored;
-      const outcome = await write('task:start', { ...base, requestId: stored.requestId });
+      // Reuse the exact original body (including its expectedRevision) and
+      // requestId so the Host can replay its receipt instead of creating a
+      // second task when the first start actually succeeded.
+      const outcome = await write('task:start', { ...stored.base, requestId: stored.requestId });
       if (outcome.ok) {
         startReq.current = null;
         const started = outcome.result?.task;
@@ -507,7 +539,7 @@ export function createTasks(React, ui, options = {}) {
           setIssue(errorInfo(t, { code: 'INVALID' }));
           return;
         }
-        setAccount({ startOpen: false, startUncertain: false });
+        setAccount({ startOpen: false, startUncertain: false, startChecking: false });
         selectedRef.current = started.id;
         setSelectedId(started.id);
         setDetailData(null);
@@ -525,6 +557,26 @@ export function createTasks(React, ui, options = {}) {
           startReq.current = null;
         }
         await refreshAfterWrite(null);
+      }
+    }
+    async function checkUncertain() {
+      // Explicit human verification: actually refresh the task list (and the
+      // selected detail) before unlocking. A failed or disconnected refresh
+      // keeps the form locked and preserves the original requestId.
+      if (disposed.current || linkRef.current || checkFlight.current) return;
+      checkFlight.current = true;
+      setAccount({ startChecking: true });
+      try {
+        const listed = await loadList();
+        if (listed && selectedRef.current && !disposed.current && !linkRef.current) {
+          await loadDetail(selectedRef.current, { quiet: true });
+        }
+        if (listed && !disposed.current && !linkRef.current) {
+          setAccount(current => (current.startUncertain ? { ...current, startUncertain: false } : current));
+        }
+      } finally {
+        checkFlight.current = false;
+        if (!disposed.current) setAccount({ startChecking: false });
       }
     }
     function selectTask(id) {
@@ -633,6 +685,9 @@ export function createTasks(React, ui, options = {}) {
       const taskRow = detail?.task?.id === confirm.taskId ? detail.task
         : listData?.tasks?.find(item => item.id === confirm.taskId);
       const context = taskRow?.title || board.name || '';
+      // Disconnection/archive must be visible on the confirmation button too;
+      // performControl keeps its own synchronous guard as the write boundary.
+      const confirmDisabled = writesBlocked || linkLost || archived;
       return h('div', { className: 'wsc-confirm', role: 'group', 'aria-label': t('TaskConfirmGroup'),
         onKeyDown: event => {
           if (event.key !== 'Escape' || busy) return;
@@ -641,7 +696,7 @@ export function createTasks(React, ui, options = {}) {
         } },
         h('div', { className: 'wsc-stack' },
           note(t(labels[1])),
-          row(btn(t(labels[0]), performControl, !!busy, 'danger', {
+          row(btn(t(labels[0]), performControl, confirmDisabled, 'danger', {
             'aria-label': `${t(labels[0])}${context ? ` · ${context}` : ''}`,
           }), btn(t('TaskConfirmCancel'), () => setConfirm(null), !!busy, 'plain'))));
     }
@@ -658,14 +713,15 @@ export function createTasks(React, ui, options = {}) {
       });
       return h('div', { className: 'wsc-card wsc-stack', role: 'group', 'aria-label': t('TasksStartTitle') },
         row(h('strong', null, t('TasksStartTitle')), h('div', { className: 'wsc-grow' }),
-          btn(t('TasksStartClose'), () => setAccount({ startOpen: false }), !!busy, 'plain')),
+          btn(t('TasksStartClose'), () => { if (lockedNow() || busy) return; setAccount({ startOpen: false }); }, !!busy || startLocked, 'plain')),
         field(t('TaskTemplate'), select(accounts.templateKey, templateOptions, value => {
+          if (lockedNow() || busy) return;
           startReq.current = null;
           setAccount({
-            templateKey: value, selections: {}, root: '', rootConsent: false, consent: false, startUncertain: false,
+            templateKey: value, selections: {}, root: '', rootConsent: false, consent: false,
           });
           setIssue(null);
-        }, { 'aria-label': t('TaskTemplate'), disabled: !!busy || linkLost })),
+        }, { 'aria-label': t('TaskTemplate'), disabled: !!busy || linkLost || startLocked })),
         template && h('div', { className: 'wsc-stack' },
           note(`${t('TaskRole')} · ${roleLabel(template.role)}`),
           note(`${t('TaskGoal')} · ${template.goal}`),
@@ -687,59 +743,69 @@ export function createTasks(React, ui, options = {}) {
                   rows.length === 0 && note(t('TaskInputRowMissing')),
                   ...rows.map(rowData => h('div', { key: rowData._id, className: 'wsc-check-row' },
                     check(rowName(rowData), chosen.includes(rowData._id), checked => {
+                    if (lockedNow() || busy) return;
                     const next = checked ? [...chosen, rowData._id] : chosen.filter(id => id !== rowData._id);
                     if (next.length > 8) return;
-                    setAccount({ selections: { ...accounts.selections, [inputDef.key]: next }, startUncertain: false });
+                    setAccount({ selections: { ...accounts.selections, [inputDef.key]: next } });
                     startReq.current = null;
-                  }, { disabled: !!busy || linkLost, 'aria-label': `${inputDef.label} · ${rowName(rowData)}` }))),
+                  }, { disabled: !!busy || linkLost || startLocked, 'aria-label': `${inputDef.label} · ${rowName(rowData)}` }))),
                   problem && h('div', { role: 'alert', className: 'wsc-alert' }, problem));
               }
               return h('div', { className: 'wsc-field', key: inputDef.key },
                 field(`${inputDef.label}${inputDef.required !== false ? ` · ${t('TaskInputRequired')}` : ''}`,
                   select(chosen[0] ?? '', [['', t('TaskInputChoose')], ...rows.map(rowData => [rowData._id, rowName(rowData)])], value => {
-                    setAccount({ selections: { ...accounts.selections, [inputDef.key]: value ? [value] : [] }, startUncertain: false });
+                    if (lockedNow() || busy) return;
+                    setAccount({ selections: { ...accounts.selections, [inputDef.key]: value ? [value] : [] } });
                     startReq.current = null;
-                  }, { 'aria-label': inputDef.label, disabled: !!busy || linkLost })),
+                  }, { 'aria-label': inputDef.label, disabled: !!busy || linkLost || startLocked })),
                 problem && h('div', { role: 'alert', className: 'wsc-alert' }, problem));
             })),
           field(t('TaskTitle'), input(accounts.title, value => {
+            if (lockedNow() || busy) return;
             startReq.current = null;
-            setAccount({ title: value, startUncertain: false });
-          }, { maxLength: 160, placeholder: t('TaskTitlePlaceholder'), 'aria-label': t('TaskTitle'), disabled: !!busy || linkLost })),
+            setAccount({ title: value });
+          }, { maxLength: 160, placeholder: t('TaskTitlePlaceholder'), 'aria-label': t('TaskTitle'), disabled: !!busy || linkLost || startLocked })),
           template.allowRoot === true && h('div', { className: 'wsc-stack' },
             field(t('TaskRoot'), input(accounts.root, value => {
+              if (lockedNow() || busy) return;
               startReq.current = null;
-              setAccount({ root: value, rootConsent: value.trim() ? accounts.rootConsent : false, startUncertain: false });
-            }, { maxLength: 2048, 'aria-label': t('TaskRoot'), disabled: !!busy || linkLost })),
+              // Consent is bound to the exact directory text the user saw:
+              // every root change (including clearing it) revokes prior consent.
+              setAccount({ root: value, rootConsent: false });
+            }, { maxLength: 2048, 'aria-label': t('TaskRoot'), disabled: !!busy || linkLost || startLocked })),
             note(t('TaskRootHint')),
             check(t('TaskRootConsent'), accounts.rootConsent, checked => {
+              if (lockedNow() || busy || !rootValue) return;
               startReq.current = null;
-              setAccount({ rootConsent: checked, startUncertain: false });
-            }, { disabled: !!busy || linkLost || !rootValue })),
+              setAccount({ rootConsent: checked });
+            }, { disabled: !!busy || linkLost || !rootValue || startLocked })),
           h('div', { className: 'wsc-stack' },
             h('strong', null, t('TaskModel')),
             accounts.models === null && note(t('TaskModelsNeeded')),
             accounts.models !== null && accounts.models.length === 0 && note(t('TaskNoModels')),
             accounts.models !== null && accounts.models.length > 0 && select(accounts.modelIndex === null ? '' : String(accounts.modelIndex),
               [['', t('TaskInputChoose')], ...modelChoices], value => {
+                if (lockedNow() || busy || accounts.modelsBusy) return;
                 startReq.current = null;
-                setAccount({ modelIndex: value === '' ? null : Number(value), consent: false, startUncertain: false });
-              }, { 'aria-label': t('TaskModel'), disabled: !!busy || accounts.modelsBusy || linkLost }),
+                setAccount({ modelIndex: value === '' ? null : Number(value), consent: false });
+              }, { 'aria-label': t('TaskModel'), disabled: !!busy || accounts.modelsBusy || linkLost || startLocked }),
             row(
               accounts.models === null
-                ? btn(t('TaskLoadModels'), loadModels, accounts.modelsBusy || !!busy || linkLost)
-                : btn(t('TaskReloadModels'), loadModels, accounts.modelsBusy || !!busy || linkLost, 'plain'),
+                ? btn(t('TaskLoadModels'), loadModels, accounts.modelsBusy || !!busy || linkLost || startLocked)
+                : btn(t('TaskReloadModels'), loadModels, accounts.modelsBusy || !!busy || linkLost || startLocked, 'plain'),
               accounts.modelsBusy && progress(t('TaskModelsLoading'))),
             accounts.modelsIssue && h('div', { role: 'alert', className: 'wsc-alert' }, accounts.modelsIssue.text, accounts.modelsIssue.help ? ` · ${accounts.modelsIssue.help}` : '')),
           note(t('TaskStartPrivacy')),
           note(budgetTextValue),
           check(t('TaskConsent'), accounts.consent, checked => {
+            if (lockedNow() || busy) return;
             startReq.current = null;
-            setAccount({ consent: checked, startUncertain: false });
-          }, { disabled: !!busy || linkLost }),
+            setAccount({ consent: checked });
+          }, { disabled: !!busy || linkLost || startLocked }),
           accounts.startUncertain && h('div', { role: 'alert', className: 'wsc-alert' },
             note(t('TaskStartUncertain')),
-            row(btn(t('TaskStartCheck'), () => { void refreshBoth(); setAccount({ startUncertain: false }); }, !!busy || linkLost))),
+            row(btn(t('TaskStartCheck'), () => { void checkUncertain(); }, !!busy || linkLost || accounts.startChecking),
+              accounts.startChecking && progress(t('TaskStartChecking')))),
           row(btn(t('TaskStartConsent'), submitStart, startDisabled || !!busy, 'primary', {
             'aria-label': t('TaskStartConsent'),
           }), busy === 'task:start' && row(progress(t('TaskStartBusy')), note(t('TaskStartBusy'))))),
@@ -985,7 +1051,7 @@ export function createTasks(React, ui, options = {}) {
         halted && h('strong', { className: 'wsc-flag' }, `${t('TasksHalted')}${haltedAt ? ` · ${t('TasksHaltedAt')} ${timeText(haltedAt)}` : ''}`),
         h('div', { className: 'wsc-grow' }),
         btn(t('TasksReload'), () => { void refreshBoth(); }, listLoading || !!busy || linkLost, '', { 'aria-label': t('TasksReload') }),
-        btn(t('TasksStartOpen'), openStart, archived || halted || !!busy || linkLost || templates.length === 0, 'primary', {
+        btn(t('TasksStartOpen'), openStart, archived || halted || !!busy || linkLost || templates.length === 0 || accounts.startUncertain, 'primary', {
           'aria-label': t('TasksStartOpen'), 'aria-expanded': accounts.startOpen,
         }),
         btn(t('TasksStopAll'), () => askControl('stopAll', null), archived || halted || !!busy || linkLost, 'danger', {

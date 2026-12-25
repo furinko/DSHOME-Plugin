@@ -115,3 +115,111 @@ test('Studio task panel drives the real Host controller end-to-end: start -> pol
   const history = await harness.host.run({ action: 'history', id: board.id });
   assert.equal(history.boards.length, 2, 'Board history keeps revision 1 and revision 2');
 });
+
+function buttonByText(runtime, label) {
+  return runtime.buttons().find(node => runtime.textOf(node).trim() === label);
+}
+function selectByAria(runtime, label) {
+  return runtime.find(node => node.type === 'select' && node.props['aria-label'] === label);
+}
+function inputByAria(runtime, label) {
+  return runtime.find(node => ['input', 'textarea'].includes(node.type) && node.props['aria-label'] === label);
+}
+function checkboxByText(runtime, text) {
+  const label = runtime.find(node => node.type === 'label'
+    && String(node.props.className || '').includes('wsc-check')
+    && runtime.textOf(node).includes(text));
+  function within(node, predicate) {
+    if (node == null || typeof node !== 'object') return undefined;
+    if (Array.isArray(node)) { for (const child of node) { const found = within(child, predicate); if (found) return found; } return undefined; }
+    if (node.type === 'input' && predicate(node)) return node;
+    return within(node.children, predicate);
+  }
+  return label ? within(label, node => node.props?.type === 'checkbox') : undefined;
+}
+
+test('Studio UNCERTAIN start keeps the form, model route and requestId locked, and explicit verification replays the real Host receipt without a duplicate task', async t => {
+  let invocations = 0;
+  const runTask = scriptRunner(async () => { invocations++; return 'DONE'; });
+  const harness = await createHostHarness(t, { data: boardB(), runTask });
+  const board = harness.board;
+  let loseFirst = true;
+  const api = makeApi({
+    board,
+    onStudio: async (request, signal) => {
+      if (request.action === 'taskStart' && loseFirst) {
+        loseFirst = false;
+        // The server really accepts and creates the task; the response is lost.
+        const result = await harness.host.run(request, signal);
+        assert.equal(result.ok, true, JSON.stringify(result));
+        throw Object.assign(new Error('network lost after server accepted'), { code: 'UNCERTAIN' });
+      }
+      return harness.host.run(request, signal);
+    },
+  });
+  const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 10 });
+  await runtime.settle();
+  assert.equal(runtime.click(buttonByText(runtime, '发起任务')), true);
+  await runtime.settle();
+  runtime.change(selectByAria(runtime, '任务模板'), 'plan_restock');
+  await runtime.settle();
+  runtime.change(selectByAria(runtime, '任务模型'), '0');
+  await runtime.settle();
+  let consent = checkboxByText(runtime, '我明确同意用所选模型发起本次任务');
+  assert.ok(consent);
+  runtime.change(consent, true);
+  await runtime.settle();
+  assert.equal(runtime.click(buttonByText(runtime, '同意并开始')), true);
+  await runtime.settle();
+  const first = api.calls.filter(call => call.action === 'taskStart').at(-1);
+  assert.ok(first?.requestId);
+  const afterUncertain = await harness.host.run({ action: 'taskList', id: board.id });
+  assert.equal(afterUncertain.tasks.length, 1, 'the first start reached the Host and created exactly one task');
+  assert.match(runtime.text(), /\[UNCERTAIN\]/);
+  assert.equal(buttonByText(runtime, '同意并开始').props.disabled, true);
+  const modelCallsBefore = api.aiCalls.length;
+
+  // Attempt every bypass reported by the independent review: edit title,
+  // change template/model/consent, reload the catalog, close and reopen.
+  runtime.change(inputByAria(runtime, '任务标题（可选）'), 'changed after uncertain');
+  runtime.change(selectByAria(runtime, '任务模板'), 'review_contract');
+  runtime.change(selectByAria(runtime, '任务模型'), '1');
+  consent = checkboxByText(runtime, '我明确同意用所选模型发起本次任务');
+  runtime.change(consent, false);
+  runtime.click(buttonByText(runtime, '重新加载模型'));
+  runtime.click(buttonByText(runtime, '收起发起表单'));
+  runtime.click(buttonByText(runtime, '发起任务'));
+  await runtime.settle();
+  assert.equal(api.aiCalls.length, modelCallsBefore, 'model catalog is not reloaded under lock');
+  assert.equal(buttonByText(runtime, '同意并开始').props.disabled, true, 'submit stays locked after attempted bypasses');
+  assert.equal(inputByAria(runtime, '任务标题（可选）').props.value, '', 'title edit is refused');
+  assert.equal(selectByAria(runtime, '任务模板').props.value, 'plan_restock');
+  assert.equal(selectByAria(runtime, '任务模型').props.value, '0');
+  assert.equal(checkboxByText(runtime, '我明确同意用所选模型发起本次任务').props.checked, true);
+  assert.equal(buttonByText(runtime, '收起发起表单').props.disabled, true);
+  assert.equal(buttonByText(runtime, '发起任务').props.disabled, true);
+  assert.equal(api.calls.filter(call => call.action === 'taskStart').length, 1, 'no second taskStart before explicit verification');
+  assert.equal((await harness.host.run({ action: 'taskList', id: board.id })).tasks.length, 1);
+
+  // Explicit verification refreshes the list and unlocks the unchanged form;
+  // the second submit carries the exact original request so the real Host
+  // replays its receipt instead of creating a second task or running the model again.
+  const check = buttonByText(runtime, '我已核对，刷新任务列表');
+  assert.ok(check);
+  assert.equal(runtime.click(check), true);
+  await runtime.settle();
+  assert.equal(buttonByText(runtime, '同意并开始').props.disabled, false);
+  assert.equal(runtime.click(buttonByText(runtime, '同意并开始')), true);
+  await runtime.settle();
+  const starts = api.calls.filter(call => call.action === 'taskStart');
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1].requestId, first.requestId, 'explicit verification reuses the original requestId');
+  assert.deepEqual(starts[1], first, 'the original request body is replayed unchanged');
+  await waitFor(runtime, rt => rt.text().includes('任务详情') && rt.text().includes('已完成'), 'replayed task detail');
+  const finalList = await harness.host.run({ action: 'taskList', id: board.id });
+  assert.equal(finalList.tasks.length, 1, 'real Host keeps exactly one task after replay');
+  assert.equal(finalList.tasks[0].id, afterUncertain.tasks[0].id);
+  assert.equal(invocations, 1, 'the scripted model runner is invoked only once across UNCERTAIN + replay');
+  const gets = await harness.host.run({ action: 'taskGet', id: board.id, taskId: finalList.tasks[0].id });
+  assert.equal(gets.task.runs.length, 1);
+});

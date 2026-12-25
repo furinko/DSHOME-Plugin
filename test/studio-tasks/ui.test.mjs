@@ -1414,3 +1414,297 @@ test('task list and detail errors render code hints and recover only through an 
   assert.match(runtime.text(), /任务详情 · 错误恢复任务/);
   assert.equal(runtime.text().includes('[UNAVAILABLE]'), false, 'detail recovers after explicit reload');
 });
+
+test('UNCERTAIN start locks every field, close/reopen and model reload until explicit verification, then replays the original request', async t => {
+  const board = makeBoard({ revision: 1 });
+  const tasks = [];
+  let mode = 'UNCERTAIN';
+  const created = makeTask({
+    id: 'task-uncertain-replay', title: '原始标题', status: 'queued',
+    templateKey: 'review_contract', roleKey: 'contract_reviewer', proposals: [], drafts: [],
+    runs: [makeRun({ id: 'run-uncertain-replay', taskId: 'task-uncertain-replay', status: 'queued', calls: 0, steps: [], usage: { available: false, calls: 0, unavailableCalls: 0, totals: {} } })],
+  });
+  delete created.runs[0].endedAt;
+  let starts = 0;
+  const api = makeApi({
+    board, tasks,
+    onStudio: async request => {
+      if (request.action !== 'taskStart') return undefined;
+      starts++;
+      if (mode === 'UNCERTAIN') throw Object.assign(new Error('network lost after accept'), { code: 'UNCERTAIN' });
+      tasks.push(created);
+      return { ok: true, task: clone(created) };
+    },
+  });
+  const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 1000 });
+  await runtime.settle();
+  await openReviewForm(runtime, { title: '原始标题', root: 'C:\\Authorized\\One', checkRoot: true });
+  const submit = () => taskButton(runtime, '同意并开始');
+  assert.equal(submit().props.disabled, false);
+  assert.equal(runtime.click(submit()), true);
+  await runtime.settle();
+  assert.equal(starts, 1);
+  const firstPayload = clone(api.calls.filter(call => call.action === 'taskStart').at(-1));
+  assert.match(runtime.text(), /\[UNCERTAIN\]/);
+  assert.equal(submit().props.disabled, true, 'UNCERTAIN locks the submit button');
+  const modelCallsBefore = api.aiCalls.length;
+  for (const [label, node] of [
+    ['template', selectAria(runtime, '任务模板')],
+    ['single input', selectAria(runtime, '选择合同')],
+    ['title', inputAria(runtime, '任务标题（可选）')],
+    ['root', inputAria(runtime, '授权只读资料目录')],
+    ['root consent', checkbox(runtime, '仅本任务只读该目录')],
+    ['general consent', checkbox(runtime, '我明确同意用所选模型发起本次任务')],
+    ['model', selectAria(runtime, '任务模型')],
+    ['reload models', taskButton(runtime, '重新加载模型')],
+    ['close form', taskButton(runtime, '收起发起表单')],
+    ['header start toggle', taskButton(runtime, '发起任务')],
+  ]) {
+    assert.ok(node, `${label} control exists`);
+    assert.equal(node.props.disabled, true, `${label} is disabled while UNCERTAIN`);
+  }
+  // Handlers must also refuse direct mutation attempts (defense in depth; the
+  // deterministic runtime calls onChange even on disabled inputs).
+  runtime.change(selectAria(runtime, '任务模板'), 'plan_restock');
+  runtime.change(selectAria(runtime, '选择合同'), 'missing');
+  runtime.change(inputAria(runtime, '任务标题（可选）'), 'changed after uncertain');
+  runtime.change(inputAria(runtime, '授权只读资料目录'), 'C:\\Authorized\\Two');
+  runtime.change(checkbox(runtime, '仅本任务只读该目录'), false);
+  runtime.change(selectAria(runtime, '任务模型'), '1');
+  runtime.change(checkbox(runtime, '我明确同意用所选模型发起本次任务'), false);
+  runtime.click(taskButton(runtime, '重新加载模型'));
+  runtime.click(taskButton(runtime, '收起发起表单'));
+  runtime.click(taskButton(runtime, '发起任务'));
+  await runtime.settle();
+  assert.equal(api.aiCalls.length, modelCallsBefore, 'model catalog is never reloaded while locked');
+  assert.equal(runtime.text().includes('发起受控任务'), true, 'form stays open');
+  assert.equal(selectAria(runtime, '任务模板').props.value, 'review_contract');
+  assert.equal(selectAria(runtime, '选择合同').props.value, 'c1');
+  assert.equal(inputAria(runtime, '任务标题（可选）').props.value, '原始标题');
+  assert.equal(inputAria(runtime, '授权只读资料目录').props.value, 'C:\\Authorized\\One');
+  assert.equal(checkbox(runtime, '仅本任务只读该目录').props.checked, true);
+  assert.equal(selectAria(runtime, '任务模型').props.value, '0');
+  assert.equal(checkbox(runtime, '我明确同意用所选模型发起本次任务').props.checked, true);
+  assert.equal(submit().props.disabled, true, 'still locked after attempted bypasses');
+  assert.equal(api.calls.filter(call => call.action === 'taskStart').length, 1, 'no second start while locked');
+
+  // The board moved on while the form waited; the explicit check refreshes the
+  // snapshot, then the unchanged form replays the exact original request body
+  // and requestId (including its original expectedRevision) for Host receipt replay.
+  board.revision = 2;
+  mode = 'OK';
+  const check = taskButton(runtime, '我已核对，刷新任务列表');
+  assert.ok(check);
+  assert.equal(runtime.click(check), true);
+  await runtime.settle();
+  assert.equal(submit().props.disabled, false, 'only explicit successful verification unlocks');
+  assert.equal(runtime.click(submit()), true);
+  await runtime.settle();
+  const taskStarts = api.calls.filter(call => call.action === 'taskStart');
+  assert.equal(taskStarts.length, 2);
+  assert.equal(taskStarts[1].requestId, taskStarts[0].requestId, 'same idempotent requestId after checking');
+  assert.deepEqual(taskStarts[1], firstPayload, 'the original request body is replayed unchanged');
+  assert.equal(taskStarts[1].expectedRevision, 1);
+  assert.match(runtime.text(), /任务详情 · 原始标题/);
+});
+
+test('changing or clearing the authorized root revokes prior root consent and requires consent for the new directory', async t => {
+  const board = makeBoard();
+  const tasks = [];
+  let payload = null;
+  const api = makeApi({
+    board, tasks,
+    onStudio: async request => {
+      if (request.action !== 'taskStart') return undefined;
+      payload = clone(request);
+      const created = makeTask({ id: 'task-root-new', title: '新目录任务', status: 'queued', proposals: [], drafts: [], runs: [] });
+      tasks.push(created);
+      return { ok: true, task: clone(created) };
+    },
+  });
+  const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 1000 });
+  await runtime.settle();
+  await openReviewForm(runtime, { root: 'C:\\Authorized\\One', checkRoot: true });
+  const submit = () => taskButton(runtime, '同意并开始');
+  const rootInput = () => inputAria(runtime, '授权只读资料目录');
+  assert.equal(submit().props.disabled, false, 'consent to directory One enables submit');
+  runtime.change(rootInput(), 'C:\\Authorized\\Two');
+  await runtime.settle();
+  assert.equal(checkbox(runtime, '仅本任务只读该目录').props.checked, false, 'changing the root clears prior consent');
+  assert.equal(checkbox(runtime, '我明确同意用所选模型发起本次任务').props.checked, true, 'general model consent is untouched');
+  assert.equal(submit().props.disabled, true, 'new directory requires fresh root consent');
+  runtime.change(rootInput(), '');
+  await runtime.settle();
+  assert.equal(checkbox(runtime, '仅本任务只读该目录').props.checked, false);
+  assert.equal(checkbox(runtime, '仅本任务只读该目录').props.disabled, true, 'no root means nothing to consent to');
+  runtime.change(rootInput(), 'C:\\Authorized\\Two');
+  await runtime.settle();
+  assert.equal(checkbox(runtime, '仅本任务只读该目录').props.checked, false, 're-entering a directory does not restore old consent');
+  assert.equal(submit().props.disabled, true);
+  runtime.change(checkbox(runtime, '仅本任务只读该目录'), true);
+  await runtime.settle();
+  assert.equal(checkbox(runtime, '仅本任务只读该目录').props.checked, true);
+  assert.equal(submit().props.disabled, false, 'fresh consent for directory Two enables submit');
+  assert.equal(runtime.click(submit()), true);
+  await runtime.settle();
+  assert.equal(payload.root, 'C:\\Authorized\\Two');
+  assert.equal(payload.consent, true);
+  assert.equal('rootConsent' in payload, false, 'only the single explicit consent boolean is sent');
+});
+
+test('approval uses the highest board revision across list and detail snapshots', async t => {
+  const board = makeBoard({ revision: 1 });
+  const task = makeTask({ id: 'task-newer-detail', title: '较新详情任务', status: 'awaiting_review' });
+  task.proposals = [singleUpdateProposal(task, { id: 'p-newer-detail', summary: '较新详情提案' })];
+  const api = makeApi({
+    board, tasks: [task],
+    onStudio: async request => {
+      if (request.action === 'taskList') return listOk(board, [task], { boardRevision: 1, halted: false });
+      if (request.action === 'taskGet') return getOk(board, task, { boardRevision: 2, halted: false });
+      return undefined;
+    },
+  });
+  const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 1000 });
+  await runtime.settle();
+  runtime.click(byAria(runtime, '查看任务 · 较新详情任务'));
+  await runtime.settle();
+  const text = runtime.text();
+  assert.match(text, /工作台修订 · v2/, 'the detail snapshot advances the shown revision');
+  assert.equal(byAria(runtime, '批准提案 · 较新详情提案').props.disabled, true, 'older list revision cannot re-enable approve');
+  assert.equal(byAria(runtime, '驳回提案 · 较新详情提案').props.disabled, false, 'reject remains available');
+});
+
+test('halted reported only by the detail snapshot keeps resume and halt controls disabled', async t => {
+  const board = makeBoard({ revision: 1 });
+  const task = makeTask({
+    id: 'task-halt-detail', title: '详情已停止任务', status: 'paused', pauseReason: 'stop-all',
+    templateKey: 'plan_restock', roleKey: 'replenishment_planner', proposals: [], drafts: [], runs: [],
+  });
+  const api = makeApi({
+    board, tasks: [task],
+    onStudio: async request => {
+      if (request.action === 'taskList') return listOk(board, [task], { halted: false });
+      if (request.action === 'taskGet') return getOk(board, task, { halted: true, haltedAt: 3000 });
+      return undefined;
+    },
+  });
+  const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 1000 });
+  await runtime.settle();
+  runtime.click(byAria(runtime, '查看任务 · 详情已停止任务'));
+  await runtime.settle();
+  assert.match(runtime.text(), /已紧急停止/);
+  assert.equal(byAria(runtime, '继续任务 · 详情已停止任务').props.disabled, true, 'detail halted blocks resume even if list is stale');
+  assert.equal(byAria(runtime, '紧急停止').props.disabled, true);
+  assert.equal(byAria(runtime, '解除停止').props.disabled, false);
+});
+
+test('control confirmation buttons disable on disconnect and archive without sending any write', async t => {
+  const board = makeBoard();
+  const running = makeTask({
+    id: 'task-confirm-run', title: '确认运行任务', status: 'running', templateKey: 'plan_restock',
+    roleKey: 'replenishment_planner', proposals: [], drafts: [],
+    runs: [makeRun({ id: 'run-confirm-run', taskId: 'task-confirm-run', status: 'running' })],
+  });
+  delete running.runs[0].endedAt;
+  const api = makeApi({
+    board, tasks: [running],
+    onStudio: async request => (['taskPause', 'taskResume', 'taskCancel', 'taskStopAll', 'taskEnable', 'taskDecide', 'taskStart'].includes(request.action)
+      ? { ok: true } : undefined),
+  });
+  const { runtime, setIssue } = mountTasks(t, { board, api: api.api, pollMs: 1000 });
+  await runtime.settle();
+  runtime.click(byAria(runtime, '查看任务 · 确认运行任务'));
+  await runtime.settle();
+  runtime.click(byAria(runtime, '暂停 · 确认运行任务'));
+  await runtime.settle();
+  const confirmPause = byAria(runtime, '确认暂停 · 确认运行任务');
+  assert.ok(confirmPause);
+  assert.equal(confirmPause.props.disabled, false);
+  setIssue({ code: 'DISCONNECTED' });
+  await runtime.settle();
+  assert.equal(byAria(runtime, '确认暂停 · 确认运行任务').props.disabled, true, 'disconnect visually disables confirmation');
+  assert.equal(runtime.click(byAria(runtime, '确认暂停 · 确认运行任务')), false);
+  assert.equal(api.calls.some(call => call.action === 'taskPause'), false);
+
+  const board2 = makeBoard({ revision: 2 });
+  const paused = makeTask({
+    id: 'task-confirm-pause', title: '确认暂停任务', status: 'paused', pauseReason: 'user',
+    templateKey: 'plan_restock', roleKey: 'replenishment_planner', proposals: [], drafts: [], runs: [],
+  });
+  const api2 = makeApi({ board: board2, tasks: [paused] });
+  const mounted = mountTasks(t, { board: board2, api: api2.api, pollMs: 1000 });
+  await mounted.runtime.settle();
+  mounted.runtime.click(byAria(mounted.runtime, '查看任务 · 确认暂停任务'));
+  await mounted.runtime.settle();
+  mounted.runtime.click(byAria(mounted.runtime, '继续任务 · 确认暂停任务'));
+  await mounted.runtime.settle();
+  const confirmResume = byAria(mounted.runtime, '确认继续（新 Run） · 确认暂停任务');
+  assert.ok(confirmResume);
+  assert.equal(confirmResume.props.disabled, false);
+  mounted.setBoard({ ...board2, archived: true });
+  await mounted.runtime.settle();
+  assert.match(mounted.runtime.text(), /工作台已归档/);
+  assert.equal(byAria(mounted.runtime, '确认继续（新 Run） · 确认暂停任务').props.disabled, true, 'archive visually disables confirmation');
+  assert.equal(mounted.runtime.click(byAria(mounted.runtime, '确认继续（新 Run） · 确认暂停任务')), false);
+  assert.equal(api2.calls.some(call => ['taskPause', 'taskResume', 'taskCancel', 'taskStopAll', 'taskEnable', 'taskDecide', 'taskStart'].includes(call.action)), false);
+});
+
+test('draft preview retries a failed first page and clears the old error after a successful load more', async t => {
+  const board = makeBoard();
+  const draft = makeDraft();
+  const task = makeTask({ id: 'task-draft-retry', title: '草稿重试任务', status: 'completed', drafts: [draft], proposals: [], approvals: [] });
+  const tail = 'TAIL-DRAFT-END';
+  const fullText = 'A'.repeat(16000) + tail;
+  let initialFail = true, moreFail = true;
+  const api = makeApi({
+    board, tasks: [task],
+    draftText: () => ({ text: fullText, title: '审阅报告' }),
+    onStudio: async request => {
+      if (request.action !== 'taskDraft') return undefined;
+      const offset = request.offset ?? 0;
+      if (offset === 0 && initialFail) {
+        initialFail = false;
+        throw Object.assign(new Error('raw draft secret'), { code: 'UNAVAILABLE' });
+      }
+      if (offset > 0 && moreFail) {
+        moreFail = false;
+        throw Object.assign(new Error('raw more secret'), { code: 'UNAVAILABLE' });
+      }
+      return undefined;
+    },
+  });
+  const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 1000 });
+  await runtime.settle();
+  runtime.click(byAria(runtime, '查看任务 · 草稿重试任务'));
+  await runtime.settle();
+  runtime.click(byAria(runtime, '预览草稿 · 审阅报告 · r1'));
+  await runtime.settle();
+  let text = runtime.text();
+  assert.match(text, /\[UNAVAILABLE\]/);
+  assert.equal(text.includes('raw draft secret'), false, 'raw draft errors never render');
+  const retry = taskButton(runtime, '重试读取草稿');
+  assert.ok(retry, 'failed first page exposes an explicit retry');
+  assert.ok(String(retry.props['aria-label']).startsWith('重试读取草稿'));
+  assert.equal(runtime.click(retry), true);
+  await runtime.settle();
+  text = runtime.text();
+  assert.equal(text.includes('[UNAVAILABLE]'), false, 'successful retry clears the old issue');
+  assert.ok(text.includes('A'.repeat(100)), 'first page loaded');
+  const more = () => runtime.buttons().find(node => String(node.props['aria-label'] || '').startsWith('加载下一页草稿'));
+  assert.ok(more());
+  assert.equal(runtime.click(more()), true);
+  await runtime.settle();
+  text = runtime.text();
+  assert.match(text, /\[UNAVAILABLE\]/);
+  assert.equal(text.includes('raw more secret'), false);
+  assert.ok(more(), 'load-more button stays available for retry after failure');
+  assert.equal(runtime.click(more()), true);
+  await runtime.settle();
+  text = runtime.text();
+  assert.equal(text.includes('TAIL-DRAFT-END'), true, 'second page appended');
+  assert.equal(text.includes('[UNAVAILABLE]'), false, 'successful load more clears the stale error');
+  assert.match(text, /已到草稿末尾/);
+  const draftCalls = api.calls.filter(call => call.action === 'taskDraft');
+  assert.equal(draftCalls.filter(call => (call.offset ?? 0) === 0).length, 2, 'first page retried explicitly once');
+  assert.equal(draftCalls.filter(call => call.offset === 16000).length, 2, 'load more retried explicitly once');
+});
