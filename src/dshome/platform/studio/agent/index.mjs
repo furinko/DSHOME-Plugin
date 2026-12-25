@@ -222,7 +222,7 @@ function monitor(scope, agent, catalog, run, input, route, config) {
         reply = undefined;
         // Count model steps, not tool calls. A batch shares the same immutable
         // budget; the progress observer cannot change what the maker receives.
-        run.budget = Object.freeze({ step, maxSteps, remainingSteps: maxSteps - step });
+        run.budget = Object.freeze({ step, maxSteps, remainingSteps: maxSteps === null ? null : maxSteps - step });
         run.progress({ type: 'step', ...run.budget });
         break;
       case 'user/message':
@@ -259,7 +259,8 @@ function monitor(scope, agent, catalog, run, input, route, config) {
           isolated(catalog.allowed.has(block.name) && nonempty(block.id) && !run.pending.has(block.id), 'TOOL');
           // Always reserve the final model step for a completed text reply.
           // No pending call is admitted on that step, not even a submission.
-          requireThat(step < maxSteps && ++calls <= maxCalls, 'AGENT_LIMIT');
+          calls++;
+          requireThat((maxSteps === null || step < maxSteps) && (maxCalls === null || calls <= maxCalls), 'AGENT_LIMIT');
           run.pending.set(block.id, { name: block.name, arguments: block.arguments });
         }
         break;
@@ -308,7 +309,7 @@ function monitor(scope, agent, catalog, run, input, route, config) {
     try {
       isolated(!run.signal.aborted && turn && !completed && proposal.turn === 1 && proposal.step === step + 1 && !run.open, 'STEP');
       isolated(sameRoute(proposal.modelSelection, route), 'ROUTE');
-      requireThat(proposal.step <= maxSteps, 'AGENT_LIMIT');
+      requireThat(maxSteps === null || proposal.step <= maxSteps, 'AGENT_LIMIT');
       const check = messages => requireThat(step === 0 ? messages.length === 1 && owns(messages[0]) : messages.length === 0);
       check(proposal.messages);
       if (run.modelBudget && !run.attempt) {
@@ -426,16 +427,17 @@ export async function runTaskAgent(ctx, options) {
   }, false);
 }
 
-async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onProgress, onUsage, budget, timeoutMs = 300000, maxSteps = MAX_STEPS,
-  role = ROLE, title = TITLE, source = SOURCE, budgetKind = 'maker', maxCalls = MAX_CALLS, allowEmptyFinal = false, hasOutput, allowRetry = true }, probe) {
+async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onProgress, onUsage, budget, timeoutMs = 300000, maxSteps,
+  role = ROLE, title = TITLE, source = SOURCE, budgetKind = 'maker', maxCalls, allowEmptyFinal = false, hasOutput, allowRetry = true }, probe) {
+  const stepLimit = maxSteps === undefined ? MAX_STEPS : maxSteps, callLimit = maxCalls === undefined ? (stepLimit === null ? null : MAX_CALLS) : maxCalls;
   requireThat((probe || nonempty(prompt)) && nonempty(provider) && nonempty(model) && Array.isArray(tools)
-    && Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 600000
-    && Number.isInteger(maxSteps) && maxSteps > 0 && maxSteps <= MAX_STEPS
+    && (timeoutMs === null || (Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 600000))
+    && (stepLimit === null || (Number.isInteger(stepLimit) && stepLimit > 0 && stepLimit <= MAX_STEPS))
     && nonempty(role) && role.length <= 16000
     && typeof title === 'string' && title.length > 0 && title.length <= 160 && !/[\u0000-\u001f\u007f]/.test(title)
     && typeof source === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(source)
     && BUDGET_KINDS.has(budgetKind)
-    && Number.isInteger(maxCalls) && maxCalls > 0 && maxCalls <= MAX_CALLS
+    && (callLimit === null || (Number.isInteger(callLimit) && callLimit > 0 && callLimit <= MAX_CALLS))
     && typeof allowEmptyFinal === 'boolean' && typeof allowRetry === 'boolean'
     && (probe || !allowEmptyFinal || typeof hasOutput === 'function'), 'AGENT_INPUT');
   if (signal?.aborted) throw new StudioError('AGENT_ABORTED');
@@ -459,7 +461,7 @@ async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onPr
     },
   };
   const cancel = () => run.stop(new StudioError('AGENT_ABORTED'));
-  const timer = setTimeout(() => run.stop(new StudioError('AGENT_TIMEOUT')), timeoutMs);
+  const timer = timeoutMs === null ? null : setTimeout(() => run.stop(new StudioError('AGENT_TIMEOUT')), timeoutMs);
   signal?.addEventListener('abort', cancel, { once: true });
   try {
     const agents = ctx.get('agents'), service = ctx.get('sessionData');
@@ -483,7 +485,7 @@ async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onPr
         scope.systemPrompt.suppressRuntimeContext();
         point = 'REGISTER';
         catalog = installTools(scope.tools, agent, tools, run);
-        finish = monitor(scope, agent, catalog, run, input, route, { role, source, maxSteps, maxCalls, budgetKind, allowEmptyFinal, hasOutput, allowRetry });
+        finish = monitor(scope, agent, catalog, run, input, route, { role, source, maxSteps: stepLimit, maxCalls: callLimit, budgetKind, allowEmptyFinal, hasOutput, allowRetry });
         point = 'SETUP';
         ctx.get('sessionTitle')?.rename(agent.session, title);
         point = 'CREATE';

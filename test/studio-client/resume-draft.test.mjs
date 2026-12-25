@@ -103,3 +103,68 @@ test('Job view renders continue-draft button only for failed/stopped job with ha
   const sReady = { ...sBase, job: { ...sBase.job, status: 'ready', draft: { definition: boardDef, data: {} } } };
   void sReady;
 });
+
+
+test('resumeDraft appends last supplementary reply from lastFailure or replies once without duplication', async t => {
+  const { api, startRequests } = makeApi();
+  const session = createStudioSession(api, { pollMs: 50, renewMs: 1000 });
+  t.after(() => session.dispose());
+  await session.reload();
+  const tab = session.open('desk', { id: 'b1' });
+  for (let i = 0; i < 20 && tab.read().board?.id !== 'b1'; i++) await tick();
+
+  tab.set({
+    page: 'create',
+    form: { ...tab.read().form, prompt: '继续修改小说台', model: { provider: 'prov-x', model: 'mod-y' }, root: '' },
+    replies: ['旧补充不优先'],
+    job: { jobId: 'old-failed-1', status: 'failed', revision: 2, events: [], hasWorkDraft: true, error: 'x [WH-A-BUDGET]' },
+    lastFailure: { error: 'x [WH-A-BUDGET]', replies: ['我要 SOTA 级成书质量', '重点加强章节连贯性'] },
+    busy: '',
+  });
+  await tab.resumeDraft();
+  assert.equal(startRequests.at(-1).prompt, '继续修改小说台\n补充要求：重点加强章节连贯性', 'prefers lastFailure last reply over older s.replies');
+  assert.ok(!tab.read().replies.some(r => r.includes('\n补充要求：')), 'combined prompt is not pushed into replies list');
+
+  tab.set({
+    job: { jobId: 'old-failed-2', status: 'failed', revision: 3, events: [], hasWorkDraft: true },
+    lastFailure: { error: 'y', replies: [] },
+    replies: ['来自会话的补充'],
+    busy: '',
+  });
+  await tab.resumeDraft();
+  assert.equal(startRequests.at(-1).prompt, '继续修改小说台\n补充要求：来自会话的补充', 'falls back to s.replies last item');
+
+  tab.set({
+    form: { ...tab.read().form, prompt: '继续修改小说台 重点加强章节连贯性' },
+    replies: ['重点加强章节连贯性'],
+    lastFailure: { error: 'x', replies: ['重点加强章节连贯性'] },
+    job: { jobId: 'old-failed-3', status: 'failed', revision: 4, events: [], hasWorkDraft: true },
+    busy: '',
+  });
+  await tab.resumeDraft();
+  assert.equal(startRequests.at(-1).prompt, '继续修改小说台 重点加强章节连贯性', 'does not append reply already contained in prompt');
+});
+
+test('failed Job view shows recoverable-ended note when snapshot resumable and dedupes OVER_BUDGET tag aliases', async () => {
+  const runtime = createRuntime();
+  const { Job } = preview(runtime.React, controls(runtime.React));
+  const { studioZh } = await import('../../src/dshome/platform/studio/client/locale.mjs');
+  const t = key => studioZh['studio' + key] ?? key;
+  const tab = { stop() {}, resumeDraft() {} };
+  const makeState = hasWorkDraft => ({
+    page: 'create', board: boardObj, form: { model: { provider: 'p', model: 'm' } },
+    job: { jobId: 'j-b', status: 'failed', revision: 2, events: [], ...(hasWorkDraft ? { hasWorkDraft: true } : {}) },
+    lastFailure: { error: '小时模型预算已用完。 [WH-A-BUDGET]', code: 'OVER_BUDGET', events: [], replies: [] },
+    busy: '', stopFailed: false,
+  });
+
+  runtime.mount(runtime.h(Job, { x: { s: makeState(true), t, tab } }));
+  let text = runtime.text();
+  assert.ok(text.includes(studioZh.studioEndedRecoverable), 'recoverable snapshot shows recoverable note');
+  assert.ok(!text.includes(studioZh.studioEnded), 'recoverable snapshot does not show unrecoverable note');
+  assert.ok(!text.includes('小时模型预算已用完。 [WH-A-BUDGET] [OVER_BUDGET]'), 'OVER_BUDGET code not appended redundantly after WH-A-BUDGET');
+
+  runtime.update(runtime.h(Job, { x: { s: makeState(false), t, tab } }));
+  text = runtime.text();
+  assert.ok(text.includes(studioZh.studioEnded), 'non-recoverable failure shows standard ended note');
+});

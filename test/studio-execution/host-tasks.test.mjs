@@ -75,7 +75,7 @@ test('Host RPC end-to-end: taskStart -> taskList/taskGet/taskDraft -> taskDecide
   assert.equal(done.task.runs[0].status, 'completed');
   assert.equal(invocations, 1);
   assert.equal(done.halted, false);
-  assert.equal(typeof done.budget.limits.maxTaskStepsPerHour, 'number');
+  assert.equal(done.budget.limits.maxTaskStepsPerHour, null, 'default maxTaskStepsPerHour is null (unlimited)');
   const list = await hostRun(host, { action: 'taskList', id: board.id });
   assert.equal(list.tasks.length, 1);
   assert.equal(list.tasks[0].id, started.task.id);

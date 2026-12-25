@@ -272,7 +272,7 @@ export async function runAssistantLoop({
     name, description, parameters: structuredClone(parameters),
   }));
   let totalSteps = 0;
-  for (let step = 1; step <= limits.maxStepsPerTurn; step++) {
+  for (let step = 1; limits.maxStepsPerTurn === null || step <= limits.maxStepsPerTurn; step++) {
     abortIfNeeded(signal);
     drainInbox?.();
     abortIfNeeded(signal);

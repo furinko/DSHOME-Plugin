@@ -4,10 +4,10 @@
 import { normalizeUsage, usageTokens } from '../../ai/usage.mjs';
 
 export const MODEL_BUDGET_DEFAULTS = Object.freeze({
-  maxCallsPerHour: 120,
-  maxMakerStepsPerHour: 60,
-  maxTaskStepsPerHour: 30,
-  maxTokensPerHour: 1_000_000,
+  maxCallsPerHour: null,
+  maxMakerStepsPerHour: null,
+  maxTaskStepsPerHour: null,
+  maxTokensPerHour: null,
   maxTokensPerCall: 16_384,
   maxActiveCalls: 4,
 });
@@ -31,7 +31,7 @@ function normalize(options) {
   for (const [key, fallback] of Object.entries(MODEL_BUDGET_DEFAULTS)) {
     if (!Object.hasOwn(options, key)) { result[key] = fallback; continue; }
     const value = options[key];
-    const ok = Number.isSafeInteger(value) && value >= 0 && (ZERO_OK.has(key) || (POSITIVE.has(key) && value >= 1));
+    const ok = (value === null && ZERO_OK.has(key)) || (Number.isSafeInteger(value) && value >= 0 && (ZERO_OK.has(key) || (POSITIVE.has(key) && value >= 1)));
     if (!ok) throw budgetError('INVALID');
     result[key] = value;
   }
@@ -53,9 +53,6 @@ export function createModelBudget(options, now = Date.now) {
       if (!slot.active && slot.state !== 'reserved' && slot.at <= cutoff) slots.splice(index, 1);
     }
   }
-  function counted() {
-    return slots.filter(slot => slot.state !== 'released');
-  }
   function totals() {
     let calls = 0, makerSteps = 0, taskSteps = 0, tokens = 0, reservedTokens = 0, activeCalls = 0;
     for (const slot of slots) {
@@ -74,16 +71,15 @@ export function createModelBudget(options, now = Date.now) {
     if (!['operation', 'trigger', 'maker', 'task'].includes(kind)) throw budgetError('INVALID');
     prune();
     const current = totals();
-    if (limits.maxCallsPerHour === 0 || current.calls + 1 > limits.maxCallsPerHour) throw budgetError('OVER_BUDGET');
-    if (kind === 'maker' && (limits.maxMakerStepsPerHour === 0 || current.makerSteps + 1 > limits.maxMakerStepsPerHour)) {
+    if (limits.maxCallsPerHour !== null && (current.calls + 1 > limits.maxCallsPerHour)) throw budgetError('OVER_BUDGET');
+    if (kind === 'maker' && limits.maxMakerStepsPerHour !== null && (current.makerSteps + 1 > limits.maxMakerStepsPerHour)) {
       throw budgetError('OVER_BUDGET');
     }
-    if (kind === 'task' && (limits.maxTaskStepsPerHour === 0 || current.taskSteps + 1 > limits.maxTaskStepsPerHour)) {
+    if (kind === 'task' && limits.maxTaskStepsPerHour !== null && (current.taskSteps + 1 > limits.maxTaskStepsPerHour)) {
       throw budgetError('OVER_BUDGET');
     }
-    if (limits.maxTokensPerHour === 0) throw budgetError('OVER_BUDGET');
-    const reserveTokens = Math.min(limits.maxTokensPerCall, limits.maxTokensPerHour);
-    if (current.tokens + current.reservedTokens + reserveTokens > limits.maxTokensPerHour) throw budgetError('OVER_BUDGET');
+    const reserveTokens = limits.maxTokensPerHour === null ? limits.maxTokensPerCall : Math.min(limits.maxTokensPerCall, limits.maxTokensPerHour);
+    if (limits.maxTokensPerHour !== null && (limits.maxTokensPerHour === 0 || current.tokens + current.reservedTokens + reserveTokens > limits.maxTokensPerHour)) throw budgetError('OVER_BUDGET');
     let armReserve = 0;
     if (arm) {
       const counters = arm.counters;
@@ -92,9 +88,6 @@ export function createModelBudget(options, now = Date.now) {
       }
       const armRemaining = arm.budget.maxTokens - counters.tokensUsed - counters.tokensReserved;
       if (arm.budget.maxTokens <= 0 || armRemaining <= 0) throw budgetError('OVER_BUDGET');
-      // Never pre-deduct more than this arm still allows. A small arm budget
-      // below maxTokensPerCall stays usable across calls; actual settled usage
-      // (which may overshoot like the host hourly cap) flags overBudget.
       const unit = Math.min(reserveTokens, armRemaining);
       armReserve = unit;
       counters.callsReserved++;
@@ -102,7 +95,7 @@ export function createModelBudget(options, now = Date.now) {
     }
     const slot = {
       at: clock(), kind, maker: kind === 'maker', task: kind === 'task', arm,
-      tokens: 0, tokensReserved: reserveTokens, armTokensReserved: armReserve,
+      tokens: 0, tokensReserved: limits.maxTokensPerHour === null ? 0 : reserveTokens, armTokensReserved: armReserve,
       active: false, state: 'reserved',
     };
     slots.push(slot);
@@ -140,8 +133,8 @@ export function createModelBudget(options, now = Date.now) {
         }
         const current = totals();
         const arm = slot.arm;
-        const overBudget = current.tokens + current.reservedTokens > limits.maxTokensPerHour ||
-          (arm && (arm.counters.callsUsed > arm.budget.maxCalls || arm.counters.tokensUsed > arm.budget.maxTokens));
+        const overBudget = (limits.maxTokensPerHour !== null && current.tokens + current.reservedTokens > limits.maxTokensPerHour) ||
+          Boolean(arm && (arm.counters.callsUsed > arm.budget.maxCalls || arm.counters.tokensUsed > arm.budget.maxTokens));
         return { usage, tokens, overBudget, budget: snapshot() };
       },
       release() {
@@ -171,10 +164,10 @@ export function createModelBudget(options, now = Date.now) {
       reserved: { tokens: current.reservedTokens },
       activeCalls: current.activeCalls,
       remaining: {
-        calls: Math.max(0, limits.maxCallsPerHour - current.calls),
-        makerSteps: Math.max(0, limits.maxMakerStepsPerHour - current.makerSteps),
-        taskSteps: Math.max(0, limits.maxTaskStepsPerHour - current.taskSteps),
-        tokens: Math.max(0, limits.maxTokensPerHour - current.tokens - current.reservedTokens),
+        calls: limits.maxCallsPerHour === null ? null : Math.max(0, limits.maxCallsPerHour - current.calls),
+        makerSteps: limits.maxMakerStepsPerHour === null ? null : Math.max(0, limits.maxMakerStepsPerHour - current.makerSteps),
+        taskSteps: limits.maxTaskStepsPerHour === null ? null : Math.max(0, limits.maxTaskStepsPerHour - current.taskSteps),
+        tokens: limits.maxTokensPerHour === null ? null : Math.max(0, limits.maxTokensPerHour - current.tokens - current.reservedTokens),
       },
     };
   }
@@ -188,7 +181,6 @@ export function createModelBudget(options, now = Date.now) {
       slot.active = false;
       slot.tokens = 0;
       slot.tokensReserved = 0;
-      slot.armTokensReserved = 0;
     }
   }
   return {

@@ -3,12 +3,13 @@ import { usageTokens } from '../../ai/usage.mjs';
 import { domainError, safeMessage, concealPaths, runAssistantLoop, repairToolHistory, DOMAIN_CODES } from './assistant-core.mjs';
 import { buildAssistantTools, publicCard } from './assistant-tools.mjs';
 
+const NULLABLE_LIMITS = new Set(['maxStepsPerTurn', 'maxStepsPerHour', 'maxTokensPerHour', 'maxSessionTokens']);
 const DEFAULT_LIMITS = Object.freeze({
-  maxStepsPerTurn: 16,
+  maxStepsPerTurn: null,
   maxToolCallsPerStep: 8,
-  maxStepsPerHour: 120,
-  maxTokensPerHour: 400000,
-  maxSessionTokens: 300000,
+  maxStepsPerHour: null,
+  maxTokensPerHour: null,
+  maxSessionTokens: null,
   maxTokensPerStep: 8192,
   maxContextChars: 100000,
   maxStreamTextChars: 60000,
@@ -28,7 +29,8 @@ function makeLimits(overrides) {
     for (const key of Object.keys(overrides)) {
       if (!Object.hasOwn(DEFAULT_LIMITS, key)) throw Error(`未知 assistant limit 键：${key}`);
       const v = overrides[key];
-      if (!Number.isSafeInteger(v) || v < 1) throw Error(`assistant limit ${key} 须为正整数`);
+      if (v === null && NULLABLE_LIMITS.has(key)) { out[key] = v; continue; }
+      if (!Number.isSafeInteger(v) || v < 1) throw Error(`assistant limit ${key} 须为正整数或 null（不设上限）`);
       out[key] = v;
     }
   }
@@ -255,9 +257,9 @@ export function createAssistantManager(deps, options = {}) {
           beforeModelStep: () => {
             if (!turnAuthorized()) throw domainError('CANCELLED');
             const hu = hourUsage();
-            if (hu.steps + 1 > limits.maxStepsPerHour) throw domainError('OVER_BUDGET', `助手每小时模型步数上限（${limits.maxStepsPerHour}）已用完。`);
-            if (hu.tokens >= limits.maxTokensPerHour) throw domainError('OVER_BUDGET', `助手每小时 token 预算上限（${limits.maxTokensPerHour}）已用完。`);
-            if (s.usage.totalTokens >= limits.maxSessionTokens) throw domainError('OVER_BUDGET', `本次助手会话累计 token 已达上限（${limits.maxSessionTokens}），请新建对话继续。`);
+            if (limits.maxStepsPerHour !== null && hu.steps + 1 > limits.maxStepsPerHour) throw domainError('OVER_BUDGET', `助手每小时模型步数上限（${limits.maxStepsPerHour}）已用完。`);
+            if (limits.maxTokensPerHour !== null && hu.tokens >= limits.maxTokensPerHour) throw domainError('OVER_BUDGET', `助手每小时 token 预算上限（${limits.maxTokensPerHour}）已用完。`);
+            if (limits.maxSessionTokens !== null && s.usage.totalTokens >= limits.maxSessionTokens) throw domainError('OVER_BUDGET', `本次助手会话累计 token 已达上限（${limits.maxSessionTokens}），请新建对话继续。`);
           },
           onTextDelta: delta => { if (s.streamText.length < limits.maxStreamTextChars) s.streamText += delta; },
           onToolEvent: ev => {

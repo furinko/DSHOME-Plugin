@@ -673,7 +673,7 @@ test('Operations UI shows budget, usage/unavailable/OVER_BUDGET, and explicit tr
   assert.match(text, /模型调用预算/);
   assert.match(text, /调用 1\/5/);
   assert.match(text, /剩余 4/);
-  assert.match(text, /token 12\/1000/);
+  assert.match(text, /token\(含缓存读\) 12\/1000/);
   assert.match(text, /输入 10 · 输出 5 · 合计 15/);
   assert.match(text, /用量不可用（provider 未返回）/);
   assert.match(text, /达到.*预算上限/);
@@ -851,8 +851,9 @@ test('failed job UI localizes budget errors, shows the fixed code and never rend
   runtime.mount(runtime.h(createStudio(runtime.React), { api, state: {}, active: true, locale: 'zh' }));
   runtime.refresh();
   const text = runtime.text();
-  assert.match(text, /模型调用预算或并发已达上限/);
-  assert.match(text, /WH-A-BUDGET/);
-  assert.match(text, /OVER_BUDGET/);
+  assert.match(text, /模型调用预算已耗尽，已停止且不会自动重试/);
+  assert.equal(text.split('[WH-A-BUDGET]').length - 1, 1, 'WH-A-BUDGET tag appears once');
+  assert.equal(text.includes('[OVER_BUDGET]'), false, 'OVER_BUDGET alias tag is deduplicated');
+  assert.equal(text.includes('模型调用预算或并发已达上限'), false, 'conflated budget/concurrency text removed');
   assert.equal(text.includes('SECRET-PROVIDER'), false);
 });

@@ -144,7 +144,7 @@ export function preview(React, ui, options = {}) {
     const resume = job.hasWorkDraft && ['failed','stopped'].includes(status)
       ? stack(note(t('ResumeDraftHint')), row(btn(t('ResumeDraft'), () => tab.resumeDraft(), !!s.busy || !s.form.model?.model, 'primary', { 'data-resume-draft': 'true' }))) : null;
     if (status === 'failed' && s.lastFailure) return box('form', heading(t('Failed')),
-      row(btn(t('BackForm'), tab.stop)), resume, h(UsagePanel, { t, job }), ui.failedRun(t, s.lastFailure));
+      row(btn(t('BackForm'), tab.stop)), resume, h(UsagePanel, { t, job }), ui.failedRun(t, s.lastFailure, false, Boolean(resume)));
     if (status !== 'ready' || !draft) return box('form', heading(t(status === 'stopped' ? 'Stopped' : 'Failed')),
       h('div', { role: 'alert' }, failureReason(t, job.error)), resume, h(UsagePanel, { t, job }), log, btn(t('BackForm'), tab.stop));
     if (s.amendment) return stack(row(heading(t('EditDraft')), box('grow'),

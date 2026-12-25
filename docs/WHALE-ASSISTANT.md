@@ -43,10 +43,11 @@
 - **`llm.stream` 消息契约（已核对宿主 rc.5 asar 源码并由 Electron 探针验证）**：
   - `assistant` 历史消息携带 `source: { kind: 'model', provider, model }`（宿主 `LlmRuntime.forAdapter` 会读取 `message.source.replayState`，缺 `source` 会抛错），`tool` 消息携带 `toolCallId` 与 `source: { kind: 'tool', callId }`，`content` 为非空 `{type:'text',text}` 块；工具参数以 JSON 对象字符串放在 `tool-call` 的 `arguments`。
   - 流块处理遵循 `StreamChunk`：支持 `text`/`reasoning`（reasoning 不进历史、不外传）/`tool-call` 的 `block-start`/`delta`/`block-end`；兼容无参 `{}` 工具仅有空 `argumentsDelta` 而 `block-end` 为 `'{}'` 的适配器行为；`finish.kind` 非 `stop`/`tool-calls`（如 `max-tokens`/`aborted`/`error`）一律拒绝采用并映射到安全错误码，绝不回显 provider 原始错误里的 URL/请求头/密钥。
-- **双层预算**：
-  - 助手每次模型调用用 `budget.reserve('operation')` 占用共享预算槽——自动受宿主全局每小时总调用数（默认 120）、每小时总 token（默认 1,000,000）、单步 token 预留与最大并发（默认 4）硬顶约束；已启动调用即使失败/中止只要拿到 provider 上报 usage 也会 `settle` 结算，不静默退账。
-  - **不消耗** `makerStepsPerHour` / `taskStepsPerHour` 步数配额，也不改动 `budget.mjs` 的任何形状与默认值。
-  - 助手管理器独立维护滚动一小时步数（默认 120 步）与 token（默认 400,000）、单会话累计 token（默认 300,000）、单轮最大模型步数（默认 16 步，到达后干净暂停；本轮未发卡时提示可回复「继续」，本轮已发出待确认卡时提示直接点确认无需回复「继续」）、单步工具数（默认 8 个，超出部分不执行但补 `LIMIT` 工具结果保证工具链闭合），全部在 `llm.stream` 调用**之前**拦截。
+- **用量记账与预算默认值（默认不设人为配额，手动停止为主刹车）**：
+  - 助手每次模型调用用 `budget.reserve('operation')` 占用共享预算槽。共享池四项小时配额（调用、制作步、任务步、token）默认全为 `null`（无上限，不自动抛 `OVER_BUDGET`），`remaining` 对应为 `null`；保留最大并发（默认 4，`CAPACITY`）保护。已启动调用即使失败/中止只要拿到 provider 上报 usage 也会 `settle` 结算并计入 `used`，不静默退账；`used` 与 token 用量照常展示供用户判断消耗。
+  - 助手共享调用以 `kind:'operation'` 记账，不计入 `makerSteps`/`taskSteps` 计数；`budget.mjs` 快照形状保持不变（仅 `remaining` 在对应上限为 `null` 时取 `null`）。
+  - 助手管理器的四项配额——滚动一小时步数 `maxStepsPerHour`、滚动一小时 token `maxTokensPerHour`、单会话累计 token `maxSessionTokens`、单轮最大模型步数 `maxStepsPerTurn`——默认全为 `null`（不设自动配额、不自动暂停），允许显式传正整数或 `null`；显式设为正整数时仍在 `llm.stream` 之前拦截或在单轮到达步数后干净暂停（暂停提示区分未发卡可回复「继续」与已发卡直接点确认）。
+  - 保留单步输出 `maxTokensPerStep:8192`（单次模型响应 `max_tokens` 参数）与单步工具数（默认 8 个，超出部分不执行但补 `LIMIT` 工具结果保证工具链闭合）、上下文/载荷大小上限——这些防单次请求畸形膨胀，不是小时/会话配额。用户的「停止生成」按钮、断连与撤权会立即中止在途模型流；所有写入仍走 `propose-only` 确认卡 + `baseRevision` CAS 人工确认。
 
 ## 5. 构建与文件位置
 

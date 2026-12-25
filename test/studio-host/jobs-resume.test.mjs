@@ -44,7 +44,7 @@ test('failed job with saved work draft exposes hasWorkDraft and resumes by serve
   let round = 0;
   const h = harness(t, async opts => {
     round++;
-    makeOptsSeen.push({ timeoutMs: opts.timeoutMs, seedDefinition: opts.seedDefinition, resuming: opts.resuming, prompt: opts.prompt, draftName: opts.draft?.definition?.name });
+    makeOptsSeen.push({ timeoutMs: opts.timeoutMs, maxSteps: opts.maxSteps, seedDefinition: opts.seedDefinition, resuming: opts.resuming, prompt: opts.prompt, draftName: opts.draft?.definition?.name });
     if (opts.prompt !== '无快照任务') opts.onDraft?.(structuredClone(opts.seedDefinition ?? savedDef));
     if (round === 1 || opts.prompt === '无快照任务') {
       throw Object.assign(new Error('模拟模型流中断'), { code: 'FAILED', publicMessage: '模拟中断' });
@@ -69,8 +69,10 @@ test('failed job with saved work draft exposes hasWorkDraft and resumes by serve
   const t2 = await untilTerminal(h.host, r1.jobId, h.peer.signal);
   assert.equal(t2.status, 'ready');
 
-  assert.equal(makeOptsSeen[0].timeoutMs, 600_000, 'default taskTimeout 600s passed as timeoutMs to maker');
-  assert.equal(makeOptsSeen[2].timeoutMs, 600_000);
+  assert.equal(makeOptsSeen[0].timeoutMs, null, 'default taskTimeout null (no wall-clock limit) passed as timeoutMs to maker');
+  assert.equal(makeOptsSeen[0].maxSteps, null, 'jobs passes explicit maxSteps:null to disable per-turn step cap');
+  assert.equal(makeOptsSeen[2].timeoutMs, null);
+  assert.equal(makeOptsSeen[2].maxSteps, null);
   assert.deepEqual(makeOptsSeen[2].seedDefinition, savedDef, 'server saved snapshot passed as seedDefinition');
   assert.equal(makeOptsSeen[2].resuming, true);
   assert.equal(makeOptsSeen[2].prompt, '继续完成剩余修改');

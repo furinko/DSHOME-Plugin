@@ -4,12 +4,12 @@ import { createModelBudget, MODEL_BUDGET_DEFAULTS } from '../../src/dshome/platf
 import { resolveRunLimits, resolveTaskBudget, TASK_RUN_DEFAULTS, TASK_BUDGET_DEFAULTS } from '../../src/dshome/platform/studio/execution/contract.mjs';
 
 test('task budget defaults are configurable and snapshot exposes task steps without currency',()=>{
-  assert.equal(MODEL_BUDGET_DEFAULTS.maxTaskStepsPerHour,30);
+  assert.equal(MODEL_BUDGET_DEFAULTS.maxTaskStepsPerHour,null);
   const budget=createModelBudget();
   const initial=budget.snapshot();
-  assert.equal(initial.limits.maxTaskStepsPerHour,30);
+  assert.equal(initial.limits.maxTaskStepsPerHour,null);
   assert.deepEqual(initial.used,{calls:0,makerSteps:0,taskSteps:0,tokens:0});
-  assert.deepEqual(initial.remaining,{calls:120,makerSteps:60,taskSteps:30,tokens:1_000_000});
+  assert.deepEqual(initial.remaining,{calls:null,makerSteps:null,taskSteps:null,tokens:null});
   assert.equal(Object.hasOwn(initial.used,'cost'),false);
   assert.equal(JSON.stringify(initial).match(/cost|price|currency|费用|金额/i),null);
   const custom=createModelBudget({maxTaskStepsPerHour:2,maxCallsPerHour:3});

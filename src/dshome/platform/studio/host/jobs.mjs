@@ -5,7 +5,7 @@ import { amendDraft, clean, checkedDraft, draftOf, fromSource, localDraft, refre
 import { aggregateUsage } from '../../ai/usage.mjs';
 import { createModelBudget } from '../engine/budget.mjs';
 
-const timeout = 600_000, expiry = 1_800_000;
+const timeout = null, expiry = null;
 const leaseMs = 300_000;
 const background = new Set(['start','refresh','bind']);
 const inactive = job => ['failed','stopped','committed'].includes(job.status);
@@ -173,7 +173,7 @@ async function make(job, ports, load, budget, taskTimeout) {
   delete job.resumeSeed;
   const output = await ports.make({prompt:job.transcript, provider:r.provider, model:r.model, signal,
     onProgress, onUsage, budget, source:job.source, draft:previous && structuredClone(previous),
-    timeoutMs:taskTimeout, ...(seed ? { seedDefinition:structuredClone(seed), resuming:true } : {}),
+    timeoutMs:taskTimeout, maxSteps:null, ...(seed ? { seedDefinition:structuredClone(seed), resuming:true } : {}),
     onDraft:def => { if (def && typeof def === 'object') job.savedDefinition = structuredClone(def); }});
   assertLive(job);
   if (output.kind === 'question') {
@@ -211,7 +211,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     const job = { jobId:randomUUID(), status:'running', revision:1, input:r, events:[],
       boardId:r.id, baseRevision:r.expectedRevision,
       modelJob: ['start','refresh','revise'].includes(r.action),
-      expiresAt:now + taskExpiry, turnUntil:Infinity,
+      expiresAt:taskExpiry === null ? Infinity : now + taskExpiry, turnUntil:Infinity,
       leaseUntil:background.has(r.action) ? now + leaseMs : Infinity,
       peer, owner, controller:new AbortController() };
     job.disconnect = () => {
@@ -222,8 +222,8 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     peer?.addEventListener('abort', job.disconnect, {once:true});
     job.monitor = setInterval(() => { sweepJob(job); }, 1000);
     job.monitor.unref?.();
-    job.expiry = setTimeout(() => { sweepJob(job); }, taskExpiry);
-    job.expiry.unref?.();
+    job.expiry = taskExpiry === null ? null : setTimeout(() => { sweepJob(job); }, taskExpiry);
+    if (job.expiry) job.expiry.unref?.();
     jobs.set(job.jobId, job);
     return job;
   }
@@ -252,9 +252,9 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
     job.status = 'running';
     delete job.errorCode;
     log(job, r.action === 'start' ? '准备独立制作任务。' : '准备核对项目来源。');
-    job.turnUntil = Date.now() + taskTimeout;
-    const timer = setTimeout(() => { if (!inactive(job)) end(job, 'failed', '制作超时，任务已取消。'); }, taskTimeout);
-    timer.unref?.();
+    job.turnUntil = taskTimeout === null ? Infinity : Date.now() + taskTimeout;
+    const timer = taskTimeout === null ? null : setTimeout(() => { if (!inactive(job)) end(job, 'failed', '制作超时，任务已取消。'); }, taskTimeout);
+    if (timer) timer.unref?.();
     job.timer = timer;
     const load = (id, version) => ports.load(id, version, () => active(job));
     const task = make(job, ports, load, budget, taskTimeout).catch(e => {
@@ -262,7 +262,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       const mapped = e?.code === 'AGENT_TIMEOUT'
         ? problem('TIMEOUT', '制作超时，任务已取消。')
         : e?.code === 'AGENT_OVER_BUDGET'
-        ? problem('OVER_BUDGET', '模型调用预算已耗尽，已停止且不会自动重试。 [WH-A-BUDGET]')
+        ? problem('OVER_BUDGET', '模型调用预算已耗尽（达到已配置的调用或 token 配额），未自动重试。 [WH-A-BUDGET]')
         : e?.code === 'AGENT_CAPACITY'
           ? problem('CAPACITY', '当前模型调用并发已达上限，已停止且不会自动重试。 [WH-A-CAPACITY]')
           : agentFailure(e) ?? failure(e);

@@ -713,8 +713,8 @@ export function createOperations(ports, options = {}, sharedBudget) {
     const authorized = () => !disposed && access.authorized();
     check(authorized(), 'CANCELLED');
     const hostLimits = budget.snapshot().limits;
-    check(r.budget.maxCalls <= hostLimits.maxCallsPerHour, 'OVER_BUDGET', '触发器预算不能超过 Host 的调用上限。');
-    check(r.budget.maxTokens <= hostLimits.maxTokensPerHour, 'OVER_BUDGET', '触发器预算不能超过 Host 的 token 上限。');
+    check(hostLimits.maxCallsPerHour === null || r.budget.maxCalls <= hostLimits.maxCallsPerHour, 'OVER_BUDGET', '触发器预算不能超过 Host 的调用上限。');
+    check(hostLimits.maxTokensPerHour === null || r.budget.maxTokens <= hostLimits.maxTokensPerHour, 'OVER_BUDGET', '触发器预算不能超过 Host 的 token 上限。');
     const firstBoard = await readBoard(r.id, r.expectedRevision, authorized);
     triggerOf(firstBoard, r.trigger);
     if (typeof ports.authorizeModel !== 'function') throw problem('UNAVAILABLE', '当前环境缺少模型服务。');

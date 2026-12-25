@@ -579,15 +579,16 @@ test('step cap without staging any card this turn keeps original generic pause p
   assert.doesNotMatch(lastAssistant.text, /无需回复「继续」/);
 });
 
-test('default assistant per-turn step limit is relaxed to 16 while hourly/session guards stay intact', async t => {
+test('default assistant step and token quotas are null (unlimited) while explicit limits still enforce', async t => {
   const steps = Array.from({ length: 9 }, (_, i) => ({ calls: [{ id: `t${i}`, name: 'wb_overview', args: {} }] })).concat([{ text: '十步完成并正常总结。' }]);
   const llm = scriptedLlm(steps);
   const h = await createHostHarness(t, { definition: novelDef(), data: seedData(), assistant: { llm, authorizeModel: async () => {} } });
   const peer = peerOf();
   const opened = await runStudio(h, { action: 'assistantOpen', boardId: h.board.id, ...route }, peer);
-  assert.equal(opened.limits.maxStepsPerTurn, 16, 'default per-turn model step cap is 16');
-  assert.equal(opened.limits.maxStepsPerHour, 120, 'hourly step budget unchanged');
-  assert.equal(opened.limits.maxSessionTokens, 300000, 'session token budget unchanged');
+  assert.equal(opened.limits.maxStepsPerTurn, null, 'default per-turn model step limit is null (unlimited)');
+  assert.equal(opened.limits.maxStepsPerHour, null, 'default hourly step limit is null (unlimited)');
+  assert.equal(opened.limits.maxTokensPerHour, null, 'default hourly token limit is null (unlimited)');
+  assert.equal(opened.limits.maxSessionTokens, null, 'default session token limit is null (unlimited)');
 
   const sid = opened.sessionId;
   await runStudio(h, { action: 'assistantSend', sessionId: sid, text: '连续多步查看后再总结' }, peer);

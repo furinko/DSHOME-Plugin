@@ -257,7 +257,7 @@ test('operations record usage in the run snapshot, usage event, bounded list and
   assert.equal(list.budget.used.calls, 1);
   assert.equal(list.budget.used.tokens, 24);
   assert.equal(list.budget.limits.maxCallsPerHour, MODEL_BUDGET_DEFAULTS.maxCallsPerHour);
-  assert.equal(list.budget.remaining.calls, MODEL_BUDGET_DEFAULTS.maxCallsPerHour - 1);
+  assert.equal(list.budget.remaining.calls, null, 'remaining.calls is null when maxCallsPerHour is unlimited');
 
   fake.setUsage(null);
   const second = await host.run(operationStart({ ...probe, inputRow: 'T2' }, board));

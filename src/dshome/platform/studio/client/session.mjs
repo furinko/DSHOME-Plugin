@@ -285,7 +285,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         set({ busy: '', expired: true, stale: true, stalled: true, issue: { code: 'Expired' } });
       } finally { if (lease === ctrl) lease = undefined; }
     }
-    function accept(job, reply) {
+    function accept(job, reply, keepReplies = false) {
       clearPoll();
       const { status, revision, jobId } = job;
       if (!jobId || (s.job && (s.job.jobId !== jobId || s.job.revision > revision))) throw Error('STALE');
@@ -293,9 +293,8 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       else if (!heartbeat && ['create', 'refresh', 'bind'].includes(s.page)) heartbeat = setInterval(renew, renewMs);
       const patch = { job, amendment: null, form: { ...s.form, reply: '' }, issue: null, trial: null, resolutions: {}, stalled: false, checking: false };
       if (s.page === 'create') {
-        // Local reference only. Never merge old replies into a fresh request or
-        // retain the failed draft, a revoked ticket or a grant in the record.
-        patch.replies = reply ? [...s.replies, reply] : s.job ? s.replies : [];
+        // Local reference only; fresh starts reset it unless continuing a saved draft.
+        patch.replies = reply ? [...s.replies, reply] : keepReplies ? s.replies : s.job ? s.replies : [];
         patch.lastFailure = status === 'failed'
           ? { error: job.error, ...(job.errorCode !== undefined ? { code: job.errorCode } : {}), events: job.events ?? [], replies: patch.replies }
           : null;
@@ -584,16 +583,20 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         if (!model.provider || !model.model) { fail({ code: 'NO_MODEL', message: '请先选择模型。' }); return; }
         const root = typeof s.form.root === 'string' ? s.form.root.trim() : '';
         const fallbackPrompt = '继续完成这份草案尚未完成的修改：保留已正确应用的改动，只补全未完成部分并校验提交预览。';
-        const prompt = String(s.form.prompt || '').trim() || fallbackPrompt;
+        const basePrompt = String(s.form.prompt || '').trim() || fallbackPrompt;
+        const priorReplies = Array.isArray(s.lastFailure?.replies) && s.lastFailure.replies.length ? [...s.lastFailure.replies] : (Array.isArray(s.replies) ? [...s.replies] : []);
+        const lastReply = typeof priorReplies.at(-1) === 'string' ? priorReplies.at(-1).trim() : '';
+        const combined = lastReply && !basePrompt.includes(lastReply) ? `${basePrompt}\n补充要求：${lastReply}` : basePrompt;
+        const prompt = combined.length <= 4000 ? combined : combined.slice(0, 4000);
         const request = {
-          action: 'start', prompt: prompt.length <= 4000 ? prompt : prompt.slice(0, 4000),
+          action: 'start', prompt,
           provider: model.provider, model: model.model, consent: true,
           ...(root ? { root } : {}),
           ...(s.board ? { id: s.board.id, expectedRevision: s.board.revision } : s.form.project?.trim() ? { project: s.form.project.trim() } : {}),
           retryOf: s.job.jobId,
         };
-        fresh({ job: null, lastFailure: null, stale: false, expired: false, issue: null, notice: '', trial: null, resolutions: {} });
-        return call(request, job => accept(job, prompt), false);
+        fresh({ job: null, lastFailure: null, stale: false, expired: false, issue: null, notice: '', trial: null, resolutions: {}, replies: priorReplies });
+        return call(request, job => accept(job, undefined, true), false);
       },
       dispose() {
         closed = true;

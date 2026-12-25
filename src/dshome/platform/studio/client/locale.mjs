@@ -29,7 +29,7 @@ const agentStageEn = {
   'WH-A-HEADER': 'Unexpected model request declaration.',
   'WH-A-TOOL': 'Unexpected tool call or result.',
   'WH-A-REPLY': 'Incomplete model response.',
-  'WH-A-BUDGET': 'Model-call budget or concurrency limit reached.',
+  'WH-A-BUDGET': 'Hourly model token budget exhausted (incl. cache tokens).',
   'WH-A-CAPACITY': 'Model-call concurrency limit reached.',
   'WH-A-STOP': 'Cancelled or timed out.',
   'WH-A-DISPOSE': 'Could not release the isolated session.',
@@ -51,9 +51,10 @@ const labels = {
   LimitReason: ['助手用尽了本轮的步骤或工具调用次数（最多 24 步、64 次工具调用），未能提交可用草案。可缩小范围，例如只指定一张表和一个目标。', 'The assistant ran out of steps or tool calls (up to 24 steps and 64 calls per round) before submitting a usable draft. Consider narrowing the request to one table and one goal.'],
   StepReason: ['制作步骤顺序异常，任务已停止。', 'The task stopped because the steps were out of sequence.'],
   Ended: ['本次任务已结束，未提交的草案无法恢复。不会自动重试；新任务需重新核对并授权。', 'This task has ended. Unsubmitted drafts cannot be recovered. No automatic retries. A new task requires review and authorization.'],
+  EndedRecoverable: ['已保留中断前通过校验的合法草案快照，可点击下方「基于当前草案继续修改」继续（会自动带上最近一次补充说明）；不会自动重试，也不会自动写入正式数据。', 'A valid draft snapshot from before the interruption is saved. Click Continue from saved draft below to resume (automatically includes your latest note). No automatic retries and nothing is written automatically.'],
   PreviousRun: ['上次未完成的制作记录', 'Previous incomplete task'],
   RecordScope: ['失败记录仅在当前标签内供参考。关闭标签或开始下一次制作后，记录将清除。', 'This failure record is only available in this tab. Closing the tab or starting the next task clears it.'],
-  PreviousReplies: ['已发送的补充内容（仅供参考，不会自动带入新任务）', 'Previous replies (for reference only, not included in a new task)'],
+  PreviousReplies: ['已发送的补充内容（点「基于当前草案继续修改」会自动带上最近一次；全新发起不带入）', 'Previous replies (Continue from saved draft includes the latest one; starting a brand-new task does not)'],
   Lease: ['单轮最多 5 分钟，草案最多保留 30 分钟。切换标签或返回聊天不会停止任务；如需撤权，请主动停止。', 'Each turn lasts up to 5 minutes, drafts up to 30 minutes. Switching tabs or returning to chat does not stop the task. Stop explicitly to revoke access.'],
   ExpiredDraft: ['草案已失效，请返回修改，重新发起。', 'Draft expired. Return to the form and start again.'],
   Create: ['制作工作台', 'Create a workbench'], Blank: ['手工设计', 'Design manually'], Edit: ['修改设计', 'Edit design'],
@@ -238,7 +239,7 @@ const labels = {
   OpsBudget: ['模型调用预算', 'Model-call budget'],
   OpsBudgetCalls: ['调用', 'Calls'],
   OpsBudgetMakerSteps: ['制作步数', 'Maker steps'],
-  OpsBudgetTokens: ['token', 'tokens'],
+  OpsBudgetTokens: ['token', 'tokens'], OpsBudgetTokensInclCache: ['token(含缓存读)', 'tokens (incl. cache)'], OpsUnlimited: ['不限', 'Unlimited'],
   OpsBudgetUsed: ['已用', 'Used'],
   OpsBudgetRemaining: ['剩余', 'Remaining'],
   OpsBudgetReserved: ['预留', 'Reserved'],
@@ -526,7 +527,12 @@ export function failureReason(t, error) {
   const stage = preflightStage({ message: error });
   if (stage === 'WH-A-LIMIT') return `${t('LimitReason')} [${stage}]`;
   if (stage === 'WH-A-STEP') return `${t('StepReason')} [${stage}]`;
-  if (stage === 'WH-A-BUDGET') return `${t('WH-A-BUDGET')} [${stage}]`;
+  if (stage === 'WH-A-BUDGET') {
+    let specific = String(error ?? '').trim();
+    const tag = ' [WH-A-BUDGET]';
+    if (specific.endsWith(tag)) specific = specific.slice(0, -tag.length).trim();
+    return `${specific || t('WH-A-BUDGET')} [${stage}]`;
+  }
   if (stage === 'WH-A-CAPACITY') return `${t('WH-A-CAPACITY')} [${stage}]`;
   if (stage === 'WH-A-TOOL-INCOMPLETE') return `${t('WH-A-TOOL-INCOMPLETE')} [${stage}]`;
   return error;

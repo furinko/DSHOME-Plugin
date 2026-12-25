@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { transientData } from '../../src/dshome/platform/studio/agent/session.mjs';
 import { preflightAgent, runAgent } from '../../src/dshome/platform/studio/agent/index.mjs';
+import { runMaker } from '../../src/dshome/platform/studio/maker/index.mjs';
 import { createUserMessage, defineTool, withKernel, route } from '../studio-hostproof/kernel.mjs';
 
 const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
@@ -248,3 +249,44 @@ await withKernel((_, n) => n === 1
   await assertRetired(ctx, events, logs);
   console.log('PASS: rc.5 real AgentLoop failing tool progress carries error detail');
 });
+
+// Maker with explicit maxSteps:null and timeoutMs:null runs past the default 24
+// step / 64 tool ceilings through the real AgentLoop and delivers via submit.
+{
+  const baseDef = {
+    version: 3, name: 'Electron无上限基础台',
+    tables: [{ key: 't', label: '表', primary: 'k', fields: [{ key: 'k', label: '键', type: 'text' }] }],
+    views: [{ key: 'v', title: '视图', kind: 'table', table: 't' }],
+  };
+  const callTool = (id, name, args) => ({ type: 'tool-call', id, name, arguments: JSON.stringify(args) });
+  await withKernel((options, n) => {
+    if (n === 1) return [callTool('u1', 'workbench_define', { definition: baseDef })];
+    if (n >= 2 && n <= 28) {
+      if (n === 28) {
+        const toolMessages = options.messages.filter(m => m.role === 'tool');
+        assert.ok(toolMessages.length >= 3);
+        const lastReceipt = JSON.parse(toolMessages.at(-1).content[0].text);
+        assert.equal(lastReceipt.ok, true);
+        assert.equal(lastReceipt.budget.unlimited, true);
+        assert.equal(lastReceipt.budget.maxSteps, null);
+        assert.equal(lastReceipt.budget.remainingSteps, null);
+        assert.equal(lastReceipt.budget.callsLeft, null);
+        assert.match(lastReceipt.next, /全部完成则 workbench_submit/);
+      }
+      return [0, 1, 2].map(i => callTool('u' + n + '_' + i, 'workbench_inspect', { part: 'guide', limit: 100 }));
+    }
+    if (n === 29) return [callTool('u29', 'workbench_patch', { changes: [{ op: 'replace', path: '/name', value: 'Electron无上限完成台' }] })];
+    if (n === 30) return [callTool('u30', 'workbench_validate', {})];
+    if (n === 31) return [callTool('u31', 'workbench_submit', {})];
+    return { type: 'text', text: '已提交预览' };
+  }, async ({ ctx, requests, events, logs }) => {
+    const result = await runMaker(ctx, { ...route, prompt: '长链路无上限制作探针', maxSteps: null, timeoutMs: null });
+    assert.equal(result.kind, 'draft');
+    assert.equal(result.draft.definition.name, 'Electron无上限完成台');
+    assert.equal(requests.length, 32);
+    const results = events.filter(e => e.event.type === 'tool/result' && !e.event.data.message.isError);
+    assert.equal(results.length, 1 + 27 * 3 + 1 + 1 + 1, 'all 85 tool calls beyond 24-step/64-call limits executed');
+    await assertRetired(ctx, events, logs);
+    console.log('PASS: rc.5 runMaker maxSteps:null timeoutMs:null runs 31 model steps / 85 tools and submits validated draft');
+  });
+}

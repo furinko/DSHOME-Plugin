@@ -14,7 +14,7 @@
 - LLM 层捕获 provider 上报的 `inputTokens/outputTokens/totalTokens/cacheReadTokens/cacheWriteTokens/reasoningTokens`，不保留推理正文或原始异常细节。缺失或非法 usage 归为 `{available:false}`，不编造数字。
 - 已经上报合法 usage 后，即便随后发生错误、中止、超时、空正文或后循环完整性校验失败，也保留 usage 并按实际用量结算调用与 token，不把它当零用量退款。
 - `reasoningTokens` 按 DSH `TokenUsage` 语义属于 `outputTokens` 的子集，不重复相加。正的 `totalTokens` 为权威值；否则按 `inputTokens + cacheReadTokens + cacheWriteTokens + max(outputTokens, reasoningTokens)` 计算已知下界；缺 `outputTokens` 时使用 `reasoningTokens` 作为输出侧下界。
-- 默认预算：`maxCallsPerHour:120`、`maxMakerStepsPerHour:60`、`maxTokensPerHour:1000000`、`maxTokensPerCall:16384`、`maxActiveCalls:4`。可配置但只接受已知键的安全整数；客户端请求不能修改或绕过。
+- 默认预算：四项小时配额 `maxCallsPerHour`、`maxMakerStepsPerHour`、`maxTaskStepsPerHour`、`maxTokensPerHour` 默认均为 `null`（无上限，不自动 `OVER_BUDGET`），`maxTokensPerCall:16384`、`maxActiveCalls:4`（并发上限保留）。四项小时配额接受 `null`（无上限，`remaining` 对应为 `null`，UI 显示「不限」）、`0`（禁用该池，仍抛 `OVER_BUDGET`）或正整数（有限上限）；其余两键只接受正整数。客户端请求不能修改或绕过 Host 预算；用量 `used` 照常累计展示。
 - 每次真实模型调用前在同一同步临界段预留调用/步数与 token；开始调用时占用并发名额。并发达上限（`CAPACITY`）或预算不足（`OVER_BUDGET`）时不触达 provider。未开始调用的失败/取消退还预扣；已开始但结果未知或异常时按可核实的 usage 结算，不自动重试。
 - 手动作业、批量作业、触发器与制作助手共用同一 Host 级预算。不展示虚构费用，只显示 token、调用次数与预留。
 
@@ -32,7 +32,7 @@
   - `{type:'edit', field, to?}`：`field` 必须为同表可写原始字段，给出 `to` 时须满足字段类型与范围；
   - `{type:'interval', seconds}`：`60–3600` 的整数秒，不含字段/目标值。
 - 每条 trigger 绑定一个同表 operation，最多 16 条，key 唯一。未知字段、`manual` 类型、凭据、模型、脚本、URL 均拒绝；`approval` 只允许 `required`。
-- 武装接口 `triggerArm {id, expectedRevision, trigger, provider, model, consent:true, budget:{maxCalls, maxTokens}}` 仅 owner 可用，需有效路线与正整数预算且不超过 Host 上限。武装不调用模型、不改 Board，不持久化。
+- 武装接口 `triggerArm {id, expectedRevision, trigger, provider, model, consent:true, budget:{maxCalls, maxTokens}}` 仅 owner 可用，需有效路线与正整数预算且不超过 Host 上限（Host 对应小时上限为 `null` 无上限时不做上限比较，Host 显式配置数值上限时触发器预算仍不得超过它）。武装不调用模型、不改 Board，不持久化。
 - 每个武装绑定当前连接 peer，权限、归档/删除、重载或重启使其失效；不同 peer 对同一 trigger 各自持有武装时，同一已发布提交在 Host 级至多入队一次。
 - `edit` 只在 store 真正发布新修订时检查，且只检查实际触及该字段的提交；幂等重放、历史读取、旧修订提交、未命中或无关字段不触发。武装前已经提交的旧修订也不会在之后触发。
 - `interval` 到期重新读取当前未归档 Board，核对定义未变后仅对满足条件且无活跃运行的记录在预算内入队；最小 60 秒，同一 tick 不重复。

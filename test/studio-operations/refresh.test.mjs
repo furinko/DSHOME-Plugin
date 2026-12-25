@@ -338,7 +338,7 @@ test('D1: unchanged polls send no extra reads; running→proposed auto-updates b
   assert.match(text, /待审提案/);
   assert.match(text, /合计 15/);
   assert.match(text, /调用 2\/5/);
-  assert.match(text, /token 115\/1000/);
+  assert.match(text, /token\(含缓存读\) 115\/1000/);
   assert.match(text, /预留 0 · 并发中 0/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 15\/5000 · 剩余 4985/);
   assert.match(text, /待审提案 · 1/);
@@ -407,7 +407,7 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   const { runtime, calls, session } = await mountOperations(t, { board, handler: host.handler });
   await flush(runtime);
   assert.equal(count(calls, 'operationList'), 1);
-  assert.match(runtime.text(), /调用 0\/5 · 剩余 5 · 制作步数 0\/3 · token 0\/1000/);
+  assert.match(runtime.text(), /调用 0\/5 · 剩余 5 · 制作步数 0\/3 · token\(含缓存读\) 0\/1000/);
 
   // Start a manual run: the reserved Host budget appears automatically.
   runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
@@ -437,7 +437,7 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   text = runtime.text();
   assert.match(text, /待审提案/);
   assert.match(text, /调用 1\/5/);
-  assert.match(text, /token 15\/1000/);
+  assert.match(text, /token\(含缓存读\) 15\/1000/);
   assert.match(text, /待审提案 · 1/);
 
   // Confirm: pending drops to 0 and the Board moves to v2 without manual refresh.
@@ -496,7 +496,7 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   assert.match(text, /失败/);
   assert.match(text, /OVER_BUDGET/);
   assert.match(text, /调用 2\/5/);
-  assert.match(text, /token 18\/1000/);
+  assert.match(text, /token\(含缓存读\) 18\/1000/);
   assert.match(text, /预留 0 · 并发中 0/);
 
   // Only the user's explicit actions were writes; status refresh stayed read-only.
@@ -555,7 +555,7 @@ test('D1: edit trigger submission and OVER_BUDGET skip auto-refresh on Board rev
   text = runtime.text();
   assert.match(text, /合计 12/);
   assert.match(text, /调用 1\/5/);
-  assert.match(text, /token 12\/1000/);
+  assert.match(text, /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.match(text, /待审提案 · 1/);
 
@@ -646,7 +646,7 @@ test('D1+D2: armed interval nextAt schedules one refresh per Host tick; CAPACITY
   assert.match(text, /待审提案/);
   assert.match(text, /合计 12/);
   assert.match(text, /调用 1\/5/);
-  assert.match(text, /token 12\/1000/);
+  assert.match(text, /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.match(text, /待审提案 · 1/);
   const afterSettle = listOf(calls).length;
@@ -678,7 +678,7 @@ test('D1+D2: armed interval nextAt schedules one refresh per Host tick; CAPACITY
   assert.match(text, /未武装/);
   assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
   assert.match(text, /调用 1\/5/);
-  assert.match(text, /token 12\/1000/);
+  assert.match(text, /token\(含缓存读\) 12\/1000/);
   const afterDisarm = listOf(calls).length;
   t.mock.timers.tick(200_000); await flush(runtime);
   assert.equal(listOf(calls).length, afterDisarm, 'disarmed panel sends no timers or polls');
@@ -1018,7 +1018,7 @@ test('D1: a late manual refresh response never overwrites a newer automatic reco
   assert.match(text, /触发运行 · after_subject/);
   assert.match(text, /待审提案 · 1/);
   assert.match(text, /调用 1\/5/);
-  assert.match(text, /token 12\/1000/);
+  assert.match(text, /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.ok(runtime.button('确认写回'));
   assert.equal(runtime.button('刷新运行').props.disabled, false, 'superseded manual refresh releases busy');
@@ -1075,7 +1075,7 @@ test('D1: atomic triggerStatus.runs snapshot wins over a stale operationList run
   assert.match(text, /触发运行 · after_subject/);
   assert.match(text, /待审提案 · 1/);
   assert.match(text, /调用 1\/5/);
-  assert.match(text, /token 12\/1000/);
+  assert.match(text, /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.ok(runtime.button('确认写回'));
   assert.equal(listCalls, 1, 'atomic status read needs no consistency follow-up');

@@ -36,11 +36,13 @@ export function usageText(t, usage) {
 }
 export function budgetText(t, budget) {
   if (!budget?.limits || !budget?.used || !budget?.remaining) return '';
+  const fmt = v => (v === null || v === undefined ? t('OpsUnlimited') : v);
   const reserved = budget.reserved?.tokens ?? 0;
-  const taskSteps = Number.isSafeInteger(budget.used.taskSteps) && Number.isSafeInteger(budget.limits.maxTaskStepsPerHour)
-    ? ` · ${t('OpsBudgetTaskSteps')} ${budget.used.taskSteps}/${budget.limits.maxTaskStepsPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.taskSteps ?? '—'}`
+  const showTaskSteps = Number.isSafeInteger(budget.used.taskSteps) && (budget.limits.maxTaskStepsPerHour === null || Number.isSafeInteger(budget.limits.maxTaskStepsPerHour));
+  const taskSteps = showTaskSteps
+    ? ` · ${t('OpsBudgetTaskSteps')} ${budget.used.taskSteps}/${fmt(budget.limits.maxTaskStepsPerHour)} · ${t('OpsBudgetRemaining')} ${fmt(budget.remaining.taskSteps)}`
     : '';
-  return `${t('OpsBudget')}: ${t('OpsBudgetCalls')} ${budget.used.calls}/${budget.limits.maxCallsPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.calls} · ${t('OpsBudgetMakerSteps')} ${budget.used.makerSteps}/${budget.limits.maxMakerStepsPerHour} · ${t('OpsBudgetTokens')} ${budget.used.tokens}/${budget.limits.maxTokensPerHour} · ${t('OpsBudgetRemaining')} ${budget.remaining.tokens} · ${t('OpsBudgetReserved')} ${reserved} · ${t('OpsBudgetActive')} ${budget.activeCalls ?? 0}${taskSteps}`;
+  return `${t('OpsBudget')}: ${t('OpsBudgetCalls')} ${budget.used.calls}/${fmt(budget.limits.maxCallsPerHour)} · ${t('OpsBudgetRemaining')} ${fmt(budget.remaining.calls)} · ${t('OpsBudgetMakerSteps')} ${budget.used.makerSteps}/${fmt(budget.limits.maxMakerStepsPerHour)} · ${t('OpsBudgetTokensInclCache')} ${budget.used.tokens}/${fmt(budget.limits.maxTokensPerHour)} · ${t('OpsBudgetRemaining')} ${fmt(budget.remaining.tokens)} · ${t('OpsBudgetReserved')} ${reserved} · ${t('OpsBudgetActive')} ${budget.activeCalls ?? 0}${taskSteps}`;
 }
 function mergeRun(runs, run) {
   if (!run || typeof run.runId !== 'string') return runs;
