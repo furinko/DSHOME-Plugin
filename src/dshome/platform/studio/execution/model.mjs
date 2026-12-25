@@ -340,6 +340,9 @@ export function normalizeStatusesAfterReopen(ledger, { now = Date.now } = {}) {
       task.pauseReason = 'restart';
       delete task.activeRunId;
       task.updatedAt = at;
+    } else if (interrupted && own(task, 'activeRunId')) {
+      delete task.activeRunId;
+      task.updatedAt = at;
     }
   }
   return ledger;

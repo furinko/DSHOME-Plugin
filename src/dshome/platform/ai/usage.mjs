@@ -5,6 +5,7 @@ const FIELDS = Object.freeze([
   'inputTokens', 'outputTokens', 'totalTokens',
   'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens',
 ]);
+export const USAGE_FIELDS = FIELDS;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
 export function normalizeUsage(raw) {

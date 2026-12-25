@@ -57,8 +57,9 @@ async function bundle(source, face, pluginVersion) {
         continue;
       }
       const shared = ['engine', 'portable'].includes(area) || (area === 'canvas' && file === 'index') ||
-        (area === 'store' && file === 'resolve') || (area === 'scenarios' && file === 'model') || (area === 'binding' && file === 'tables');
-      const allowed = client ? ['client', 'views', 'editor', 'canvas', 'scenarios'] : ['host', 'agent', 'maker', 'sources', 'store'];
+        (area === 'store' && file === 'resolve') || (area === 'scenarios' && file === 'model') || (area === 'binding' && file === 'tables') ||
+        (area === 'execution' && ['contract', 'model'].includes(file));
+      const allowed = client ? ['client', 'views', 'editor', 'canvas', 'scenarios'] : ['host', 'agent', 'maker', 'sources', 'store', 'execution'];
       if (!shared && !allowed.includes(area) && !(area === 'binding' && file === face)) throw Error(`未授权的 ${face} 输入：${input}`);
       const builtins = client || shared || area === 'binding' ? [] : area === 'sources' ?
         ['node:crypto', 'node:fs', 'node:fs/promises', 'node:path', 'node:zlib'] : ['node:crypto'];
