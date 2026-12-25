@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { preflightAgent, runAgent } from '../../src/dshome/platform/studio/agent/index.mjs';
+import { preflightAgent, runAgent, runTaskAgent } from '../../src/dshome/platform/studio/agent/index.mjs';
 import { AGENT_STAGES } from '../../src/dshome/platform/studio/agent/stages.mjs';
 import { transientData } from '../../src/dshome/platform/studio/agent/session.mjs';
+import { createModelBudget } from '../../src/dshome/platform/studio/engine/budget.mjs';
 
 const route = {provider:'offline',model:'scripted'};
 const options = {...route, prompt:'create', tools:[]};
@@ -37,7 +38,9 @@ function host(overrides = {}) {
     },
     refreshContext(value) {return overrides.refreshed ?? value;},
   } };
-  const services = { sessionData:{getState(){},getStates(){}}, agents:{
+  const services = { sessionData:{getState(){},getStates(){}},
+    sessionTitle:{rename(session,title){state.title=title;}},
+    agents:{
     async createFromData(data, request) {
       state.data = data;
       state.request = request;
@@ -59,7 +62,7 @@ function host(overrides = {}) {
           if (request.signal.aborted) return;
           state.calls++;
           const message = {role:'assistant',source:{kind:'model',...route},content:[text('one'),{type:'reasoning',text:'hidden'},text('two')]};
-          const reply = {...pos,message,...overrides.reply};
+          const reply = {...pos,message,...(overrides.usage ? {usage:overrides.usage} : {}),...overrides.reply};
           if (overrides.drive) return overrides.drive({agent,reply,emit,request,state});
           state.hooks['session/event']({id:'foreign'}, {type:'turn/end',data:{turn:12}});
           emit('assistant/message',reply);
@@ -78,8 +81,10 @@ function host(overrides = {}) {
     },
   }};
   const ctx = {get:key=>services[key]};
-  return {state,probe:()=>preflightAgent(ctx,{...route,tools:[tool]}),
-    run:(opts={})=>runAgent(ctx,{...options,onProgress:e=>state.progress.push(e),...opts})};
+  return {state,ctx,probe:()=>preflightAgent(ctx,{...route,tools:[tool]}),
+    run:(opts={})=>runAgent(ctx,{...options,onProgress:e=>state.progress.push(e),...opts}),
+    runTask:(opts={})=>runTaskAgent(ctx,{...options,role:'TASK_ROLE',prompt:'run task',hasOutput:()=>false,
+      onProgress:e=>state.progress.push(e),...opts})};
 }
 
 test('preflight stops after system assembly and drains its temporary handle',async()=>{
@@ -259,4 +264,89 @@ test('timeout cancels and drains, not a race that leaves the agent running',asyn
   await assert.rejects(run({timeoutMs:15}),{code:'AGENT_TIMEOUT'});
   assert.equal(state.cancelled,1);
   assert.equal(state.disposed,1);
+});
+
+test('task adapter uses injected role, title, source and task budget without changing maker defaults',async()=>{
+  const {state,run,runTask}=host();
+  assert.equal(await run(),'onetwo');
+  assert.equal(state.title,'鲸鱼工作台制作');
+  assert.equal(state.section.text.startsWith('你是鲸鱼工作台制作助手'),true);
+  assert.equal(state.input.source.kind,'whale-studio');
+  const second=host();
+  assert.equal(await second.runTask({role:'只处理任务角色指令。',title:'合成任务',maxSteps:20,maxCalls:3,
+    onUsage:e=>second.state.progress.push(e)}),'onetwo');
+  assert.equal(second.state.section.text,'只处理任务角色指令。');
+  assert.equal(second.state.title,'合成任务');
+  assert.equal(second.state.input.source.kind,'whale-task');
+  assert.equal(second.state.request.agentOptions.provider,route.provider);
+  assert.deepEqual(second.state.progress.map(e=>e.type).slice(0,2),['started','step']);
+  assert.equal(second.state.progress[1].maxSteps,20);
+  assert.equal(second.state.progress[1].remainingSteps,19);
+});
+
+test('task adapter defaults to 16 steps/32 calls, permits raising only within hard caps',async()=>{
+  const {state,runTask}=host();
+  assert.equal(await runTask(),'onetwo');
+  assert.equal(state.progress.find(e=>e.type==='step').maxSteps,16);
+  const tooMany=host({drive({emit,reply}){
+    reply.message.content=Array.from({length:33},(_,i)=>({type:'tool-call',id:String(i),name:tool.name,arguments:'{}'}));
+    emit('assistant/message',reply);
+  }});
+  await assert.rejects(tooMany.runTask({tools:[tool]}),{code:'AGENT_LIMIT',stage:'WH-A-LIMIT'});
+  assert.equal(tooMany.state.progress.some(e=>e.type==='tool'),false);
+  const invalid=[];
+  for(const opts of [{maxSteps:25},{maxCalls:65},{maxCalls:0},{title:''},{title:'bad\ntitle'},{source:'bad source'},{budgetKind:'other'},{allowRetry:'yes'}]){
+    const h=host();
+    await assert.rejects(h.runTask(opts),{code:'AGENT_INPUT'});
+    assert.equal(h.state.data,undefined);
+    invalid.push(opts);
+  }
+  for(const opts of [{maxSteps:24},{maxCalls:64},{timeoutMs:300000}]){
+    const h=host();
+    assert.equal(await h.runTask({...opts,role:'valid'}),'onetwo');
+  }
+});
+
+test('task adapter accepts empty final text only after an output exists',async()=>{
+  const empty={role:'assistant',source:{kind:'model',...route},content:[text('')]};
+  const ok=host({reply:{message:empty}});
+  let produced=0;
+  assert.equal(await ok.runTask({hasOutput:()=>{produced++;return true;}}),'');
+  assert.equal(produced,1);
+  const missing=host({reply:{message:empty}});
+  await assert.rejects(missing.runTask({hasOutput:()=>false}),{code:'AGENT_FAILED'});
+  const missingHook=host();
+  await assert.rejects(runTaskAgent(missingHook.ctx,{...route,role:'TASK_ROLE',prompt:'run task',tools:[]}),{code:'AGENT_INPUT'});
+  const nonempty=host();
+  assert.equal(await nonempty.runTask({hasOutput:()=>false}),'onetwo');
+  const throws=host({reply:{message:empty}});
+  await assert.rejects(throws.runTask({hasOutput:()=>{throw Error('private');}}),{code:'AGENT_FAILED'});
+});
+
+test('task adapter refuses provider retry even when a retry hook would allow it',async()=>{
+  const budget=createModelBudget({maxCallsPerHour:4});
+  let decision='unset',attempts=0;
+  const {state,runTask}=host({drive:async({agent,emit,reply,state:s})=>{
+    attempts++;
+    decision=await s.hooks['agent/request-error']({agent,turn:1,step:1,provider:route.provider,model:route.model,
+      failure:{message:'rate',code:'RATE_LIMIT'},signal:new AbortController().signal},async()=>({kind:'retry'}));
+  }});
+  await assert.rejects(runTask({prompt:'retry task',budget}),{code:'AGENT_FAILED'});
+  assert.equal(decision,undefined);
+  assert.equal(attempts,1);
+  assert.equal(state.cancelled,1);
+  assert.deepEqual(budget.snapshot().used,{calls:0,makerSteps:0,taskSteps:0,tokens:0});
+});
+
+test('task adapter reserves task steps and forwards usage without touching maker steps',async()=>{
+  const budget=createModelBudget({maxCallsPerHour:4,maxTaskStepsPerHour:1});
+  const usage=[];
+  const h=host({usage:{inputTokens:5,outputTokens:2,totalTokens:7}});
+  assert.equal(await h.runTask({budget,onUsage:e=>usage.push(e)}),'onetwo');
+  assert.deepEqual(usage,[{step:1,usage:{available:true,inputTokens:5,outputTokens:2,totalTokens:7}}]);
+  const after=budget.snapshot();
+  assert.deepEqual([after.used.calls,after.used.makerSteps,after.used.taskSteps,after.used.tokens],[1,0,1,7]);
+  const blocked=host();
+  await assert.rejects(blocked.runTask({budget}),e=>e.code==='AGENT_OVER_BUDGET'&&e.stage==='WH-A-BUDGET');
+  assert.equal(blocked.state.calls,0);
 });

@@ -143,7 +143,7 @@ test('Host settles actual tokens and call count when a provider reports usage th
   assert.equal(JSON.stringify(failed).includes('SECRET'), false);
   assert.deepEqual(failed.diff, []);
   const list = await host.run({ action: 'operationList', id: board.id });
-  assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, tokens: 15 });
+  assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, taskSteps: 0, tokens: 15 });
   assert.deepEqual(list.budget.reserved, { tokens: 0 });
   // The failed call consumed both its call allowance and its tokens.
   await assert.rejects(host.run(operationStart(probe, board)), error => error.code === 'OVER_BUDGET');
@@ -199,7 +199,7 @@ test('Host charges the actual call and tokens when post-loop incomplete output f
     assert.ok(failed.events.some(item => item.status === 'usage' && item.usage.totalTokens === 15), mode);
     assert.deepEqual(failed.diff, [], mode);
     const list = await host.run({ action: 'operationList', id: board.id });
-    assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, tokens: 15 }, mode);
+    assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, taskSteps: 0, tokens: 15 }, mode);
     assert.deepEqual(list.budget.reserved, { tokens: 0 }, mode);
     // The failed call consumed both its call allowance and its tokens.
     await assert.rejects(host.run(operationStart(probe, board)), error => error.code === 'OVER_BUDGET', mode);
@@ -218,7 +218,7 @@ test('Host token budget settles reasoning as an output subset without double-cou
   assert.equal(proposed.status, 'proposed', JSON.stringify(proposed));
   assert.deepEqual(proposed.usage, { available: true, inputTokens: 10, outputTokens: 20, reasoningTokens: 8 });
   const list = await host.run({ action: 'operationList', id: board.id });
-  assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, tokens: 30 });
+  assert.deepEqual(list.budget.used, { calls: 1, makerSteps: 0, taskSteps: 0, tokens: 30 });
   assert.equal(list.budget.reserved.tokens, 0);
   assert.equal(list.budget.remaining.tokens, 70);
   assert.equal(calls.length, 1);
@@ -481,7 +481,7 @@ test('maker capacity rejection releases its pre-reserved slot, tokens and call c
     'the rejected attempt must not change budget state');
   held.release();
   const after = budget.snapshot();
-  assert.deepEqual(after.used, { calls: 0, makerSteps: 0, tokens: 0 });
+  assert.deepEqual(after.used, { calls: 0, makerSteps: 0, taskSteps: 0, tokens: 0 });
   assert.deepEqual(after.reserved, { tokens: 0 });
   assert.equal(after.activeCalls, 0);
   assert.equal(after.remaining.calls, 5);
