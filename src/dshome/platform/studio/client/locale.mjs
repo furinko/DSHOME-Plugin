@@ -309,7 +309,7 @@ const labels = {
   TaskBudgetTokens: ['token', 'tokens'],
   TaskBudgetRemaining: ['剩余', 'Remaining'],
   TaskBudgetUsed: ['已用', 'Used'],
-  TaskBudgetNote: ['每任务上限：%runs% 轮、%calls% 次调用、%tokens% tokens；单 Run 默认最多 %steps% 步/%runCalls% 调用/%runTokens% tokens/%timeoutSec% 秒，可由角色上限收紧。不显示货币金额。', 'Task caps: %runs% runs, %calls% calls and %tokens% tokens. A run defaults to at most %steps% steps/%runCalls% calls/%runTokens% tokens/%timeoutSec% s and can be tightened by role limits. No currency amounts are shown.'],
+  TaskBudgetNote: ['每任务上限：%runs% 轮、%calls% 次调用、%tokens% tokens；单 Run 默认最多 %steps% 步/%runcalls% 调用/%runtokens% tokens/%timeoutsec% 秒，可由角色上限收紧。不显示货币金额。', 'Task caps: %runs% runs, %calls% calls and %tokens% tokens. A run defaults to at most %steps% steps/%runcalls% calls/%runtokens% tokens/%timeoutsec% s and can be tightened by role limits. No currency amounts are shown.'],
   TasksStopAll: ['紧急停止', 'Emergency stop'],
   TaskStopAllConfirm: ['确认紧急停止', 'Confirm emergency stop'],
   TaskStopAllHint: ['会立即中止本板全部活动 Run、清空排队，并拒绝发起/继续/批准，直到解除停止；待审提案保留。', 'Immediately aborts every active run on this board, clears the queue and blocks start/resume/approve until the stop is lifted. Pending proposals are kept.'],

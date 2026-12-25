@@ -749,8 +749,8 @@ export function createTasks(React, ui, options = {}) {
       const budgetTextValue = format(t('TaskBudgetNote'), {
         runs: TASK_BUDGET_DEFAULTS.maxRuns, calls: TASK_BUDGET_DEFAULTS.maxCalls,
         tokens: TASK_BUDGET_DEFAULTS.maxTokens, steps: TASK_RUN_DEFAULTS.maxSteps,
-        runCalls: TASK_RUN_DEFAULTS.maxCalls, runTokens: TASK_RUN_DEFAULTS.maxTokensPerRun,
-        timeoutSec: Math.round(TASK_RUN_DEFAULTS.timeoutMs / 1000),
+        runcalls: TASK_RUN_DEFAULTS.maxCalls, runtokens: TASK_RUN_DEFAULTS.maxTokensPerRun,
+        timeoutsec: Math.round(TASK_RUN_DEFAULTS.timeoutMs / 1000),
       });
       return h('div', { className: 'wsc-card wsc-stack', role: 'group', 'aria-label': t('TasksStartTitle') },
         row(h('strong', null, t('TasksStartTitle')), h('div', { className: 'wsc-grow' }),
