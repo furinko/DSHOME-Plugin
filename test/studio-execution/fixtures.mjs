@@ -132,8 +132,9 @@ export function makeTask(overrides = {}) {
 }
 
 export function makeProposal(task, id = 'proposal-1', overrides = {}) {
+  const run = (task.runs ?? []).find(item => item.id === 'run-1') ?? (task.runs ?? [])[0];
   const base = {
-    id, taskId: task.id, runId: 'run-1', baseRevision: 1, status: 'pending', summary: '更新合同风险等级',
+    id, taskId: task.id, runId: run?.id ?? 'run-1', baseRevision: run?.baseRevision ?? 1, status: 'pending', summary: '更新合同风险等级',
     operations: [{ op: 'update', table: 'contracts', id: 'c1', field: 'risk_level', value: '中', actionType: 'edit' }],
     draftRefs: [], sourceLocators: [], createdAt: 1000, updatedAt: 1000,
   };

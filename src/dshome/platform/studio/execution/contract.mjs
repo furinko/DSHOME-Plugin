@@ -131,4 +131,3 @@ export function resolveTaskBudget(requested = {}) {
   }
   return freeze(result);
 }
-

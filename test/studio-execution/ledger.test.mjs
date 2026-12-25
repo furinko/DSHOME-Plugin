@@ -125,6 +125,7 @@ test('per-ledger quotas reject excess tasks, proposals and receipts; valid limit
   maxTask.proposals = [makeProposal(maxTask, 'p-1')];
   assert.doesNotThrow(() => validateBoardLedger({ ...ledger, tasks: [maxTask] }));
   const history = makeTask({ id: 'history', status: 'completed', runs: [] });
+  history.runs = [makeRun({ id: 'run-1', taskId: 'history', attempt: 1, status: 'completed', startedAt: 1000, endedAt: 1001 })];
   history.proposals = Array.from({ length: 9 }, (_, i) => makeProposal(history, `h-${i}`, {
     status: 'rejected', createdAt: 1000 + i, updatedAt: 1000 + i,
   }));
@@ -143,6 +144,7 @@ test('trimming keeps the newest 100 terminal tasks and never removes nonterminal
   assert.equal(tasks.length, 105, 'trim never mutates the input');
 
   const openOld = terminalTask('open-old', 'completed', 1);
+  openOld.runs = [terminalRun('open-old', 1, 'run-old')];
   openOld.proposals = [makeProposal(openOld, 'open-p', { runId: 'run-old' })];
   const withOpen = [...tasks, openOld];
   const kept = trimLedgerForCapacity({ ...ledger, tasks: withOpen });
@@ -186,6 +188,7 @@ test('per-task run/proposal quotas trim oldest terminal records and protect acti
   assert.equal(keptOpen.tasks[0].proposals[0].id, 'open-p');
 
   const historyTask = makeTask({ id: 'history-task', status: 'completed', runs: [] });
+  historyTask.runs = [terminalRun('history-task', 1, 'run-1')];
   historyTask.proposals = [
     ...Array.from({ length: 10 }, (_, i) => makeProposal(historyTask, `h-${i}`, { status: 'rejected', createdAt: 1000 + i, updatedAt: 1000 + i })),
     makeProposal(historyTask, 'open-h', { createdAt: 2000, updatedAt: 2000 }),
@@ -207,6 +210,50 @@ test('receipt FIFO keeps the newest 256 entries and adding a duplicate is reject
   assert.equal(keys.includes('req-4'), true);
   assert.equal(keys.includes('req-259'), true);
   assert.throws(() => addReceipt(ledger, 'req-259', receipt(999)), { code: 'DUPLICATE' });
+});
+
+test('proposal runId and baseRevision must match the owning task run; ghost references are rejected', () => {
+  const task = makeTask();
+  const ghost = makeProposal(task, 'ghost-run', { runId: 'no-such-run' });
+  assert.throws(() => validateProposalForTask(ghost, task), { code: 'REFERENCE' });
+  const drifted = makeProposal(task, 'drift', { baseRevision: 2 });
+  assert.throws(() => validateProposalForTask(drifted, task), { code: 'STALE' });
+  const ok = makeProposal(task, 'ok-run');
+  assert.doesNotThrow(() => validateProposalForTask(ok, task));
+});
+
+test('run steps may not exceed the run maxSteps; active Run and activeRunId are normalized consistently', () => {
+  const task = makeTask();
+  task.runs[0].maxSteps = 1;
+  task.runs[0].steps = [{ turn: 1, step: 2, startedAt: 1, status: 'running', toolCalls: [] }];
+  assert.throws(() => validateTask(task), error => error.code === 'INVALID' || error.code === 'LIMIT');
+  const fine = makeTask();
+  fine.runs[0].steps = [{ turn: 1, step: 1, startedAt: 1, status: 'completed', endedAt: 2, toolCalls: [] }];
+  assert.equal(validateTask(fine).runs[0].steps.length, 1);
+
+  const normalized = makeTask();
+  delete normalized.activeRunId;
+  assert.equal(validateTask(normalized).activeRunId, 'run-1');
+  assert.equal(Object.hasOwn(normalized, 'activeRunId'), false, 'validation never mutates its input');
+  const mismatch = makeTask({ activeRunId: 'run-1' });
+  mismatch.runs.push(makeRun({ id: 'run-2', taskId: 'task-1', attempt: 2, status: 'running' }));
+  assert.throws(() => validateTask(mismatch), { code: 'INVALID' });
+  const wrong = makeTask({ activeRunId: 'run-other' });
+  assert.throws(() => validateTask(wrong), { code: 'REFERENCE' });
+  const terminal = makeTask({ activeRunId: 'run-1' });
+  terminal.runs[0] = { ...terminal.runs[0], status: 'completed', endedAt: 1001 };
+  assert.throws(() => validateTask(terminal), { code: 'INVALID' });
+});
+
+test('adding a receipt at capacity always keeps the new receipt and evicts an existing oldest entry', () => {
+  let ledger = createBoardLedger({ boardId: BOARD_ID });
+  for (let i = 0; i < 256; i++) ledger = addReceipt(ledger, `req-${i}`, receipt(1000 + i));
+  const next = addReceipt(ledger, 'req-late-clock', receipt(1));
+  assert.equal(Object.keys(next.receipts).length, 256);
+  assert.ok(Object.hasOwn(next.receipts, 'req-late-clock'));
+  assert.equal(Object.hasOwn(next.receipts, 'req-0'), false);
+  assert.ok(Object.hasOwn(next.receipts, 'req-1'));
+  assert.equal(Object.hasOwn(ledger.receipts, 'req-late-clock'), false, 'input ledger is untouched');
 });
 
 test('capacity helper estimates UTF-8 JSON bytes and rejects CAPACITY instead of silently dropping unresolved data', () => {

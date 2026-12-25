@@ -10,7 +10,7 @@
 
 **声明式 AI 作业**：`operations@1` 支持手动/批量作业、字段级 diff 提案与人工确认写回；可显式武装 `edit`/`interval` 触发器，但始终只生成提案，不自动提交或审批。每次真实模型调用的用量与 token 预留受 Host 级共享硬预算约束（默认每小时 120 次调用、60 个制作步数、1,000,000 token；单次最多 16,384 token，4 个并发）。运行、提案、武装仅存在内存；断连、降权、归档、重载或重启撤防，不自动恢复。Operations 面板自动对账状态、断连时冻结全部操作并在重连后清除旧选择与同意；撤防取消未确认的触发提案（`DISARMED`）而不影响手动提案或结果不明的提案。详见 [Studio 行为与边界](docs/STUDIO-OPERATIONS.md)。
 
-**受控执行（`execution@1`，仅契约与纯逻辑）**：定义可声明 roles/tasks 与只读/草稿/提案 grants，按角色收紧每次 Run 的步数/调用/超时/token；`studio/agent` 的同一隔离适配器已参数化供任务使用，`engine/budget.mjs` 已增加任务步数槽。当前只交付 S0–S2（定义校验、状态机、台账/草稿/提案纯逻辑与单测）；Host 任务运行、工具接线、持久存储、审批提交与 UI 尚未启用（`CAPABILITIES.execution.hostWired=false`），不改变下列运行边界。详见 [受控执行契约与纯逻辑](docs/STUDIO-EXECUTION.md)。
+**受控执行（`execution@1`，S0–S4 已接线，任务 UI 未实现）**：定义可声明 roles/tasks 与只读/草稿/提案 grants，按角色收紧每次 Run 的步数/调用/超时/token；`studio/agent` 的同一隔离适配器与共享预算已参数化供任务使用，Host RPC/内核/7 个固定确定性工具/`dshome_tasks` 与 `dshome_task_drafts` 持久存储/owner 审批后的单次 `store.edit` 原子提交与显式 reconcile/controller archive-purge 清理已接线（`CAPABILITIES.execution.hostWired=true`、`runtimeSupported=true`、`uiWired=false`）。任务面板 UI（S5）、S6 全量验收与真实模型验收未完成；不改变下列运行边界。详见 [受控执行契约](docs/STUDIO-EXECUTION.md)。
 
 **主题与入口**：通过官方 `theme` 与槽位服务叠加 DSHOME 浅深色令牌与品牌字标/版本号，聊天内容与原生导航仍由宿主提供。卸载时归还全部槽位、令牌与事件监听。
 
@@ -29,7 +29,7 @@
 | `test/platform-*`、`test/studio-*` | 平台与 Studio 的确定性回归、验收脚本与对账夹具 |
 | `test/dshome/entry/package.mjs` | 双构建逐字节一致性、打包安全负控与 SDK 隔离挂载 |
 | `docs/DSHOME-C.md` | 随包说明、操作、验证与回退边界 |
-| `docs/STUDIO-EXECUTION.md` | `execution@1` 定义契约与 S0–S2 纯逻辑边界（Host 未接线） |
+| `docs/STUDIO-EXECUTION.md` | `execution@1` 定义契约、S0–S4 内核/工具/Host RPC/存储/审批提交契约（任务 UI 未实现） |
 
 ## 离线构建
 
@@ -59,5 +59,5 @@ node test/platform-mode/run.mjs <已审核的临时候选目录>
 ## 边界
 
 - 平台与 Studio 均不依赖 `sessions` 服务，只提供本文列出的当前功能与自己的存储域。
-- 不自动审批、不自动提交、不后台常驻、不持久化武装或运行台账，不执行模型提供的工具调用，不新建记录或跨表写回。上述运行边界对当前已接线的 operations/制作流程成立；`execution@1` 目前仅定义契约与纯逻辑，Host 尚未接线。
+- 不自动审批、不自动提交、不后台常驻、不自动重试/恢复；operations/制作流程不执行模型提供的工具调用，不新建记录或跨表写回。`execution@1` 任务只允许 7 个固定确定性工具（Board 读/授权项目只读/草稿/提案暂存/计划），不提供 shell/文件/网络/脚本/密钥；正式 Board 写入仅由 owner 批准后经既有 `store.edit` 单次原子提交，任务台账与草稿写入独立存储域，不进入 Board 数据/定义/分享包。
 - 项目名只用于区分工作数据，不是权限隔离；来源读取必须经用户明确授权并受路径、大小、类型与版本核对约束。

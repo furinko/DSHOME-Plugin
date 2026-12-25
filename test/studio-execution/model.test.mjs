@@ -135,4 +135,3 @@ test('approval guard requires pending proposal, current base revision and an ena
   }
   assert.equal(proposalBlockerForApprove(null, { boardRevision: 7 }), 'INVALID');
 });
-

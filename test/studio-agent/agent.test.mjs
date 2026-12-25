@@ -350,3 +350,14 @@ test('task adapter reserves task steps and forwards usage without touching maker
   await assert.rejects(blocked.runTask({budget}),e=>e.code==='AGENT_OVER_BUDGET'&&e.stage==='WH-A-BUDGET');
   assert.equal(blocked.state.calls,0);
 });
+
+test('maker runAgent rejects task-only override options instead of silently accepting them',async()=>{
+  for(const extra of [{role:'task only'},{title:'任务'},{source:'whale-task'},{budgetKind:'task'},
+    {maxCalls:32},{allowEmptyFinal:true},{hasOutput:()=>true},{allowRetry:false}]){
+    const h=host();
+    await assert.rejects(runAgent(h.ctx,{...route,prompt:'create',tools:[],...extra}),{code:'AGENT_INPUT'});
+    assert.equal(h.state.data,undefined);
+  }
+  const ok=host();
+  assert.equal(await runAgent(ok.ctx,{...route,prompt:'create',tools:[],maxSteps:2}),'onetwo');
+});

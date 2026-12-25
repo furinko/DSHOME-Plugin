@@ -293,9 +293,14 @@ test('role limits may only tighten the per-run defaults; invalid integers and un
 test('capabilities add execution without rewriting operations facts or guides', () => {
   assert.ok(CAPABILITIES.extensions.some(ext => ext.key === 'execution' && ext.version === 1));
   assert.equal(CAPABILITIES.execution.supported, true);
-  assert.equal(CAPABILITIES.execution.scope, 'definition-and-pure-logic');
-  assert.equal(CAPABILITIES.execution.hostWired, false);
-  assert.equal(CAPABILITIES.execution.runtimeSupported, false);
+  assert.equal(CAPABILITIES.execution.scope, 'host-runtime-without-ui');
+  assert.equal(CAPABILITIES.execution.hostWired, true);
+  assert.equal(CAPABILITIES.execution.runtimeSupported, true);
+  assert.equal(CAPABILITIES.execution.uiWired, false);
+  assert.equal(CAPABILITIES.execution.taskRpc, true);
+  assert.deepEqual(CAPABILITIES.execution.taskStorageDomains, ['dshome_tasks', 'dshome_task_drafts']);
+  assert.equal(CAPABILITIES.execution.autoResume, false);
+  assert.equal(CAPABILITIES.execution.fixedTools.length, 7);
   assert.equal(CAPABILITIES.execution.autonomy, 'propose');
   assert.equal(CAPABILITIES.execution.autoSubmit, false);
   assert.equal(CAPABILITIES.execution.autoRetry, false);
@@ -321,7 +326,9 @@ test('capabilities add execution without rewriting operations facts or guides', 
   assert.ok(CAPABILITIES.unsupported.includes('persistent-run-ledger'));
   assert.ok(CAPABILITIES.unsupported.includes('new-record-or-cross-table-writeback'));
   assert.match(CAPABILITY_GUIDE, /execution@1/);
-  assert.match(CAPABILITY_GUIDE, /hostWired=false/);
+  assert.match(CAPABILITY_GUIDE, /hostWired=true/);
+  assert.match(CAPABILITY_GUIDE, /S5/);
+  assert.match(CAPABILITY_GUIDE, /host-runtime-without-ui/);
   assert.match(CAPABILITY_GUIDE, /propose-only/);
   assert.match(ENGINE_GUIDE, /execution@1/);
   assert.ok(ENGINE_GUIDE.includes(CAPABILITY_GUIDE));

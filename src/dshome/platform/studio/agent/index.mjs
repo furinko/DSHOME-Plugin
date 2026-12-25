@@ -389,8 +389,19 @@ export async function preflightAgent(ctx, { provider, model, signal, tools, time
   return isolatedAgent(ctx, { provider, model, signal, tools: schemas, timeoutMs }, true);
 }
 
+// Maker-facing options are an explicit allowlist. Task-only overrides (role,
+// title, source, budgetKind, maxCalls, allowEmptyFinal, hasOutput, allowRetry)
+// belong to runTaskAgent and are rejected here rather than silently accepted.
+const MAKER_RUN_OPTIONS = new Set([
+  'prompt', 'provider', 'model', 'signal', 'tools', 'onProgress', 'onUsage',
+  'budget', 'timeoutMs', 'maxSteps',
+]);
 /** One independent, non-resumable DSH AgentLoop turn. Returns only final text. */
-export function runAgent(ctx, options) { return isolatedAgent(ctx, options, false); }
+export async function runAgent(ctx, options) {
+  requireThat(options && typeof options === 'object' && !Array.isArray(options)
+    && Object.keys(options).every(key => MAKER_RUN_OPTIONS.has(key)), 'AGENT_INPUT');
+  return isolatedAgent(ctx, options, false);
+}
 
 /** Task variant of the same isolated adapter. No Host wiring lives here. */
 export async function runTaskAgent(ctx, options) {

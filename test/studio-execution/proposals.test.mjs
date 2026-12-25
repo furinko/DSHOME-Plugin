@@ -404,3 +404,23 @@ test('materialize rebuilds the same actions but rejects tampered proposal or blo
   fx2.storage.map.set(sha, { ...fx2.storage.map.get(sha), content: 'tampered' });
   await assert.rejects(materializeProposalActions(proposal2, fx2.task, { storage: fx2.storage }), { code: 'STALE' });
 });
+
+test('materialize accepts only pending, committing or uncertain proposals', async () => {
+  const fx = await fixtureA();
+  const proposal = await compileA(fx, [{ op: 'update', table: 'contracts', id: 'c1', field: 'risk_level', value: '中' }]);
+  const commit = { requestId: `tc_${proposal.id}`, payloadDigest: 'a'.repeat(64), startedAt: NOW };
+  for (const status of ['pending', 'committing', 'uncertain']) {
+    const candidate = { ...proposal, status, ...(status === 'pending' ? {} : { commit }) };
+    const actions = await materializeProposalActions(candidate, fx.task, { storage: fx.storage });
+    assert.equal(actions.length, 1);
+  }
+  for (const status of ['committed', 'rejected', 'stale', 'withdrawn']) {
+    const candidate = {
+      ...proposal, status,
+      ...(status === 'committed'
+        ? { commit, resultRevision: fx.baseRevision + 1 }
+        : status === 'stale' ? {} : {}),
+    };
+    await assert.rejects(materializeProposalActions(candidate, fx.task, { storage: fx.storage }), { code: 'INVALID' });
+  }
+});

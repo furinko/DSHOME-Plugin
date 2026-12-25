@@ -12,7 +12,8 @@ const busyMessage = '该工作台有进行中的制作草案，请先停止或�
 // by a client, the model or an imported package.
 export function createController(ports, options) {
   const life = new AbortController(), { store } = ports;
-  const budget = createModelBudget(options?.budget, typeof options?.operations?.now === 'function' ? options.operations.now : Date.now);
+  const budget = options?.budgetInstance ?? createModelBudget(options?.budget, typeof options?.operations?.now === 'function' ? options.operations.now : Date.now);
+  const tasks = ports.tasks ?? null;
   let shutdown;
   async function load(id, revision, authorized) {
     const board = await store.run({action:'get', id}, authorized);
@@ -36,19 +37,25 @@ export function createController(ports, options) {
         const { confirm, ...command } = r;
         return store.run(command, authorized);
       }
-      case 'archive':
+      case 'archive': {
         check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
-        {
+        try {
+          if (tasks && r.value === true) await tasks.stopBoard(r.id, 'archive');
           const outcome = await store.run(r, authorized);
           ops.dropTarget(r.id);
           return outcome;
-        }
+        } finally { if (tasks && r.value === true) tasks.releaseBoard(r.id); }
+      }
       case 'purge': {
         check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
-        const outcome = await store.run(r, authorized);
-        jobs.dropTarget(r.id);
-        ops.dropTarget(r.id);
-        return outcome;
+        try {
+          if (tasks) await tasks.stopBoard(r.id, 'purge');
+          const outcome = await store.run(r, authorized);
+          jobs.dropTarget(r.id);
+          ops.dropTarget(r.id);
+          if (tasks && outcome && Object.hasOwn(outcome, 'purged')) await tasks.purgeBoard(r.id);
+          return outcome;
+        } finally { if (tasks) tasks.releaseBoard(r.id); }
       }
       case 'scenarios': case 'saveScenario': case 'deleteScenario':
       case 'get': return store.run(r, authorized);
@@ -61,12 +68,15 @@ export function createController(ports, options) {
         const board = await load(r.id, r.revision, authorized);
         return {text:validated(() => ports.exportPackage(board.definition))};
       }
-      default: return ops.actions.includes(r.action) ? ops.run(r, access) : jobs.run(r, access);
+      default:
+        if (tasks && tasks.actions.includes(r.action)) return tasks.run(r, access);
+        return ops.actions.includes(r.action) ? ops.run(r, access) : jobs.run(r, access);
     }
   }
   async function run(request, rpc, peer, owner = () => true) {
     try {
       const signal = AbortSignal.any([life.signal, rpc, peer].filter(Boolean));
+      const stable = AbortSignal.any([life.signal, peer].filter(Boolean));
       function authorized() {
         let stillOwner = false;
         try { stillOwner = owner() === true; } catch { /* fail closed */ }
@@ -77,7 +87,7 @@ export function createController(ports, options) {
       }
       check(authorized(), 'DENIED');
       const r = parse(request);
-      const result = await dispatch(r, {authorized, owner, signal, peer});
+      const result = await dispatch(r, {authorized, owner, signal, peer, stable});
       const writing = STUDIO_WRITE_ACTIONS.includes(r.action);
       if (!authorized()) {
         // A task that never delivered its ticket must not outlive the caller.
@@ -92,13 +102,14 @@ export function createController(ports, options) {
   }
   function dispose() {
     if (!shutdown) {
+      const stopTasks = tasks ? tasks.dispose() : Promise.resolve();
       life.abort();
       ops.dispose();
-      shutdown = Promise.all([jobs.dispose(), store.close()]).then(() => { budget.dispose(); });
+      shutdown = Promise.all([jobs.dispose(), store.close(), stopTasks]).then(() => { budget.dispose(); });
     }
     return shutdown;
   }
-  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); ops.revoke(peer); }
+  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); ops.revoke(peer); tasks?.revoke(peer); }
   function cancelLegacy(ids) {
     try { jobs.cancelLegacy(ids); } catch { /* best-effort memory cleanup only */ }
   }

@@ -126,4 +126,3 @@
 - 仅 `main` 分支，无新建 worktree；收工 `git status --porcelain` 为空。
 - 本轮临时日志/探针目录位于 `%TEMP%\t91-*`，交付前删除；仓库内无临时产物。
 - 未改 `dsh-mind`、DSH 核心、候选目录、profile、用户台；未安装/重启/操作 UI。
-

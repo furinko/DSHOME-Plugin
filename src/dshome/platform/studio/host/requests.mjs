@@ -1,4 +1,5 @@
 import { assertData } from '../../core/data.mjs';
+import { RUN_LIMIT_KEYS } from '../execution/contract.mjs';
 
 // Owner-only wire input. Never spread additional client fields into an internal port.
 const allowed = {
@@ -24,6 +25,16 @@ const allowed = {
   triggerArm: 'id expectedRevision trigger provider model consent budget',
   triggerDisarm: 'triggerId? id? all?',
   triggerStatus: 'id?',
+  taskList: 'id',
+  taskGet: 'id taskId',
+  taskDraft: 'id taskId draftId revision? offset? limit?',
+  taskStart: 'id expectedRevision requestId templateKey inputs? provider model consent root? title? limits?',
+  taskResume: 'id taskId expectedRevision requestId limits?',
+  taskPause: 'id taskId requestId',
+  taskCancel: 'id taskId requestId',
+  taskStopAll: 'id requestId',
+  taskEnable: 'id requestId',
+  taskDecide: 'id expectedRevision requestId proposalId decision feedback?',
 };
 const messages = {
   INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
@@ -103,7 +114,7 @@ export function parse(input) {
   exact(r, `action ${allowed[r.action]}`);
   for (const key of ['consent', 'confirm']) if (key in r) check(r[key] === true, 'DENIED');
   for (const key of ['revision', 'expectedRevision']) if (key in r) revision(r[key]);
-  for (const key of ['id', 'jobId', 'boardId', 'model', 'name', 'runId', 'rowId', 'triggerId']) if (key in r) line(r[key], 256);
+  for (const key of ['id', 'jobId', 'boardId', 'model', 'name', 'runId', 'rowId', 'triggerId', 'taskId', 'templateKey', 'proposalId', 'draftId']) if (key in r) line(r[key], 256);
   if ('provider' in r) line(r.provider, 192);
   const routeIdentity = () => {
     for (const name of [r.provider, r.model]) {
@@ -136,6 +147,35 @@ export function parse(input) {
   if (r.action === 'triggerDisarm') {
     if ('triggerId' in r) check(!('id' in r) && !('all' in r), 'INVALID');
     else check('id' in r && r.all === true, 'INVALID');
+  }
+  if (r.action === 'taskStart') {
+    routeIdentity();
+    if ('inputs' in r) {
+      check(Array.isArray(r.inputs) && r.inputs.length <= 4);
+      for (const input of r.inputs) {
+        exact(input, 'key rowIds');
+        line(input.key, 48);
+        check(Array.isArray(input.rowIds) && input.rowIds.length >= 1 && input.rowIds.length <= 8);
+        for (const rowId of input.rowIds) line(rowId, 256);
+        check(new Set(input.rowIds).size === input.rowIds.length);
+      }
+    }
+    if ('title' in r) line(r.title, 160);
+  }
+  if (r.action === 'taskResume' || r.action === 'taskStart') {
+    if ('limits' in r) {
+      check(plain(r.limits));
+      for (const key of Object.keys(r.limits)) check(RUN_LIMIT_KEYS.includes(key));
+      for (const value of Object.values(r.limits)) check(Number.isSafeInteger(value) && value >= 1);
+    }
+  }
+  if (r.action === 'taskDraft') {
+    if ('offset' in r) check(Number.isSafeInteger(r.offset) && r.offset >= 0 && r.offset <= 1_000_000_000);
+    if ('limit' in r) check(Number.isSafeInteger(r.limit) && r.limit >= 1 && r.limit <= 16000);
+  }
+  if (r.action === 'taskDecide') {
+    check(['approve', 'reject', 'reconcile'].includes(r.decision));
+    if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && !r.feedback.includes('\0'));
   }
   if (r.action === 'operationConfirm') {
     check(('runId' in r) !== ('runIds' in r), 'INVALID', '请提供 runId 或 runIds 之一。');

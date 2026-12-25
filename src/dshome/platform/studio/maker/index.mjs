@@ -28,7 +28,7 @@ function assignment({prompt,source,draft},maxSteps) {
     '缺数据留空，不凭空填默认值或业务规则。不确定的规则记录 assumptions；重要歧义、读取失败或资料不足时用 workbench_ask 给出具体问题和建议，不要拿模板冒充调查结果。',
     '界面支持不代表需求可执行：动手前可先调用 workbench_capabilities 核对清单。若需求需要清单之外的运行时工具调用、自动提交或自动审批、后台常驻进程、持久化运行台账/武装、新建记录或跨表写回，必须用 workbench_ask(kind="capability_gap", gaps=[...]) 如实说明缺口，绝不声明没有的能力，也不得用同名表格、台账或手工步骤冒充自动执行。',
     '若需求可由受治理 AI 作业满足，定义中声明 extensions:[{key:"operations",version:1}] 与 operations/视图 operations；作业执行一次无工具 completion，只产出同表声明字段的差异提案，人工确认后才经普通编辑原子写回。可在同一 operations@1 下声明 triggers:[{key,label?,operation,on}]：edit 用 on:{type:"edit",field:"同表可写字段key",to:符合类型的值}（省略 to 表示触及该字段所在行）；interval 用 on:{type:"interval",seconds:60到3600}。triggers 只能由 owner 对具体 provider/model、预算显式武装，武装仅在宿主内存并与连接绑定，不随定义保存或自动恢复；edit 只在成功提交命中后入队，interval 由宿主受控滴答，均只产出待审提案，不自动提交、不自动重试。不支持 manual 触发器、后台常驻、持久化武装、工具调用、新建记录或跨表写入，不要声明或声称支持它们。',
-    '受控执行扩展 execution@1 当前只交付定义契约与纯逻辑：可在定义中声明 extensions:[{key:"execution",version:1}] 与 execution:{roles,tasks}（严格白名单、字段授权与收紧 limits 见能力指南）；Host 的任务运行、固定工具接线、持久台账、审批提交与任务 UI 尚未启用，不得声称已能运行任务、自动执行或自动提交，也不要用普通表格冒充任务台账。',
+    '受控执行扩展 execution@1：可在定义中声明 extensions:[{key:"execution",version:1}] 与 execution:{roles,tasks}（严格白名单、字段授权与收紧 limits 见能力指南）。Host 任务运行、7 个固定确定性工具、dshome_tasks/dshome_task_drafts 持久台账与草稿、owner 审批后的单次 store.edit 原子提交与显式核对已接线；任务面板 UI（S5）尚未实现，真实模型尚未验收。任务始终只提议：不自动审批、不自动提交、不自动重试、不后台常驻；不得声称已有任务 UI 或可自动写入正式数据。',
     '按需批量对照关键断言（expect=[{table,id,field,value}]）：已映射用 workbench_compare，交互用 workbench_simulate 合成沙盘。二者不必重复同一断言。失败先查原因，不靠修改预期使错误通过。',
     '完成后直接 workbench_submit({validate:true}) 执行完整校验、来源复核并提交草案；若本版已单独 workbench_validate 通过则 workbench_submit({})。提交或提问成功后只简短告知用户结果并结束，不另发 JSON，不声称已保存。',
     `用户需求与补充：${JSON.stringify(conceal(prompt))}`,

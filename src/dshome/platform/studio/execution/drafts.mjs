@@ -125,6 +125,7 @@ export async function writeDraftRevision(task, input, { storage, runId, now = Da
   ok(['create', 'append', 'replace'].includes(input.action), '草稿动作仅支持 create/append/replace', 'INVALID');
   ok(typeof input.text === 'string', '草稿正文须为字符串', 'INVALID');
   ok(input.text.length <= X.draftWriteTextChars, `单次草稿写入最多 ${X.draftWriteTextChars} 字符`, 'LIMIT');
+  ok(input.action !== 'append' || input.text.length > 0, '追加草稿的文本不能为空', 'INVALID');
   ok(base.autonomy === 'propose', '仅 propose 任务可写草稿', 'INVALID');
   ok(base.status === 'running', '只有运行中的任务可写草稿', 'INVALID');
   const run = base.runs.find(item => item.id === runId);

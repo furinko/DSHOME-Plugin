@@ -294,6 +294,9 @@ function checkProposal(proposal, path, task) {
   idText(proposal.id, `${path}.id`);
   ok(proposal.taskId === task.id, `${path}.taskId`, '提案 taskId 与任务不一致');
   idText(proposal.runId, `${path}.runId`);
+  const sourceRun = task.runs.find(run => run.id === proposal.runId);
+  ok(sourceRun, `${path}.runId`, '提案 runId 不在任务 runs 中', 'REFERENCE');
+  ok(proposal.baseRevision === sourceRun.baseRevision, `${path}.baseRevision`, '提案 baseRevision 必须等于来源 Run 的固定修订', 'STALE');
   ok(Number.isSafeInteger(proposal.baseRevision) && proposal.baseRevision >= 0, `${path}.baseRevision`, 'baseRevision 须为非负整数');
   enumValue(proposal.status, PROPOSAL_STATUSES, `${path}.status`);
   text(proposal.summary, `${path}.summary`, X.proposalSummaryChars);
@@ -347,12 +350,12 @@ function checkProposal(proposal, path, task) {
   }
 }
 
-function checkStepRecord(record, path) {
+function checkStepRecord(record, path, maxSteps = TASK_RUN_HARD.maxSteps) {
   shape(record, ['turn', 'step', 'startedAt', 'endedAt', 'status', 'toolCalls', 'usage', 'finish'], path);
   req(record, ['turn', 'step', 'startedAt', 'status', 'toolCalls'], path);
   ok(record.turn === 1, `${path}.turn`, '仅支持单 turn 记录');
-  ok(Number.isSafeInteger(record.step) && record.step >= 1 && record.step <= TASK_RUN_HARD.maxSteps,
-    `${path}.step`, `步骤号须为 1–${TASK_RUN_HARD.maxSteps}`);
+  ok(Number.isSafeInteger(record.step) && record.step >= 1 && record.step <= maxSteps,
+    `${path}.step`, `步骤号须为 1–${maxSteps}`);
   timestamp(record.startedAt, `${path}.startedAt`);
   if (own(record, 'endedAt')) {
     timestamp(record.endedAt, `${path}.endedAt`);
@@ -418,7 +421,7 @@ function checkRun(run, path, taskId) {
   const steps = list(run.steps, `${path}.steps`, TASK_RUN_HARD.maxSteps, 0);
   const stepNumbers = [];
   for (const [index, step] of steps.entries()) {
-    checkStepRecord(step, `${path}.steps[${index}]`);
+    checkStepRecord(step, `${path}.steps[${index}]`, run.maxSteps);
     stepNumbers.push(step.step);
   }
   uniqueBy(stepNumbers, `${path}.steps`);
@@ -478,10 +481,16 @@ function checkTask(task, path) {
   const activeRuns = runs.filter(run => isRunActive(run.status));
   ok(activeRuns.length <= 1, `${path}.runs`, '同一任务至多一个活跃 Run');
   if (own(task, 'currentRunId')) ok(runIds.includes(task.currentRunId), `${path}.currentRunId`, 'currentRunId 不在 runs 中', 'REFERENCE');
+  // A single active Run always has exactly one identity in activeRunId.
+  // Older persisted records that omitted the pointer are normalized on the
+  // validation copy; a mismatching pointer is still rejected below.
+  if (activeRuns.length === 1 && !own(task, 'activeRunId')) task.activeRunId = activeRuns[0].id;
   if (own(task, 'activeRunId')) {
     const active = runs.find(run => run.id === task.activeRunId);
     ok(active, `${path}.activeRunId`, 'activeRunId 不在 runs 中', 'REFERENCE');
     ok(isRunActive(active.status), `${path}.activeRunId`, 'activeRunId 必须指向活跃 Run');
+    ok(activeRuns.length === 1 && activeRuns[0].id === task.activeRunId,
+      `${path}.activeRunId`, 'activeRunId 必须与唯一活跃 Run 一致');
   }
 
   const drafts = list(task.drafts, `${path}.drafts`, X.draftsPerTask, 0);
@@ -610,7 +619,6 @@ export function validateDraftMetaForTask(draft) {
 
 function trimTaskCollections(task) {
   const open = task.proposals.filter(item => isProposalOpen(item.status));
-  const openRuns = new Set(open.map(item => item.runId));
   // Keep all open proposals; retain newest 8 terminal history entries.
   const terminalProposals = task.proposals
     .map((item, index) => ({ item, index }))
@@ -620,9 +628,12 @@ function trimTaskCollections(task) {
     const drop = new Set(terminalProposals.slice(0, terminalProposals.length - X.historyProposalsPerTask).map(entry => entry.item.id));
     task.proposals = task.proposals.filter(item => !drop.has(item.id));
   }
-  // Keep active runs and runs referenced by open proposals; retain latest 20.
+  // Keep active runs and runs referenced by any retained proposal (open or
+  // historical): a validated proposal always points at a retained Run. Then
+  // retain the latest 20.
+  const keptRuns = new Set(task.proposals.map(item => item.runId));
   if (task.runs.length > X.runsPerTask) {
-    const protectedIds = new Set(task.runs.filter(run => isRunActive(run.status) || openRuns.has(run.id)).map(run => run.id));
+    const protectedIds = new Set(task.runs.filter(run => isRunActive(run.status) || keptRuns.has(run.id)).map(run => run.id));
     const removable = task.runs.filter(run => !protectedIds.has(run.id)).sort((a, b) => a.attempt - b.attempt);
     const excess = task.runs.length - X.runsPerTask;
     if (removable.length < excess) cap();
@@ -696,8 +707,14 @@ export function addReceipt(ledger, requestId, receipt, { maxBytes = X.ledgerByte
   checkReceipt(copyReceipt, 'receipt');
   ok(!own(base.receipts, requestId), 'requestId', '回执已存在', 'DUPLICATE');
   const copy = structuredClone(base);
+  const existing = Object.keys(copy.receipts);
+  if (existing.length >= X.receipts) {
+    // The just-added receipt is never silently dropped, even when its clock
+    // value is older than every retained entry. Evict an existing oldest one.
+    const oldest = existing.slice().sort((a, b) => (copy.receipts[a].at - copy.receipts[b].at) || (a < b ? -1 : a > b ? 1 : 0))[0];
+    delete copy.receipts[oldest];
+  }
   copy.receipts[requestId] = copyReceipt;
-  trimReceipts(copy);
   return trimLedgerForCapacity(copy, { maxBytes });
 }
 

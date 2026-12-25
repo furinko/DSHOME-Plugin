@@ -294,6 +294,8 @@ async function resolveMaterialValue(value, path, { proposal, readBlob, cache }) 
 export async function materializeProposalActions(proposal, task, deps = {}) {
   const checkedTask = validateTask(task);
   const checked = validateProposalForTask(proposal, checkedTask);
+  ok(['pending', 'committing', 'uncertain'].includes(checked.status), 'proposal.status',
+    '仅待审、提交中或结果未知的提案可重建提交动作', 'INVALID');
   const readBlob = blobReader(deps);
   const cache = new Map();
   const actions = [];

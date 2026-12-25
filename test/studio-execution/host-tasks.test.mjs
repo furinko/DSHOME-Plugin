@@ -1,0 +1,405 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  sampleDefinition, boardA, boardB, taskMemory, createHostHarness, seedBoard, until, waitTask,
+  scriptRunner, waitingRunner, startRequest, restockRequest, waitAbort,
+} from './task-fixtures.mjs';
+import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
+import { createStudioHost } from '../../src/dshome/platform/studio/host/index.mjs';
+import { createTaskStorage } from '../../src/dshome/platform/studio/execution/storage.mjs';
+import { makeDraftBlob } from '../../src/dshome/platform/studio/execution/drafts.mjs';
+
+const clone = value => structuredClone(value);
+const hostRun = (host, request, peer, owner) => host.run(request, undefined, peer ?? undefined, owner ?? (() => true));
+
+async function readLedger(facility, boardId) {
+  const storage = createTaskStorage(facility);
+  try { return await storage.readLedger(boardId); } finally { await storage.close(); }
+}
+
+function scenarioBRunner() {
+  return scriptRunner(async ({ call, begin, usage, options }) => {
+    const reserveTaskStep = () => {
+      const reservation = options.budget.reserve('task');
+      reservation.start();
+      reservation.settle({ inputTokens: 12, outputTokens: 3 });
+    };
+    reserveTaskStep();
+    usage({ available: true, inputTokens: 12, outputTokens: 3 });
+    const described = await call('board_describe', {});
+    assert.equal(described.ok, true);
+    const queried = await call('board_query', { table: 'items', fields: ['sku', 'shortage'] });
+    assert.deepEqual(queried.rows.map(row => row.shortage), [4, 2, 0]);
+    begin(2);
+    reserveTaskStep();
+    usage({ available: true, inputTokens: 8, outputTokens: 2 });
+    const draft = await call('draft_write', {
+      action: 'create', kind: 'markdown', title: '补货计划', text: '计划正文：A 补 4 件，B 补 2 件。',
+    });
+    assert.equal(draft.ok, true);
+    begin(3);
+    reserveTaskStep();
+    usage({ available: true, inputTokens: 10, outputTokens: 4 });
+    const staged = await call('proposal_stage', {
+      summary: '补货采购单与状态提案',
+      drafts: [draft.draftId],
+      operations: [
+        { op: 'create', table: 'purchase_orders', fields: { po_code: 'PO-H1', sku: 'A', qty: 4 } },
+        { op: 'create', table: 'purchase_orders', fields: { po_code: 'PO-H2', sku: 'B', qty: 2 } },
+        { op: 'update', table: 'items', id: 'i1', field: 'restock_status', value: '已下单' },
+        { op: 'update', table: 'items', id: 'i2', field: 'restock_status', value: '已下单' },
+        { op: 'create', table: 'reports', fields: {
+          report_code: 'PLAN-H1', summary: '补货计划', content: { draftId: draft.draftId, revision: 1 },
+        } },
+      ],
+    });
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+    return '已生成补货提案，等待人工批准。';
+  });
+}
+
+test('Host RPC end-to-end: taskStart -> taskList/taskGet/taskDraft -> taskDecide approve -> one store.edit revision; replay stays idempotent after Host restart', async t => {
+  let invocations = 0;
+  const runner = scenarioBRunner();
+  const counting = async (ctx, options) => { invocations++; return runner(ctx, options); };
+  const harness = await createHostHarness(t, { data: boardB(), runTask: counting });
+  const { host, board } = harness;
+  const started = await hostRun(host, restockRequest(board.id, 1, { requestId: 'host-start' }));
+  assert.equal(started.ok, true);
+  assert.equal(started.task.status, 'queued');
+  assert.equal(started.task.boardId, board.id);
+  const done = await until(
+    () => hostRun(host, { action: 'taskGet', id: board.id, taskId: started.task.id }),
+    result => result.task.status === 'awaiting_review', { message: 'host task awaiting_review' });
+  assert.equal(done.task.runs[0].status, 'completed');
+  assert.equal(invocations, 1);
+  assert.equal(done.halted, false);
+  assert.equal(typeof done.budget.limits.maxTaskStepsPerHour, 'number');
+  const list = await hostRun(host, { action: 'taskList', id: board.id });
+  assert.equal(list.tasks.length, 1);
+  assert.equal(list.tasks[0].id, started.task.id);
+  assert.equal(list.tasks[0].status, 'awaiting_review');
+  assert.equal(list.tasks[0].lastRun.status, 'completed');
+  assert.equal(list.tasks[0].pendingProposals, 1);
+  assert.equal(list.tasks[0].draftCount, 1);
+  assert.equal(list.budget.used.taskSteps, 3);
+  const proposal = done.task.proposals[0];
+  const draft = done.task.drafts[0];
+  assert.equal(proposal.status, 'pending');
+  const page1 = await hostRun(host, { action: 'taskDraft', id: board.id, taskId: started.task.id, draftId: draft.draftId, offset: 0, limit: 5 });
+  assert.equal(page1.ok, true);
+  assert.equal(page1.label, 'AI 草稿');
+  assert.equal(page1.title, '补货计划');
+  assert.equal(page1.text, '计划正文：');
+  assert.equal(page1.nextOffset, 5);
+  assert.equal(page1.revision, 1);
+  assert.equal(page1.chars, 21);
+  const page2 = await hostRun(host, { action: 'taskDraft', id: board.id, taskId: started.task.id, draftId: draft.draftId, offset: 5, limit: 100 });
+  assert.equal(page2.text, 'A 补 4 件，B 补 2 件。');
+  assert.equal(page2.nextOffset, undefined);
+  const boardBefore = await hostRun(host, { action: 'get', id: board.id });
+  assert.equal(boardBefore.revision, 1);
+  assert.deepEqual(boardBefore.data, board.data);
+
+  const approved = await hostRun(host, {
+    action: 'taskDecide', id: board.id, expectedRevision: 1, requestId: 'host-approve',
+    proposalId: proposal.id, decision: 'approve',
+  });
+  assert.equal(approved.outcome, 'committed');
+  assert.equal(approved.resultRevision, 2);
+  assert.equal(approved.task.status, 'completed');
+  const committed = await hostRun(host, { action: 'get', id: board.id });
+  assert.equal(committed.revision, 2);
+  assert.equal(committed.data.purchase_orders.length, 2);
+  assert.equal(committed.data.reports[0].content, '计划正文：A 补 4 件，B 补 2 件。');
+  assert.equal(committed.data.items[0].restock_status, '已下单');
+  assert.equal(committed.data.items[2].restock_status, '待补货');
+  assert.equal(invocations, 1);
+
+  // Host restart/reload: state and receipts survive, no model call, no second write.
+  await host.dispose();
+  const ctx2 = { storageDomain: harness.facility, get() { return null; } };
+  let reloadInvocations = 0;
+  const host2 = createStudioHost(ctx2, {
+    execution: {
+      runTask: async (ctx, options) => { reloadInvocations++; return counting(ctx, options); },
+      authorizeModel: async () => {}, openSources: async () => { throw Error('unused'); },
+    },
+  });
+  t.after(() => host2.dispose());
+  const afterRestart = await hostRun(host2, { action: 'taskGet', id: board.id, taskId: started.task.id });
+  assert.equal(afterRestart.task.status, 'completed');
+  assert.equal(afterRestart.task.usageTotals.available, true);
+  assert.equal(afterRestart.task.usageTotals.calls, 3);
+  assert.equal(afterRestart.task.proposals[0].status, 'committed');
+  assert.equal(afterRestart.task.proposals[0].resultRevision, 2);
+  assert.equal((await hostRun(host2, { action: 'get', id: board.id })).revision, 2);
+  const replay = await hostRun(host2, {
+    action: 'taskDecide', id: board.id, expectedRevision: 1, requestId: 'host-approve',
+    proposalId: proposal.id, decision: 'approve',
+  });
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.outcome, 'committed');
+  const again = await hostRun(host2, {
+    action: 'taskDecide', id: board.id, expectedRevision: 2, requestId: 'host-approve-2',
+    proposalId: proposal.id, decision: 'approve',
+  });
+  assert.equal(again.outcome, 'committed');
+  assert.equal((await hostRun(host2, { action: 'get', id: board.id })).revision, 2);
+  assert.equal(reloadInvocations, 0);
+  const journal = await readLedger(harness.facility, board.id);
+  assert.equal(Object.keys(journal.receipts).length, 2, 'start and approve receipts survive');
+  assert.equal(journal.receipts['host-approve'].kind, 'taskdecide');
+});
+
+test('Host wire rejects task request shape violations and enforces owner authorization before the kernel', async t => {
+  const invocations = [];
+  const runTask = async () => { invocations.push(1); return 'DONE'; };
+  const harness = await createHostHarness(t, { runTask });
+  const { host, board } = harness;
+  const base = restockRequest(board.id, 1, { requestId: 'wire-1' });
+  const bad = [
+    { ...base, actions: [] },
+    { ...base, consent: false },
+    { ...base, extra: true },
+    { action: 'taskStart', id: board.id, expectedRevision: 1, requestId: 'wire-2', templateKey: 'plan_restock', provider: 'fixture', model: 'model-a' },
+    { ...base, limits: { maxSteps: 0 } },
+    { ...base, limits: { unknown: 1 } },
+    { ...base, inputs: [{ key: 'contract', rowIds: ['c1'] }] },
+    { action: 'taskStart', id: board.id, expectedRevision: 0, requestId: 'wire-3', templateKey: 'plan_restock', provider: 'fixture', model: 'model-a', consent: true },
+    { action: 'taskDecide', id: board.id, expectedRevision: 1, requestId: 'wire-4', proposalId: 'p', decision: 'auto' },
+    { action: 'taskDecide', id: board.id, expectedRevision: 1, requestId: 'wire-5', proposalId: 'p', decision: 'approve', feedback: 'no' },
+    { action: 'taskDecide', id: board.id, expectedRevision: 1, requestId: 'wire-6', proposalId: 'p', decision: 'reject', feedback: 'x'.repeat(2001) },
+    { action: 'taskDraft', id: board.id, taskId: 't', draftId: 'd', limit: 16001 },
+    { action: 'taskDraft', id: board.id, taskId: 't', draftId: 'd', offset: -1 },
+    { action: 'taskDraft', id: board.id, taskId: 't', draftId: 'd', limit: 0 },
+    { action: 'taskStart', id: board.id, expectedRevision: 1, requestId: 'wire-7', templateKey: 'plan_restock', provider: 'fixture', model: 'model-a', consent: true, root: 'x'.repeat(5000) },
+  ];
+  for (const request of bad) {
+    await assert.rejects(hostRun(host, request), error => ['INVALID', 'DENIED'].includes(error.code), JSON.stringify(request).slice(0, 120));
+  }
+  await assert.rejects(hostRun(host, base, undefined, () => false), { code: 'DENIED' });
+  await assert.rejects(hostRun(host, { action: 'taskDecide', id: board.id, expectedRevision: 1, requestId: 'wire-8', proposalId: 'p', decision: 'approve', feedback: 'why' }), { code: 'INVALID' });
+  assert.equal(invocations.length, 0);
+  assert.equal((await readLedger(harness.facility, board.id)), null, 'invalid wire requests never created a task ledger');
+  await assert.rejects(hostRun(host, { action: 'taskGet', id: board.id, taskId: 'missing' }), { code: 'NOT_FOUND' });
+  await assert.rejects(hostRun(host, { action: 'taskGet', id: 'missing-board', taskId: 't' }), { code: 'NOT_FOUND' });
+
+  // allowRoot:false template rejects an explicitly supplied root with DENIED.
+  await assert.rejects(hostRun(host, { ...base, root: '/synthetic/root' }), { code: 'DENIED' });
+  const started = await hostRun(host, base);
+  assert.equal(started.ok, true);
+  await waitTask({ run: request => hostRun(host, request) }, board.id, started.task.id, task => task.status === 'completed');
+});
+
+test('Host archive stops active task runs before archiving, blocks approval, and unarchive keeps the task paused/stale without auto-run', async t => {
+  let invocations = 0;
+  const signals = [];
+  const runTask = async (_ctx, options) => {
+    invocations++;
+    signals.push(options.signal);
+    options.onProgress?.({ type: 'started' });
+    options.onProgress?.({ type: 'step', step: 1, maxSteps: options.maxSteps, remainingSteps: options.maxSteps - 1 });
+    const draft = options.tools.find(tool => tool.name === 'draft_write');
+    options.onProgress?.({ type: 'tool', name: 'draft_write', step: 1 });
+    const written = await draft.execute({ action: 'create', title: '归档前草稿', text: '归档前的任务草稿' });
+    assert.equal(written.ok, true);
+    options.onProgress?.({ type: 'result', name: 'draft_write', ok: true, step: 1 });
+    const stage = options.tools.find(tool => tool.name === 'proposal_stage');
+    options.onProgress?.({ type: 'tool', name: 'proposal_stage', step: 1 });
+    const staged = await stage.execute({
+      summary: '归档前待审提案', operations: [{ op: 'update', table: 'contracts', id: 'c1', field: 'risk_level', value: '中' }],
+    });
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+    options.onProgress?.({ type: 'result', name: 'proposal_stage', ok: true, step: 1 });
+    return waitAbort(options.signal);
+  };
+  const harness = await createHostHarness(t, { runTask });
+  const { host, board } = harness;
+  const started = await hostRun(host, startRequest(board.id, 1, { requestId: 'arch-start' }));
+  const waiting = await until(
+    () => hostRun(host, { action: 'taskGet', id: board.id, taskId: started.task.id }),
+    result => result.task.proposals.length === 1 && result.task.proposals[0].status === 'pending', { message: 'pending proposal before archive' });
+  const proposalId = waiting.task.proposals[0].id;
+  assert.equal(invocations, 1);
+  const archived = await hostRun(host, { action: 'archive', id: board.id, expectedRevision: 1, requestId: 'arch-1', value: true });
+  assert.equal(archived.archived, true);
+  assert.equal(archived.revision, 2);
+  assert.equal(signals[0].aborted, true, 'archive aborts the active run signal');
+  const afterArchive = await hostRun(host, { action: 'taskGet', id: board.id, taskId: started.task.id });
+  assert.equal(afterArchive.task.runs[0].status, 'cancelled');
+  assert.equal(afterArchive.task.runs[0].error.code, 'ARCHIVED');
+  assert.equal(afterArchive.task.status, 'awaiting_review');
+  assert.equal(afterArchive.task.pauseReason, 'archive');
+  assert.equal(afterArchive.task.drafts.length, 1);
+  assert.equal(afterArchive.task.proposals[0].status, 'pending');
+  assert.equal(invocations, 1);
+  await assert.rejects(hostRun(host, restockRequest(board.id, 2, { requestId: 'arch-start-blocked' })), { code: 'INVALID' });
+  await assert.rejects(hostRun(host, {
+    action: 'taskDecide', id: board.id, expectedRevision: 2, requestId: 'arch-approve-blocked',
+    proposalId, decision: 'approve',
+  }), { code: 'INVALID' });
+  assert.equal((await hostRun(host, { action: 'get', id: board.id })).data.contracts[0].risk_level, '低');
+
+  const unarchived = await hostRun(host, { action: 'archive', id: board.id, expectedRevision: 2, requestId: 'arch-2', value: false });
+  assert.equal(unarchived.archived, false);
+  assert.equal(unarchived.revision, 3);
+  await delay(20);
+  assert.equal(invocations, 1, 'unarchive never auto-runs a task');
+  const afterUnarchive = await hostRun(host, { action: 'taskGet', id: board.id, taskId: started.task.id });
+  assert.equal(afterUnarchive.task.status, 'awaiting_review');
+  assert.equal(afterUnarchive.task.runs[0].status, 'cancelled');
+  await assert.rejects(hostRun(host, {
+    action: 'taskDecide', id: board.id, expectedRevision: 3, requestId: 'arch-approve-stale',
+    proposalId, decision: 'approve',
+  }), { code: 'STALE' });
+  const final = await hostRun(host, { action: 'taskGet', id: board.id, taskId: started.task.id });
+  assert.equal(final.task.proposals[0].status, 'stale');
+  assert.equal(final.task.status, 'paused');
+  assert.equal((await hostRun(host, { action: 'get', id: board.id })).data.contracts[0].risk_level, '低');
+});
+
+function draftOnlyRunner() {
+  return scriptRunner(async ({ call, options }) => {
+    const shared = await call('draft_write', { action: 'create', title: '共享草稿', text: '共享草稿正文' });
+    assert.equal(shared.ok, true);
+    if (options.prompt.includes('审阅报告')) {
+      const unique = await call('draft_write', { action: 'create', title: '独有草稿', text: '只属于工作台一的正文' });
+      assert.equal(unique.ok, true);
+    }
+    return '草稿已写好';
+  });
+}
+
+test('Host purge stops/removes the board task ledger and garbage-collects only its unreferenced draft blobs; other boards stay intact', async t => {
+  const harness = await createHostHarness(t, { data: boardA(), runTask: draftOnlyRunner() });
+  const { host, board: board1, facility } = harness;
+  // Second and third boards share the same Host/facility.
+  const extraStore = createStore(facility);
+  const board2 = await seedBoard(extraStore, sampleDefinition(), boardA());
+  const board3 = await seedBoard(extraStore, sampleDefinition(), boardB());
+  await extraStore.close();
+
+  const start1 = await hostRun(host, startRequest(board1.id, 1, { requestId: 'gc-1' }));
+  const task1 = (await waitTask({ run: request => hostRun(host, request) }, board1.id, start1.task.id, task => task.status === 'completed')).task;
+  const start2 = await hostRun(host, restockRequest(board2.id, 1, { requestId: 'gc-2' }));
+  const task2 = (await waitTask({ run: request => hostRun(host, request) }, board2.id, start2.task.id, task => task.status === 'completed')).task;
+  const start3 = await hostRun(host, restockRequest(board3.id, 1, { requestId: 'gc-3' }));
+  const task3 = (await waitTask({ run: request => hostRun(host, request) }, board3.id, start3.task.id, task => task.status === 'completed')).task;
+  assert.equal(task1.drafts.length, 2);
+  assert.equal(task2.drafts.length, 1);
+  assert.equal(task3.drafts.length, 1);
+  const shaShared = task1.drafts[0].revisions[0].sha256;
+  const shaUnique = task1.drafts[1].revisions[0].sha256;
+  assert.equal(task2.drafts[0].revisions[0].sha256, shaShared, 'content-addressed blob is shared across boards');
+  assert.equal(task3.drafts[0].revisions[0].sha256, shaShared);
+  // An orphan blob (written before any ledger reference, as after a crash).
+  const storage = createTaskStorage(facility);
+  const orphan = makeDraftBlob('孤儿草稿正文', { kind: 'text', title: '孤儿', createdAt: 7 });
+  await storage.putBlob(orphan.sha256, orphan);
+  assert.deepEqual(new Set(await storage.listBlobKeys()), new Set([shaShared, shaUnique, orphan.sha256]));
+  await storage.close();
+
+  const purged = await hostRun(host, {
+    action: 'purge', id: board1.id, expectedRevision: 1, requestId: 'purge-board-1', confirm: true,
+  });
+  assert.equal(purged.purged.id, board1.id);
+  await assert.rejects(hostRun(host, { action: 'taskList', id: board1.id }), { code: 'NOT_FOUND' });
+  assert.equal(await readLedger(facility, board1.id), null);
+  const check = createTaskStorage(facility);
+  const remaining = new Set(await check.listBlobKeys());
+  await check.close();
+  assert.equal(remaining.has(shaUnique), false, 'unique draft blob of purged board is deleted');
+  assert.equal(remaining.has(orphan.sha256), false, 'orphan blob is garbage-collected');
+  assert.equal(remaining.has(shaShared), true, 'shared blob referenced by other boards is retained');
+  assert.ok(await readLedger(facility, board2.id));
+  assert.ok(await readLedger(facility, board3.id));
+  const survived2 = await hostRun(host, { action: 'taskGet', id: board2.id, taskId: task2.id });
+  assert.equal(survived2.task.status, 'completed');
+  const draft2 = survived2.task.drafts[0];
+  const slice = await hostRun(host, { action: 'taskDraft', id: board2.id, taskId: task2.id, draftId: draft2.draftId });
+  assert.equal(slice.text, '共享草稿正文');
+  const survived3 = await hostRun(host, { action: 'taskGet', id: board3.id, taskId: task3.id });
+  assert.equal(survived3.task.drafts.length, 1);
+});
+
+test('Host purge with an active task first aborts its run, then deletes ledger and draft blobs', async t => {
+  let signal;
+  const runTask = async (_ctx, options) => {
+    signal = options.signal;
+    options.onProgress?.({ type: 'started' });
+    options.onProgress?.({ type: 'step', step: 1, maxSteps: options.maxSteps, remainingSteps: options.maxSteps - 1 });
+    const draft = options.tools.find(tool => tool.name === 'draft_write');
+    options.onProgress?.({ type: 'tool', name: 'draft_write', step: 1 });
+    const written = await draft.execute({ action: 'create', title: '清理前草稿', text: '清理前已经落盘的草稿' });
+    assert.equal(written.ok, true);
+    options.onProgress?.({ type: 'result', name: 'draft_write', ok: true, step: 1 });
+    return waitAbort(options.signal);
+  };
+  const harness = await createHostHarness(t, { runTask });
+  const { host, board, facility } = harness;
+  const started = await hostRun(host, restockRequest(board.id, 1, { requestId: 'purge-active-start' }));
+  const withDraft = await until(
+    () => hostRun(host, { action: 'taskGet', id: board.id, taskId: started.task.id }),
+    result => result.task.drafts.length === 1, { message: 'draft before active purge' });
+  const sha = withDraft.task.drafts[0].revisions[0].sha256;
+  const purged = await hostRun(host, {
+    action: 'purge', id: board.id, expectedRevision: 1, requestId: 'purge-active', confirm: true,
+  });
+  assert.equal(purged.purged.id, board.id);
+  assert.equal(signal.aborted, true);
+  assert.equal(await readLedger(facility, board.id), null);
+  const storage = createTaskStorage(facility);
+  assert.equal((await storage.listBlobKeys()).includes(sha), false);
+  await storage.close();
+});
+
+test('Host dispose interrupts active task work and persists it; a reloaded Host does not auto-resume but accepts explicit taskResume', async t => {
+  const facility = taskMemory();
+  let firstInvocations = 0;
+  const signalBox = {};
+  const firstHost = await createHostHarness(t, {
+    facility,
+    runTask: async (_ctx, options) => {
+      firstInvocations++;
+      signalBox.signal = options.signal;
+      options.onProgress?.({ type: 'started' });
+      return waitAbort(options.signal);
+    },
+  });
+  const { host: host1, board } = firstHost;
+  const started = await hostRun(host1, restockRequest(board.id, 1, { requestId: 'dispose-start' }));
+  await until(() => firstInvocations, n => n === 1);
+  await host1.dispose();
+  assert.equal(signalBox.signal.aborted, true);
+  const journal = await readLedger(facility, board.id);
+  assert.equal(journal.tasks[0].status, 'paused');
+  assert.equal(journal.tasks[0].pauseReason, 'reload');
+  assert.equal(journal.tasks[0].runs[0].status, 'interrupted');
+  assert.equal(journal.tasks[0].runs[0].error.code, 'INTERRUPTED');
+
+  let secondInvocations = 0;
+  const host2 = createStudioHost({ storageDomain: facility, get() { return null; } }, {
+    execution: {
+      runTask: async () => {
+        secondInvocations++;
+        return 'reloaded-result';
+      },
+      authorizeModel: async () => {}, openSources: async () => { throw Error('unused'); },
+    },
+  });
+  t.after(() => host2.dispose());
+  await delay(25);
+  assert.equal(secondInvocations, 0, 'reloading the Host does not run models');
+  const got = await hostRun(host2, { action: 'taskGet', id: board.id, taskId: started.task.id });
+  assert.equal(got.task.status, 'paused');
+  assert.equal(got.task.runs.length, 1);
+  const resumed = await hostRun(host2, {
+    action: 'taskResume', id: board.id, taskId: started.task.id, expectedRevision: 1, requestId: 'dispose-resume',
+  });
+  assert.equal(resumed.task.runs.length, 2);
+  const done = await waitTask({ run: request => hostRun(host2, request) }, board.id, started.task.id, task => task.status === 'completed');
+  assert.equal(done.task.runs[1].finalText, 'reloaded-result');
+  assert.equal(secondInvocations, 1);
+});

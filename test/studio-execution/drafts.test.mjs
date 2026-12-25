@@ -242,3 +242,15 @@ test('proposal open references are counted by GC, closed proposals are not', () 
   assert.equal(referenced.has(sha), true);
   assert.equal(referenced.has(b), false);
 });
+
+test('empty append text is rejected without creating a revision or a blob', async () => {
+  const task = makeTask();
+  const storage = memoryStorage();
+  const created = await write(task, storage, { action: 'create', draftId: 'd1', text: '第一段' });
+  const before = await storage.list();
+  await assert.rejects(write(created.task, storage, {
+    action: 'append', draftId: 'd1', expectedRevision: 1, text: '',
+  }), { code: 'INVALID' });
+  assert.deepEqual(await storage.list(), before);
+  assert.equal(created.task.drafts[0].revisions.length, 1);
+});
