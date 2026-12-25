@@ -35,6 +35,14 @@ const allowed = {
   taskStopAll: 'id requestId',
   taskEnable: 'id requestId',
   taskDecide: 'id expectedRevision requestId proposalId decision feedback?',
+  assistantOpen: 'boardId sessionId? provider model context?',
+  assistantSend: 'sessionId text provider? model? context?',
+  assistantGet: 'sessionId',
+  assistantStop: 'sessionId',
+  assistantConfirmCard: 'sessionId cardId requestId',
+  assistantDismissCard: 'sessionId cardId',
+  assistantReset: 'sessionId',
+  assistantCardDetail: 'sessionId cardId',
 };
 const messages = {
   INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
@@ -99,6 +107,10 @@ export function parse(input) {
   catch (e) { throw problem(e.code === 'CAPACITY' ? 'CAPACITY' : 'INVALID'); }
   check(plain(input) && typeof input.action === 'string' && Object.hasOwn(allowed, input.action));
   const r = structuredClone(input);
+  if (r.action.startsWith('assistant')) {
+    exact(r, `action ${allowed[r.action]}`);
+    return parseAssistantRequest(r);
+  }
   if (r.action === 'preflight') {
     try {
       exact(r, `action ${allowed.preflight}`);
@@ -226,6 +238,26 @@ export function parse(input) {
       if ('keys' in part) check(Array.isArray(part.keys) && part.keys.every(key => typeof key === 'string'));
     }
   }
+  return r;
+}
+
+function parseAssistantRequest(r) {
+  const idToken = value => {
+    line(value, 80);
+    check(/^[A-Za-z0-9_-]{1,80}$/.test(value));
+  };
+  if ('sessionId' in r) idToken(r.sessionId);
+  if ('cardId' in r) idToken(r.cardId);
+  if ('boardId' in r) check(typeof r.boardId === 'string' && r.boardId.length <= 256 && !/[\u0000-\u001f]/u.test(r.boardId));
+  for (const key of ['provider', 'model']) {
+    if (key in r) {
+      line(r[key], key === 'provider' ? 192 : 256);
+      check(r[key].trim() === r[key] && !/[\s"'`\\]|:\/|^[~/]/u.test(r[key]));
+    }
+  }
+  if ('text' in r) check(typeof r.text === 'string' && r.text.trim().length > 0 && r.text.length <= 8000 && !r.text.includes('\0'));
+  if ('context' in r) check(plain(r.context) && JSON.stringify(r.context).length <= 32768);
+  if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));
   return r;
 }
 

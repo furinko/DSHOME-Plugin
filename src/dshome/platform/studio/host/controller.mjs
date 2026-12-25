@@ -3,6 +3,7 @@ import { createOperations } from './operations.mjs';
 import { parse, check, bytes, failure } from './requests.mjs';
 import { validated } from './drafts.mjs';
 import { createPreflight } from './preflight.mjs';
+import { createAssistantManager } from './assistant.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../store/resolve.mjs';
 import { createModelBudget } from '../engine/budget.mjs';
 
@@ -24,6 +25,15 @@ export function createController(ports, options) {
   const jobs = createJobs({...ports, load}, options, budget);
   const ops = createOperations(ports, options?.operations, budget);
   const probe = createPreflight(ports, options?.preflightTimeout);
+  const assistant = ports.assistant ?? createAssistantManager({
+    store, tasks, budget,
+    authorizeModel: options?.assistant?.authorizeModel ?? ports.authorizeModel,
+    getLlm: options?.assistant?.getLlm ?? (() => options?.assistant?.llm ?? (ports.getLlm ? ports.getLlm() : null)),
+  }, {
+    limits: options?.assistant?.limits,
+    now: options?.assistant?.now,
+    idFactory: options?.assistant?.idFactory,
+  });
   async function dispatch(r, access) {
     const {authorized} = access;
     switch (r.action) {
@@ -69,6 +79,7 @@ export function createController(ports, options) {
         return {text:validated(() => ports.exportPackage(board.definition))};
       }
       default:
+        if (r.action.startsWith('assistant')) return assistant.run(r, access);
         if (tasks && tasks.actions.includes(r.action)) return tasks.run(r, access);
         return ops.actions.includes(r.action) ? ops.run(r, access) : jobs.run(r, access);
     }
@@ -105,11 +116,11 @@ export function createController(ports, options) {
       const stopTasks = tasks ? tasks.dispose() : Promise.resolve();
       life.abort();
       ops.dispose();
-      shutdown = Promise.all([jobs.dispose(), store.close(), stopTasks]).then(() => { budget.dispose(); });
+      shutdown = Promise.all([jobs.dispose(), store.close(), stopTasks, assistant.dispose()]).then(() => { budget.dispose(); });
     }
     return shutdown;
   }
-  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); ops.revoke(peer); tasks?.revoke(peer); }
+  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); ops.revoke(peer); tasks?.revoke(peer); assistant.revoke(peer); }
   function cancelLegacy(ids) {
     try { jobs.cancelLegacy(ids); } catch { /* best-effort memory cleanup only */ }
   }

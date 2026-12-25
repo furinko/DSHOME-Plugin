@@ -3,6 +3,8 @@ import { authoring } from './authoring.mjs';
 import { preview } from './preview.mjs';
 import { translator } from './locale.mjs';
 import { studioSession, isDirty } from './session.mjs';
+import { createAssistantDrawer } from './assistant.mjs';
+import { assistantText } from './assistant-locale.mjs';
 export { disposeStudio } from './session.mjs';
 export { studioZh, studioEn } from './locale.mjs';
 
@@ -19,6 +21,7 @@ export function createStudio(React, options = {}) {
   const { pages, NewMenu } = authoring(React, ui);
   const { Job, Desk, History } = preview(React, ui, options);
   const components = { ...pages, desk: Desk, history: History };
+  const AssistantDrawer = createAssistantDrawer(React, ui, { pollMs: options.assistantPollMs });
   function issue(e, t) {
     if (!e) return null;
     return h('div', { role: 'alert', className: 'wsc-alert' },
@@ -237,7 +240,16 @@ export function createStudio(React, options = {}) {
     const t = translator(api, locale);
     const callback = React.useRef(onCatalog);
     const [dialog, setDialog] = React.useState(null);
+    const [assistantOpen, setAssistantOpen] = React.useState(false);
     const current = snap.tabs.find(tab => tab.key === snap.active);
+    const currentState = current ? current.read() : null;
+    const activeBoard = currentState?.board ?? null;
+    const onAssistantBoardCommitted = boardId => {
+      if (!current || !boardId) return;
+      const st = current.read();
+      if (st.board?.id === boardId && !isDirty(st) && !st.busy && !st.pending && current.load) void current.load();
+      else void session.reload();
+    };
     const boardId = current?.read().board?.id;
     const opened = JSON.stringify(snap.tabs.map(tab => tab.read().board?.id).filter(Boolean));
     React.useLayoutEffect(() => { callback.current = onCatalog; });
@@ -278,9 +290,16 @@ export function createStudio(React, options = {}) {
           return h('div', { className: 'wsc-group', key: tab.key },
             btn(`${isDirty(s) ? '• ' : ''}${label}`, () => session.select(tab), false, '', { 'aria-pressed': tab === current, title: label }),
             btn('×', () => close(tab), !!s.pending || !!s.busy || !!s.opConfirm || !!s.scenario?.pending, 'plain', { 'aria-label': `${t('Close')} · ${label}` }));
-        }), btn('＋', () => session.open('create'), false, 'plain', { title: t('Create'), 'aria-label': t('Create') })),
+        }), btn('＋', () => session.open('create'), false, 'plain', { title: t('Create'), 'aria-label': t('Create') }),
+        h('div', { className: 'wsc-grow' }),
+        btn(assistantText(api, locale, 'Title'), () => setAssistantOpen(v => !v), false, assistantOpen ? 'primary' : '',
+          { 'aria-label': assistantText(api, locale, 'ToggleAria'), 'aria-pressed': assistantOpen, 'aria-expanded': assistantOpen, 'data-assistant-toggle': 'true' })),
       h(Library, { x }), h('div', { className: 'wsc-panes', hidden: !current },
         ...snap.tabs.map(tab => h(Panel, { key: tab.key, shared: x, tab }))),
+      h(AssistantDrawer, {
+        api, board: activeBoard, selected: currentState?.ui?.selected ?? {}, locale,
+        open: assistantOpen, onOpenChange: setAssistantOpen, onBoardCommitted: onAssistantBoardCommitted,
+      }),
       dialog && h(ConfirmDialog, { dialog, t, session, api, onClose: () => setDialog(null) }));
   };
 }
