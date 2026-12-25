@@ -6,6 +6,7 @@
 - 承接方式：**保留并继续** `agent-12` 留在工作树的未提交改动，未 reset、未丢弃、未覆盖；逐项核对判据后补全/修正，最终在本地 `main` 提交。
 - 实现提交：`250968d5573a0ab7da4dc59c6e28f2192feabff8`（`feat(studio): wire Studio task panel UI and t-92 follow-up fixes (t-94 S5)`）；补强测试提交：`9b0a26a306d1bc32122fe3b3c7ef2494357640ec`（`test(studio): verify checked UNCERTAIN task start reuses its requestId (t-94)`）；本报告单独提交。均在本地 `main`，未建分支/worktree、未 push。
 - 范围声明：**S5 已接线并有确定性组件/控制器测试**；t-92 复核的六项非阻断处置已落地并同步文档/测试；S6 全量验收、真实桌面 GUI、真实 React/DOM、真实模型小预算验收**未执行**。未安装/切候选、未重启、未调用真实模型、未操作桌面 UI、未改 DSH 核心/`dsh-mind`/clean 候选/profile/用户台；临时物已清。
+- 返工记录（attempt 2，2026-12-25）：首次交卷被独立 reviewer-t89 REJECT（阻断 B1/B2，报告 `%TEMP%\t94-review\report.md`）；返工修复与复跑证据见 §6，返工实现提交 `5e3096225c44cd66e4b994de3446393002eaa29d`。§1–§5 为 attempt 1 记录，attempt 2 的实测计数与提交链以 §6 为准。
 
 ## 1. 验证命令、实测计数与退出码
 
@@ -109,3 +110,62 @@ rc.5 探针运行环境：`ELECTRON_RUN_AS_NODE=1`、`DSH_NODE_EXECUTABLE=E:\Dee
 - 提交：`250968d5573a0ab7da4dc59c6e28f2192feabff8`（父 `7a28864`）、`9b0a26a306d1bc32122fe3b3c7ef2494357640ec`、本报告提交；本地仅 `main`，未建分支/worktree；未 push，`origin/main` 保持 `e01f47d`。交付时 `git status --porcelain` 为空（报告提交后）、`git diff --check` 退出 0。
 - 临时产物：`%TEMP%\t94-*`（测试输出、调试脚本、探针 stdout/stderr）在报告提交前删除；本轮 `package.mjs` 产生的 `%TEMP%\dshome-t16-zS1Qoz`、`%TEMP%\dshome-t16-zvzcEj` 与 rc.5 探针产生的 `%TEMP%\whale-sdk-proof-CdrzDQ` 一并清理；更早轮次或他人的 `t92-*`/旧 `dshome-t*` 目录未触碰。测试自身临时目录（sdk-tasks/sdk-storage 等）由脚本清理。
 - 未触碰：`dsh-mind`、DSH 核心、clean 候选、`profiles/desktop`、用户台 `dshome_studio.json`/`dshome_platform.json`。
+
+## 6. Attempt 2 返工：复核拒收项修复与独立探针复跑
+
+- 基线：本地 `main=f2ac2129081f2b430d58ae0fc69654289e33b0a9`（ahead 9 未推、工作树干净、仅 `main`），未回退已有正确改动、未放宽任何既有断言。
+- 返工实现提交：`5e3096225c44cd66e4b994de3446393002eaa29d`（`fix(studio): lock UNCERTAIN starts and revoke root consent on change (t-94 attempt 2)`，8 文件 +529/−47）；本报告追补单独提交。本地 `main` 未建分支/worktree、未 push。
+- 拒收来源：独立 reviewer-t89 复核 REJECT（`%TEMP%\t94-review\report.md`），2 项确定性阻断（B1 UNCERTAIN 发起锁定可绕过、B2 root 独立同意跨路径沿用）与 5 项非阻断建议。
+
+### 6.1 阻断 B1：UNCERTAIN 发起锁定不可绕过，显式核对后原请求幂等重放
+
+- 位置：`src/dshome/platform/studio/client/tasks.mjs`。
+- 锁定：`startUncertain` 为真时，模板/合同输入/标题/root/root 同意/模型/发起同意/重新加载模型/收起表单/顶部发起切换全部 `disabled`；各字段 handler 与 `openStart`、`submitStart`、`loadModels` 均同步检查 `lockedNow()`/`lockedRef` 并直接拒绝，即使事件被直接调用也不会改状态、清 `startUncertain` 或清 `startReq`。`loadModels` 在锁定期直接返回；若目录请求在锁定前已在途，完成时只更新目录列表，不清模型选择/同意/锁定。
+- 唯一解锁：仅用户点击「我已核对，刷新任务列表」触发 `checkUncertain()`；该函数先设置 `startChecking`（按钮禁用并显示「正在刷新并核对…」），实际 `await loadList()` 成功且未断开/卸载后才清 `startUncertain`；刷新失败或断线保持锁定与原 `requestId`。`checkFlight` 防重入。成功发起或切换工作台才重置发起状态；字段编辑不再写 `startUncertain:false`。
+- 原请求重放：`startReq` 保存 `{key, requestId, base}`；`startKey` 排除服务器状态 `expectedRevision`。显式核对后若表单未改动，即使核对期间 Board 修订已前进，也发送原 `stored.base`（含原 `expectedRevision`）与原 `requestId`，由 Host 既有回执先于修订检查重放并返回原任务；不创建第二个任务、不再次调用模型。若用户核对后主动改动表单，才按新表单生成新请求。
+- 新增回归：
+  - `test/studio-tasks/ui.test.mjs` “UNCERTAIN start locks every field, close/reopen and model reload until explicit verification, then replays the original request”：断言所有控件禁用；对模板/输入/标题/root/两类同意/模型调用 `change`、点击重新加载模型/收起/顶部发起均被拒；目录 `aiCalls` 不增加、表单值保持原样、无第二次 `taskStart`；修改 `board.revision=2` 后显式核对解锁，再提交的请求与首次 `deepEqual`（同 `requestId`、同 `expectedRevision:1`）。
+  - `test/studio-tasks/integration.test.mjs` “Studio UNCERTAIN start keeps the form, model route and requestId locked, and explicit verification replays the real Host receipt without a duplicate task”：真实 `createStudioHost` + 真实 kernel/台账/存储域；首次 `taskStart` 由 Host 实际创建任务后模拟响应丢失抛 `UNCERTAIN`。随后尝试改标题/模板/模型/同意、重载模型、关闭重开均被拒且无第二次调用；显式核对后重发同一 `requestId` 与原请求体，真实 Host 回执重放，`taskList` 任务数保持 1、Run 数 1、脚本 runner 仅调用 1 次。
+- 独立评审探针复跑（未改探针文件，仅以本仓库当前代码运行 `node %TEMP%\t94-review\probe.mjs` 与 `probe-host.mjs`，均 exit 0）：`probe.mjs` 的 `uncertainEdit`：`lockedDisabled:true, afterEditDisabled:true, startCount:1`（无第二次请求）；`uncertainClose`：`closeFound:true, closeDisabled:true, reopenSubmitDisabled:true, startCount:1`；`probe-host.mjs`：`locked:true, afterEditDisabled:true, tasksAfterUncertain:1, tasksAfterSecond:1, startCount:1, taskTitles:["制定补货计划"]`。修复前同一探针为 `afterEditDisabled:false/startCount:2/tasksAfterUncertain:1→2`。
+
+### 6.2 阻断 B2：root 文本任何变化即撤销独立同意
+
+- `root` 输入 `onChange` 现在无条件 `setAccount({ root: value, rootConsent: false })`（含清空；非空也不沿用旧同意）；root 同意勾选 handler 要求 `rootValue` 非空且锁定/忙碌时拒绝；提交 payload 仍只带单个 `consent:true` 与 `root`。`root` 变化同时清 `startReq`（新目录新请求）。
+- 新增 UI 回归 “changing or clearing the authorized root revokes prior root consent and requires consent for the new directory”：目录 A 勾选后改目录 B → root 同意清空且提交禁用、通用模型同意保留；清空 root → 同意框 unchecked 且 disabled；重新输入目录 B → 仍需重新勾选；对新目录重新勾选后才可提交，实测 payload `root:'C:\\Authorized\\Two', consent:true` 且无 `rootConsent` 字段。
+- 独立探针复跑：`rootConsentCarry: { beforeDisabled:false, afterDisabled:true, rootConsentStillChecked:false }`（修复前 `afterDisabled:false, rootConsentStillChecked:true` 并发送 B+consent）。
+
+### 6.3 非阻断建议逐项处置
+
+1. **列表/详情修订与安全标志取一致/保守值**：`boardRevision` 取 `listData.boardRevision`、`detailData.boardRevision`、`board.revision` 中最大安全非负整数；`archived` 为列表/详情/当前 Board 任一为真；`halted` 为列表或详情任一为真（宁可短暂禁用，不让较旧快照重新启用写按钮）。新增 UI 回归：“approval uses the highest board revision across list and detail snapshots”（列表 v1、详情 v2 → 显示 `工作台修订 · v2`、基于 v1 的 pending 提案批准按钮禁用而驳回仍可用）与 “halted reported only by the detail snapshot keeps resume and halt controls disabled”（列表 `halted:false`、详情 `halted:true` → 继续与紧急停止禁用）。
+2. **确认按钮视觉禁用纳入断线/归档**：`renderConfirm` 的确认按钮 `disabled = writesBlocked || linkLost || archived`（`writesBlocked` 已含 busy/归档/断线）；`performControl` 的同步写边界保留。新增 UI 回归：“control confirmation buttons disable on disconnect and archive without sending any write”（暂停确认展开后断开 → 确认按钮 disabled 且点击不发 `taskPause`；继续确认展开后 `setBoard(archived)` → 确认按钮 disabled 且不发任何 task 写请求）。
+3. **草稿预览失败可重试、成功清旧 issue**：`DraftContent` 增加 `retryTick`，首屏读取失败（`status:'error'`）显示显式「重试读取草稿」按钮（带名称上下文 `aria-label`），点击后重试同一 `taskDraft`（同草稿/修订/offset）；`loadMore` 成功时清 `issue:null`；加载更多失败保留文本并用原「加载下一页草稿」按钮显式重试。中英文新增成对 key `TaskDraftRetry`（以及核对中的 `TaskStartChecking`）。新增 UI 回归：“draft preview retries a failed first page and clears the old error after a successful load more”（首屏首次失败 → `[UNAVAILABLE]` 且 raw 不渲染 → 重试成功清 alert；加载更多首次失败 → alert、按钮仍在 → 再次点击成功追加尾部、alert 清除并显示已到末尾；实测 offset 0 调用 2 次、offset 16000 调用 2 次）。注意：草稿加载更多失败后的重试入口沿用已有「加载下一页草稿」按钮（显式点击，不自动重试）。
+4. **CAPABILITY_GUIDE 恢复安全事实且保持在 maker 默认 4000 切片内**：`engine/capabilities.mjs` 的 execution 已接线行改为 `propose-only（不自动审批/提交/重试，无后台；正式写入须 owner 批准），无货币`；同时压缩同段 execution 扩展与接线句的冗词（未删除任何事实：extensions 门槛、roles/tasks 数量、字段白名单/上限、limits、禁止字段、hostWired/runtimeSupported/uiWired/scope/仅 execution@1 台/真实桌面 GUI+真实模型未验证等均保留）。实测 `CAPABILITY_GUIDE.length=1992`、`ENGINE_GUIDE.length=4879`；execution 已接线行结束于 3952，`自由图形` 起于 3953，`canvas` 起于 3989（`ENGINE_GUIDE.slice(0,4000)` 含完整 `canvas`）。`test/studio-execution/schema.test.mjs` 增断言：4 条安全事实同时存在于 `CAPABILITY_GUIDE` 与默认 4000 字符切片，且切片含 `canvas`；`test/studio-maker/maker.test.mjs` 既有 `/canvas/` 断言原样通过。
+5. **t-93 脏树不可逐字节对照**：评审报告确认原 `agent-12` 未提交脏工作树已不存在，attempt 2 也未再见到该脏树，无法逐字节比对“全部保留”。可核实事实：attempt 1 的三提交链完整，t-93 判据所列 S5 文件/测试均在提交中且 attempt 2 全量测试通过；本报告不声称已做逐字节对照。
+
+### 6.4 Attempt 2 实测验证（2026-12-25）
+
+Node：`E:\DeepSeek_Harness_Desktop\resources\runtime\primary-runtime\dependencies\node\bin\node.exe`（v24.22.3）。
+
+| 验证 | 命令 | 实测结果 | 退出码 |
+|---|---|---|---|
+| 全量确定性测试 | `node --test "test/platform-*/*.test.mjs" "test/studio-*/*.test.mjs"` | **tests 680 / pass 679 / fail 0 / cancelled 0 / skipped 1 / todo 0**（attempt 1 为 673；净增 7：UI +6、真实 Host 集成 +1；既有 1 项 skip 保留） | 0 |
+| execution 单测 | `node --test "test/studio-execution/*.test.mjs"` | **tests 87 / pass 87 / fail 0 / skipped 0** | 0 |
+| 任务面板单测 | `node --test "test/studio-tasks/*.test.mjs"` | **tests 31 / pass 31 / fail 0 / skipped 0**（集成 2 + UI 29；attempt 1 为 24） | 0 |
+| execution+maker+tasks 联合 | `node --test test/studio-execution/*.test.mjs test/studio-maker/*.test.mjs test/studio-tasks/*.test.mjs` | **tests 152 / pass 152 / fail 0 / skipped 0** | 0 |
+| 打包一致性/隔离挂载 | `node test/dshome/entry/package.mjs` | tests 1 / pass 1 / fail 0；`identical:true`；`index.js cddd3f0ec09a94ef30c46d6cbf92bdb38411a74f3a0dfdcb255798b1e05a4132`、`client.js 725ed14eef0d182bf1b4205e1a54500281d8b4dc7d666d93b02b0b9db6452221`、`package.json f06ba898c6f41162dd6947753f9a97b28614b047369fc0e0199ec95f4e1ab772` | 0 |
+| rc.5 离线探针：任务适配器 | `test/studio-execution/sdk-proof.mjs` | 3 条 PASS | 0 |
+| rc.5 离线探针：Host 任务端到端 | `test/studio-execution/sdk-tasks.mjs` | 1 条 PASS（真实 AgentLoop→kernel→台账/草稿→单次 `store.edit`；重载空闲） | 0 |
+| rc.5 真实存储域探针 | `test/studio-execution/sdk-storage.mjs` | 2 条 PASS | 0 |
+| rc.5 既有 Agent 探针 | `test/studio-agent/sdk-proof.mjs` | 7 条 PASS | 0 |
+| rc.5 既有 Hostproof | `test/studio-hostproof/run.mjs` | 12 条 PASS | 0 |
+| 独立评审探针复跑 | `node %TEMP%\t94-review\probe.mjs`；`probe-host.mjs` | exit 0；输出见 §6.1/§6.2（B1/B2 均不再复现） | 0 / 0 |
+| 空白/EOF 检查 | `git diff --check` | 无输出 | 0 |
+
+rc.5 探针环境同 §1：`ELECTRON_RUN_AS_NODE=1`、`DSH_NODE_EXECUTABLE=E:\DeepSeek_Harness_Desktop\DeepSeek Harness.exe`、`DSH_SDK_ROOT=$env:DSH_INSTALL_DIR`，`Start-Process -Wait` 捕获 stdout/stderr 与退出码；在 attempt 2 全部代码改动（含 capabilities.mjs 压缩）之后运行。
+
+### 6.5 Attempt 2 文档、提交与收工
+
+- 文档同步：`docs/STUDIO-EXECUTION.md` S5 首页与发起/草稿段补记 UNCERTAIN 锁定与原请求重放、root 任意变化撤销同意、修订取最大/归档停止取并、确认按钮断线归档禁用、草稿首屏失败重试与加载更多清旧错误；`docs/DSHOME-C.md` 任务面板段同步上述用户可见行为；本报告追补 §6。未改已批准契约结构、未改 `CAPABILITY_GUIDE` 既有对外事实类别、未删/放宽安全断言。
+- 提交链（本地 `main`，`origin/main` 保持 `e01f47d` 未推）：`7a28864` → `250968d` → `9b0a26a` → `f2ac212` → `5e30962`（attempt 2 实现）→ 本报告追补提交；ahead 11。
+- 临时物：attempt 2 仅产生 `%TEMP%\t94-attempt2-probe`、`%TEMP%\t94-attempt2-full.txt`、`%TEMP%\t94-attempt2-count.txt`、`%TEMP%\t94-debug.mjs`、`package.mjs` 的 `%TEMP%\dshome-t16-tUUy1H`，均已删除；未触碰评审证据 `%TEMP%\t94-review` 或更早的 `t92-*`/旧 `dshome-t*`。rc.5 探针无新增 `whale-sdk-proof-*` 残留。
+- 未验证边界与 attempt 1 相同且未变：真实 React/DOM、真实桌面 GUI/profile、重启/真断网重连、真实模型/计费/限流/质量、真实存储后端大台账性能/并发/崩溃窗口均未验证；确定性 hooks 运行时+真实 Host 控制器集成不等于真实桌面验收。
