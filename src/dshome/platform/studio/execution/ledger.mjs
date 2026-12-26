@@ -401,8 +401,8 @@ function checkRun(run, path, taskId) {
   ok(Number.isSafeInteger(run.baseRevision) && run.baseRevision >= 0, `${path}.baseRevision`, 'baseRevision 须为非负整数');
   ok(Number.isSafeInteger(run.maxSteps) && run.maxSteps >= 1 && run.maxSteps <= TASK_RUN_HARD.maxSteps, `${path}.maxSteps`, '步数上限无效');
   ok(Number.isSafeInteger(run.maxCalls) && run.maxCalls >= 1 && run.maxCalls <= TASK_RUN_HARD.maxCalls, `${path}.maxCalls`, '调用上限无效');
-  ok(Number.isSafeInteger(run.maxTokens) && run.maxTokens >= 1 && run.maxTokens <= TASK_RUN_HARD.maxTokensPerRun, `${path}.maxTokens`, 'token 上限无效');
-  ok(Number.isSafeInteger(run.timeoutMs) && run.timeoutMs >= 1 && run.timeoutMs <= TASK_RUN_HARD.timeoutMs, `${path}.timeoutMs`, '超时上限无效');
+  ok(run.maxTokens === null || (Number.isSafeInteger(run.maxTokens) && run.maxTokens >= 1 && run.maxTokens <= TASK_RUN_HARD.maxTokensPerRun), `${path}.maxTokens`, 'token 上限无效');
+  ok(run.timeoutMs === null || (Number.isSafeInteger(run.timeoutMs) && run.timeoutMs >= 1 && run.timeoutMs <= TASK_RUN_HARD.timeoutMs), `${path}.timeoutMs`, '超时上限无效');
   ok(Number.isSafeInteger(run.calls) && run.calls >= 0, `${path}.calls`, '调用计数须为非负整数');
   if (own(run, 'startedAt')) timestamp(run.startedAt, `${path}.startedAt`);
   if (own(run, 'endedAt')) {

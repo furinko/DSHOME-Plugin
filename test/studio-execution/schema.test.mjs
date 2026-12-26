@@ -100,7 +100,7 @@ test('execution defaults and minimal grants are normalized without adding defini
   assert.equal(Object.prototype.hasOwnProperty.call(validated.execution.roles[0], 'limits'), false);
   const plan = validateExecutionDefinition(definition);
   const role = plan.roles.get('reader');
-  assert.deepEqual(role.limits, { maxSteps: 16, maxCalls: 32, timeoutMs: 180000, maxTokensPerRun: 80000 });
+  assert.deepEqual(role.limits, { maxSteps: 16, maxCalls: 32, timeoutMs: null, maxTokensPerRun: null });
   assert.deepEqual(role.grants.read, []);
   assert.equal(role.grants.projectRead, false);
   assert.equal(role.grants.draftWrite, true);
@@ -274,15 +274,19 @@ test('propose grants are explicit and exclude primary, formula and readonly fiel
   assert.doesNotThrow(() => validateDefinition(primary));
 });
 
-test('role limits may only tighten the per-run defaults; invalid integers and unknown keys fail', () => {
+test('role limits: steps/calls tighten defaults, timeout/tokens default null with HARD ceiling; invalid values fail', () => {
   for (const [limits, code] of [
-    [{ maxSteps: 17 }, 'INVALID'], [{ maxCalls: 33 }, 'INVALID'], [{ timeoutMs: 180001 }, 'INVALID'],
-    [{ maxTokensPerRun: 80001 }, 'INVALID'], [{ maxSteps: 0 }, 'INVALID'], [{ maxSteps: 1.5 }, 'INVALID'],
+    [{ maxSteps: 17 }, 'INVALID'], [{ maxCalls: 33 }, 'INVALID'], [{ timeoutMs: 600001 }, 'INVALID'],
+    [{ maxTokensPerRun: 1000001 }, 'INVALID'], [{ maxSteps: 0 }, 'INVALID'], [{ maxSteps: 1.5 }, 'INVALID'],
     [{ maxCalls: '10' }, 'INVALID'], [{ maxSteps: 1, extra: 1 }, 'INVALID'],
   ]) {
     const definition = sample(); definition.execution.roles[0].limits = limits;
     assert.throws(() => validateDefinition(definition), { code }, JSON.stringify(limits));
   }
+  const unl = sample(); unl.execution.roles[0].limits = { timeoutMs: null, maxTokensPerRun: null };
+  assert.doesNotThrow(() => validateDefinition(unl));
+  const raised = sample(); raised.execution.roles[0].limits = { timeoutMs: 240000, maxTokensPerRun: 200000 };
+  assert.doesNotThrow(() => validateDefinition(raised));
   const min = sample();
   min.execution.roles[0].limits = { maxSteps: 1, maxCalls: 1, timeoutMs: 1, maxTokensPerRun: 1 };
   assert.doesNotThrow(() => validateDefinition(min));
@@ -319,7 +323,7 @@ test('capabilities add execution without rewriting operations facts or guides', 
   assert.equal(CAPABILITIES.execution.modelBindingInDefinition, false);
   assert.equal(CAPABILITIES.execution.credentialsInDefinition, false);
   assert.equal(CAPABILITIES.execution.currencyCost, false);
-  assert.deepEqual(CAPABILITIES.execution.runDefaults, { maxSteps: 16, maxCalls: 32, timeoutMs: 180000, maxTokensPerRun: 80000 });
+  assert.deepEqual(CAPABILITIES.execution.runDefaults, { maxSteps: 16, maxCalls: 32, timeoutMs: null, maxTokensPerRun: null });
   assert.equal(CAPABILITIES.execution.rolesMax, 8);
   assert.equal(CAPABILITIES.execution.tasksMax, 16);
   // Existing operations facts stay untouched.

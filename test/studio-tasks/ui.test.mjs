@@ -231,7 +231,7 @@ test('tasks home lists active and folded history with real usage, budget and saf
   assert.match(detail, /proposal_stage/);
   assert.match(detail, /任务累计用量/);
   assert.match(detail, /任务预算: 轮次 1\/8/);
-  assert.match(detail, /token ≤ 200000/);
+  assert.match(detail, /token 不限/);
   assert.equal(detail.includes('SECRET'), false);
   assert.ok(api.calls.some(call => call.action === 'taskGet' && call.taskId === 'task-review'));
 });

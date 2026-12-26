@@ -29,7 +29,7 @@ export function renderExecutionSummaryNode(model, ui, t) {
       note(`${t('ExecRoleCreate')}: ${grantsText(role.create)}`),
       note(`${t('ExecRoleUpdate')}: ${grantsText(role.update)}`),
       note([role.projectRead ? t('ExecFlagProjectRead') : t('ExecFlagNoProjectRead'), role.draftWrite ? t('ExecFlagDraftWrite') : ''].filter(Boolean).join(' · ')),
-      note(`${t('ExecLimits')}: maxSteps=${role.limits.maxSteps} (${t('ExecToolSteps').replaceAll('%k%', String(role.limits.maxToolSteps))}) · maxCalls=${role.limits.maxCalls} · ${role.limits.timeoutMs}ms · maxTokensPerRun=${role.limits.maxTokensPerRun}`))),
+      note(`${t('ExecLimits')}: maxSteps=${role.limits.maxSteps} (${t('ExecToolSteps').replaceAll('%k%', String(role.limits.maxToolSteps))}) · maxCalls=${role.limits.maxCalls} · ${role.limits.timeoutMs === null ? t('OpsUnlimited') : `${role.limits.timeoutMs}ms`} · maxTokensPerRun=${role.limits.maxTokensPerRun === null ? t('OpsUnlimited') : role.limits.maxTokensPerRun}`))),
     h('div', { className: 'wsc-stack' },
       h('strong', null, t('ExecTasksList')),
       ...model.tasks.map(task => h('div', { key: task.key, className: 'wsc-stack' },

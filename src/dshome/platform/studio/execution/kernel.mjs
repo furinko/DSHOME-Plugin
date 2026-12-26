@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createModelBudget } from '../engine/budget.mjs';
 import { validateDefinition, createEngine } from '../engine/index.mjs';
 import { runTaskAgent } from '../agent/index.mjs';
-import { normalizeUsage, usageTokens, USAGE_FIELDS } from '../../ai/usage.mjs';
+import { normalizeUsage, USAGE_FIELDS } from '../../ai/usage.mjs';
 import {
   EXECUTION_LIMITS as X, TASK_BUDGET_DEFAULTS, TASK_RUN_DEFAULTS, DRAFT_LABEL,
   resolveRunLimits,
@@ -112,12 +112,20 @@ function taskUsageTotals(task) {
   for (const run of task.runs) for (const step of run.steps) if (step.usage) entries.push(step.usage);
   return usageSummary(entries);
 }
+// Fresh-work budget tokens exclude cacheReadTokens re-counted on every step.
+function freshUsageTokens(usage) {
+  const u = normalizeUsage(usage);
+  if (!u || u.available !== true) return null;
+  const n = v => (Number.isSafeInteger(v) && v > 0 ? v : 0);
+  const cr = n(u.cacheReadTokens);
+  if (n(u.totalTokens) > 0) return Math.max(0, n(u.totalTokens) - cr);
+  return n(u.inputTokens) + n(u.cacheWriteTokens) + Math.max(n(u.outputTokens), n(u.reasoningTokens));
+}
 function taskTokens(task) {
   let total = 0;
   for (const run of task.runs) for (const step of run.steps) {
     if (!step.usage) continue;
-    const tokens = usageTokens(step.usage);
-    if (tokens !== null) total += tokens;
+    const tokens = freshUsageTokens(step.usage);    if (tokens !== null) total += tokens;
   }
   return total;
 }
@@ -125,7 +133,7 @@ function runTokens(run) {
   let total = 0;
   for (const step of run.steps) {
     if (!step.usage) continue;
-    const tokens = usageTokens(step.usage);
+    const tokens = freshUsageTokens(step.usage);
     if (tokens !== null) total += tokens;
   }
   return total;
@@ -656,7 +664,7 @@ export function createTaskKernel(deps = {}) {
       run.usage = runUsageFromSteps(run);
       task.usageTotals = taskUsageTotals(task);
       await saveLedger(ledger);
-      if (runTokens(run) > run.maxTokens || taskTokens(task) > TASK_BUDGET_DEFAULTS.maxTokens) {
+      if ((run.maxTokens !== null && runTokens(run) > run.maxTokens) || (TASK_BUDGET_DEFAULTS.maxTokens !== null && taskTokens(task) > TASK_BUDGET_DEFAULTS.maxTokens)) {
         signalControl(control, 'budget');
       }
     });
@@ -680,7 +688,8 @@ export function createTaskKernel(deps = {}) {
       '只能读取被授权的数据、写任务草稿、更新展示计划，并用 proposal_stage 提交待人工审批的提案；不能审批、不能直接写正式表、不能访问其他工作台/任务/路径、不能调用命令或网络。',
       `任务目标（不可更改）：${task.goalSnapshot}`,
       `本次运行：第 ${run.attempt} 次，固定基础修订 baseRevision=${run.baseRevision}。`,
-      `单 Run 预算：maxTokensPerRun=${run.maxTokens}（按各模型步上报 totalTokens 累计，含每步上下文与缓存读取 token），maxSteps=${run.maxSteps}（含最后 1 步纯文本收尾：${toolWindow}），maxCalls=${run.maxCalls}，timeoutMs=${run.timeoutMs}。累计 token 超限会在当前模型步结束后立即中止本步工具调用。请只读必要表与字段（同一步可并行调用多个独立只读工具）、避免重复查询与冗长思考、草稿精炼（非要求长文时建议不超过 1500 字，也可直接用 ≤8192 字文字字面量写入提案字段），尽早暂存提案。`,
+      `单 Run 运行参数：${run.maxTokens === null ? 'token 预算不限（计量口径不含重复缓存读取 cacheReadTokens）' : `maxTokensPerRun=${run.maxTokens}（按各步新增输入与输出 token 累计，不含重复缓存读取 cacheReadTokens，超限即停）`}，maxSteps=${run.maxSteps}（含最后 1 步纯文本收尾：${toolWindow}），maxCalls=${run.maxCalls}，${run.timeoutMs === null ? '无墙钟超时硬顶' : `timeoutMs=${run.timeoutMs}`}。owner 可随时手动停止；你应在完成目标并暂存提案后及时给出简要结论收尾，不要为凑满轮次空转。`,
+      '执行建议：按需并行调用独立只读工具、只读必要字段与行，避免无意义重复查询；按需使用草稿自修与规划工具保证质量；准备好写入时优先一次 proposal_stage 合并提交全部 create/update（≤16 项），然后用简洁正文汇报结果。',
       `输入选择（rowIds 为行 _id，可用 board_query 的 where field "_id" 或主键字段筛选）：${JSON.stringify(task.inputs)}`,
       `已有草稿（用 draft_read 读取）：${JSON.stringify(drafts)}`,
       '工具契约要点：board_describe 返回主键 primary、枚举 options、迁移 transitions、required/default/min/max；proposal_stage 的 update 每项只改一个 field（value 为目标值，状态迁移也用 update），create 每项用 fields 且须含主键与必填字段；value 可写 {draftId, revision} 引用本任务草稿正文；sources 仅填本次 project_read 的 receipt，未读文件或无 project_read 时省略 sources。工具返回 {ok:false, code, path?, error} 时按 path 与 error 修正对应字段，不要原样重试，也不要自称已提交未成功的提案。',
@@ -1202,7 +1211,7 @@ export function createTaskKernel(deps = {}) {
         try { limits = resolveRunLimits(role.limits, r.limits ?? {}); }
         catch (error) { throw problem(error?.code === 'OVER_BUDGET' ? 'OVER_BUDGET' : 'INVALID'); }
         if (task.runs.length >= TASK_BUDGET_DEFAULTS.maxRuns || taskCalls(task) >= TASK_BUDGET_DEFAULTS.maxCalls
-          || taskTokens(task) >= TASK_BUDGET_DEFAULTS.maxTokens) {
+          || (TASK_BUDGET_DEFAULTS.maxTokens !== null && taskTokens(task) >= TASK_BUDGET_DEFAULTS.maxTokens)) {
           throw problem('OVER_BUDGET', '任务总预算已耗尽。');
         }
         if (queue.length >= maxQueue) throw problem('CAPACITY', '任务运行队列已满。');

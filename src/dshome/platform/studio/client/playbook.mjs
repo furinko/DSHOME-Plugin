@@ -13,8 +13,8 @@ export function normalizeStageSelected(selected) {
 }
 
 export function stageStateLabel(state, locale = 'zh') {
-  const zh = { idle: '未开始', needs_input: '缺输入', running: '运行中', needs_review: '待审批', done: '已完成', paused: '已暂停', error: '已停止' };
-  const en = { idle: 'Idle', needs_input: 'Needs input', running: 'Running', needs_review: 'Review', done: 'Done', paused: 'Paused', error: 'Stopped' };
+  const zh = { idle: '未开始', queued: '排队中', no_change: '无新提案', needs_input: '缺输入', running: '运行中', needs_review: '待审批', done: '已完成', paused: '已暂停', error: '已停止' };
+  const en = { idle: 'Idle', queued: 'Queued', no_change: 'No new items', needs_input: 'Needs input', running: 'Running', needs_review: 'Review', done: 'Done', paused: 'Paused', error: 'Stopped' };
   return (locale === 'en' ? en : zh)[state] ?? state;
 }
 
@@ -33,7 +33,8 @@ const css = `
 .wsc-pb-lbl{font-size:12px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
 .wsc-pb-meta{font-size:11px;color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wsc-pb-cell[data-stage-state=done] .wsc-pb-meta{color:var(--dsw-alias-state-success-primary,var(--ws-accent))}
-.wsc-pb-cell[data-stage-state=running] .wsc-pb-meta{color:var(--ws-accent);font-weight:600}
+.wsc-pb-cell[data-stage-state=running] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=queued] .wsc-pb-meta{color:var(--ws-accent);font-weight:600}
+.wsc-pb-cell[data-stage-state=no_change] .wsc-pb-meta{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
 .wsc-pb-cell[data-stage-state=needs_review] .wsc-pb-meta{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
 .wsc-pb-cell[data-stage-state=needs_input] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=error] .wsc-pb-meta{color:var(--ws-danger)}
 .wsc-pb-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -202,7 +203,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
     const reasonText = missingLabels.length
       ? t2('缺少必填输入：', 'Missing required inputs: ') + missingLabels.join(locale === 'en' ? ', ' : '、')
       : (focusStage?.state !== 'needs_review' ? focusStage?.runDisabledReason : null);
-    const displayNotice = actionMsg || data.notice;
+    const displayNotice = data.notice || actionMsg;
 
     return h('section', { className: 'wsc-pb', 'data-playbook-panel': 'true', 'aria-label': t2('阶段流程', 'Stage flow') },
       h('style', null, css),
@@ -246,6 +247,9 @@ export function createPlaybookPanel(React, ui, options = {}) {
             'data-playbook-run-auto': focusStage.key,
             title: t2('自动批准受控任务 CRUD 提案并按阶段接力；版本冲突或失败立即停止并切回手动', 'Auto-approves CRUD task proposals and chains stages; stops on conflict or failure'),
           }),
+        focusStage.state === 'no_change' && focusStage.nextKey
+          ? btn(t2('▶ 继续下一阶段', '▶ Next stage'), () => { void triggerRun(focusStage.nextKey, 'step'); }, busyNow, 'primary', { 'data-playbook-next-stage': focusStage.nextKey })
+          : null,
         btn(t2('■ 停止', '■ Stop'), () => { void stopPipeline(); },
           busyNow || (!data.pipelineActive && !anyRunning), 'danger', { 'data-playbook-stop': 'true' }),
         focusStage.inputPreview?.length
@@ -277,7 +281,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
       errMsg ? h('div', { className: 'wsc-pb-err', role: 'alert', 'data-playbook-error': 'true' }, errMsg) : null,
       data.error?.message ? h('div', { className: 'wsc-pb-warn', role: 'status', 'data-playbook-runner-error': 'true' }, data.error.message) : null,
-      !errMsg && displayNotice ? h('div', { className: 'wsc-pb-info', 'data-playbook-notice': 'true' }, displayNotice) : null,
+      !errMsg && displayNotice && displayNotice !== data.error?.message ? h('div', { className: 'wsc-pb-info', 'data-playbook-notice': 'true' }, displayNotice) : null,
       data.isFallback ? h('div', { className: 'wsc-pb-info' },
         t2('当前阶段由任务模板自动生成；在定义中配置 playbook 可定制阶段名、聚焦视图与空表参考输入。',
           'Stages derived from task templates. Configure playbook in the definition to customize labels, focus views and empty reference inputs.')) : null);

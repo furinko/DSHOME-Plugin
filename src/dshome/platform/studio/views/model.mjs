@@ -174,3 +174,5 @@ export function authoringNotes(sources,locale,hideAuthoringNotes=false) {
     return messages?.length ? [{key,title:`${label} · ${suffix}`,messages}] : [];
   });
 }
+
+export function isHardIssueCode(code) { return code === 'DIV_ZERO' || code === 'NON_FINITE' || code === 'RANGE'; }

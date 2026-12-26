@@ -4,7 +4,7 @@ import { runAgent, runTaskAgent } from '../../src/dshome/platform/studio/agent/i
 
 const route = { provider: 'offline', model: 'scripted' };
 
-test('maker agent timeoutMs ceiling is 600000 while task agent ceiling stays 300000', async () => {
+test('maker and task agent timeoutMs ceilings both 600000 and null allowed for task', async () => {
   await assert.rejects(
     runAgent({}, { ...route, prompt: 'p', tools: [], timeoutMs: 600_001 }),
     err => err.code === 'AGENT_INPUT',
@@ -14,11 +14,15 @@ test('maker agent timeoutMs ceiling is 600000 while task agent ceiling stays 300
     err => err.code !== 'AGENT_INPUT',
   );
   await assert.rejects(
-    runTaskAgent({}, { role: 'r', ...route, prompt: 'p', tools: [], timeoutMs: 300_001, hasOutput: () => true }),
+    runTaskAgent({}, { role: 'r', ...route, prompt: 'p', tools: [], timeoutMs: 600_001, hasOutput: () => true }),
     err => err.code === 'AGENT_INPUT',
   );
   await assert.rejects(
-    runTaskAgent({}, { role: 'r', ...route, prompt: 'p', tools: [], timeoutMs: 300_000, hasOutput: () => true }),
+    runTaskAgent({}, { role: 'r', ...route, prompt: 'p', tools: [], timeoutMs: 600_000, hasOutput: () => true }),
+    err => err.code !== 'AGENT_INPUT',
+  );
+  await assert.rejects(
+    runTaskAgent({}, { role: 'r', ...route, prompt: 'p', tools: [], timeoutMs: null, hasOutput: () => true }),
     err => err.code !== 'AGENT_INPUT',
   );
 });

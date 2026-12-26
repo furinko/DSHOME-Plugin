@@ -324,7 +324,7 @@ test('budget and disconnect aborts record run outcome code on unexecuted tool ca
     data: boardB(),
     runTask: async (_ctx, options) => {
       options.onProgress({ type: 'step', step: 1, maxSteps: options.maxSteps });
-      options.onUsage({ step: 1, usage: { available: true, inputTokens: 100, cacheReadTokens: 9000, outputTokens: 200, totalTokens: 9300 } });
+      options.onUsage({ step: 1, usage: { available: true, inputTokens: 9200, cacheReadTokens: 9000, outputTokens: 200, totalTokens: 18400 } });
       options.onProgress({ type: 'tool', name: 'proposal_stage', step: 1 });
       await new Promise(resolve => setTimeout(resolve, 20));
       if (options.signal.aborted) sawBudgetAbort = true;

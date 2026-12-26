@@ -1,4 +1,4 @@
-import { fieldAction, initialValues, inputValue, isWritable, labelOf, outputProps, richLines, textOf } from './model.mjs';
+import { fieldAction, initialValues, inputValue, isHardIssueCode, isWritable, labelOf, outputProps, richLines, textOf } from './model.mjs';
 
 export function createInputs(React) {
   const {createElement:h,useState} = React;
@@ -69,7 +69,7 @@ export function createInputs(React) {
         h('input',{type:'range',disabled:locked,min:field.min,max:field.max,step:field.step || 'any',value:value??field.min,
           'aria-label':`${label} · ${t('滑杆','Slider')}`,'aria-valuetext':value==null?t('未填写','Unset'):String(value),onChange:e=>change(e.target.value)}),h('small',null,field.max)),
       error && h('div',{role:'alert'},error,' ',h('button',{type:'button',onClick:reset},t('放弃输入','Discard input'))),
-      issue && h('small',{className:'wsv-error'},issue.message),
+      issue && h('small',{className:isHardIssueCode(issue.code)?'wsv-error':'wsv-softnote'},issue.message),
       changed && h('small',{className:'wsv-change'},t('原值','Original'),': ',textOf(original,field,locale)),
       field.type==='richtext' && !compact && value!=null && h(Rich,{value,t}));
   }

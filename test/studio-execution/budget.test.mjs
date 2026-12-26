@@ -55,20 +55,27 @@ test('task step reservation can be capacity-rejected and later reused',()=>{
   assert.deepEqual(budget.snapshot().used,{calls:1,makerSteps:0,taskSteps:1,tokens:2});
 });
 
-test('run and task budgets resolve to fixed defaults and can only be tightened',()=>{
+test('run and task budgets: step/call defaults tighten-only; timeout and token caps default null and honor HARD caps',()=>{
   assert.deepEqual(resolveRunLimits(),TASK_RUN_DEFAULTS);
+  assert.deepEqual(resolveRunLimits(),{maxSteps:16,maxCalls:32,timeoutMs:null,maxTokensPerRun:null});
   assert.deepEqual(resolveRunLimits({maxSteps:10,maxCalls:20,timeoutMs:60_000,maxTokensPerRun:10_000}),{maxSteps:10,maxCalls:20,timeoutMs:60_000,maxTokensPerRun:10_000});
-  assert.deepEqual(resolveRunLimits({maxSteps:10},{maxSteps:8,maxCalls:5}),{maxSteps:8,maxCalls:5,timeoutMs:180_000,maxTokensPerRun:80_000});
+  assert.deepEqual(resolveRunLimits({maxSteps:10},{maxSteps:8,maxCalls:5}),{maxSteps:8,maxCalls:5,timeoutMs:null,maxTokensPerRun:null});
+  assert.deepEqual(resolveRunLimits({timeoutMs:240_000,maxTokensPerRun:200_000}),{maxSteps:16,maxCalls:32,timeoutMs:240_000,maxTokensPerRun:200_000},'numeric timeout/token may exceed old defaults up to HARD');
   assert.throws(()=>resolveRunLimits({maxSteps:17}),{code:'INVALID'});
   assert.throws(()=>resolveRunLimits({maxSteps:10},{maxSteps:11}),{code:'OVER_BUDGET'});
   assert.throws(()=>resolveRunLimits({maxSteps:10},{unknown:1}),{code:'INVALID'});
-  assert.throws(()=>resolveRunLimits({timeoutMs:180_001}),{code:'INVALID'});
+  assert.throws(()=>resolveRunLimits({timeoutMs:600_001}),{code:'INVALID'});
+  assert.throws(()=>resolveRunLimits({maxTokensPerRun:1_000_001}),{code:'INVALID'});
   assert.throws(()=>resolveRunLimits({maxTokensPerRun:0}),{code:'INVALID'});
+  assert.throws(()=>resolveRunLimits({timeoutMs:60_000},{timeoutMs:null}),{code:'OVER_BUDGET'},'explicit null cannot loosen a numeric role cap');
+  assert.throws(()=>resolveRunLimits({}, {timeoutMs:700_000}),{code:'OVER_BUDGET'});
+  assert.deepEqual(resolveRunLimits({}, {timeoutMs:null,maxTokensPerRun:null}),{maxSteps:16,maxCalls:32,timeoutMs:null,maxTokensPerRun:null});
   assert.deepEqual(resolveTaskBudget(),TASK_BUDGET_DEFAULTS);
   assert.deepEqual(resolveTaskBudget({maxRuns:2,maxCalls:10,maxTokens:5000}),{maxRuns:2,maxCalls:10,maxTokens:5000});
+  assert.equal(resolveTaskBudget({maxTokens:null}).maxTokens,null);
   assert.throws(()=>resolveTaskBudget({maxRuns:9}),{code:'OVER_BUDGET'});
   assert.throws(()=>resolveTaskBudget({maxCalls:97}),{code:'OVER_BUDGET'});
-  assert.throws(()=>resolveTaskBudget({maxTokens:200_001}),{code:'OVER_BUDGET'});
+  assert.throws(()=>resolveTaskBudget({maxTokens:0}),{code:'INVALID'});
   assert.throws(()=>resolveTaskBudget({maxRuns:0}),{code:'INVALID'});
   assert.throws(()=>resolveTaskBudget({cost:1}),{code:'INVALID'});
 });

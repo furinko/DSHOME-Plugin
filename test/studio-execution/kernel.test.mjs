@@ -150,8 +150,8 @@ test('scenario B: deterministic kernel tools stage a cross-table proposal; one o
   assert.equal(run.baseRevision, 1);
   assert.equal(run.maxSteps, 16);
   assert.equal(run.maxCalls, 32);
-  assert.equal(run.maxTokens, 80000);
-  assert.equal(run.timeoutMs, 180000);
+  assert.equal(run.maxTokens, null);
+  assert.equal(run.timeoutMs, null);
   assert.equal(run.finalText, plan[1]);
   assert.equal(run.steps.length, 4, 'steps created by begin(1..4)');
   assert.equal(run.steps.every(step => step.status === 'completed' && step.usage?.available === true), true);

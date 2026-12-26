@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPlaybookPanel } from '../../src/dshome/platform/studio/client/playbook.mjs';
+import { createPlaybookPanel, stageStateLabel } from '../../src/dshome/platform/studio/client/playbook.mjs';
+import { createStudioViews } from '../../src/dshome/platform/studio/views/index.mjs';
+import { isHardIssueCode } from '../../src/dshome/platform/studio/views/model.mjs';
 import { preview } from '../../src/dshome/platform/studio/client/preview.mjs';
 import { createAssistantDrawer } from '../../src/dshome/platform/studio/client/assistant.mjs';
 import { controls } from '../../src/dshome/platform/studio/client/ui.mjs';
@@ -256,3 +258,80 @@ function basePbStateBoard() {
   });
   return { id: 'b-ui', name: '台', project: '', revision: 1, archived: false, definition, data: { t: [] }, bindings: {}, evidence: [] };
 }
+
+test('软公式提示（MISSING/INCOMPLETE）用中性 wsv-softnote 非告警样式，硬故障（DIV_ZERO）仍用 wsv-error 且提示条标硬故障', async t => {
+  const def = validateDefinition({
+    version: 3, name: '软提示样式台',
+    tables: [{ key: 't', label: '表', primary: 'k', fields: [
+      { key: 'k', label: '键', type: 'text' },
+      { key: 'a', label: '未评分项', type: 'number' },
+      { key: 'min_score', label: '最低分', type: 'number', formula: 'a' },
+      { key: 'div_zero', label: '除零', type: 'number', formula: '1 / 0' },
+    ] }],
+    views: [{ key: 'v1', title: '表视图', kind: 'table', table: 't' }],
+  });
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const Views = createStudioViews(runtime.React);
+  runtime.mount(runtime.h(Views, { definition: def, data: { t: [{ _id: 'r1', k: 'K1', a: null }] }, ui: { selected: {} }, locale: 'zh' }));
+  await runtime.settle(3);
+  runtime.flush();
+
+  const softNotes = runtime.all(n => n.props?.className === 'wsv-softnote');
+  const errNotes = runtime.all(n => n.props?.className === 'wsv-error');
+  assert.ok(softNotes.length >= 2, 'soft MISSING/DIV_ZERO on formula cells classified properly (div_zero is hard, min_score soft): ' + softNotes.length);
+  assert.ok(isHardIssueCode('DIV_ZERO') && !isHardIssueCode('MISSING') && !isHardIssueCode('INCOMPLETE'));
+  assert.ok(softNotes.every(n => n.props.className !== 'wsv-error'));
+  assert.ok(errNotes.some(n => runtime.textOf(n).includes('除数为零')), 'hard DIV_ZERO keeps red wsv-error');
+  assert.ok(softNotes.some(n => runtime.textOf(n).includes('计算所需的值缺失')), 'soft MISSING text preserved');
+  const probBox = runtime.find(n => typeof n.props?.className === 'string' && n.props.className.includes('wsv-problems'));
+  assert.ok(probBox && probBox.props['data-hard-faults'] === true, 'hard fault details box flagged true when DIV_ZERO present');
+});
+
+test('软提示汇总条在无硬故障时 data-hard-faults=false，且阶段错误与通知同文案时只渲染一次', async t => {
+  assert.equal(stageStateLabel('queued', 'zh'), '排队中');
+  assert.equal(stageStateLabel('no_change', 'zh'), '无新提案');
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const msg = '阶段「文风」任务未完成（TIMEOUT），已停止自动推进并切回手动。';
+  const api = {
+    async studio(req) {
+      if (req.action === 'playbookStatus') {
+        return {
+          ok: true, supported: true, hasPlaybook: true, isFallback: false, mode: 'step', pipelineActive: false,
+          activeStageKey: 's1', revision: 1, notice: msg, error: { code: 'TIMEOUT', message: msg, at: 1 },
+          stages: [{ key: 's1', label: '文风', taskKey: 't', nextKey: null, views: [], outputTable: 'x', rowCount: 0, state: 'error', taskId: 't1', taskStatus: 'failed', pendingProposals: 0, pendingItems: [], canRun: true, runDisabledReason: null, missingInputs: [], inputPreview: [] }],
+        };
+      }
+      return { ok: true };
+    },
+  };
+  const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
+  runtime.mount(runtime.h(Panel, { api, board: { id: 'b1', revision: 1 }, selected: {}, locale: 'zh' }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-runner-error'] === 'true')), 'runner error banner rendered');
+  const panelText = runtime.textOf(runtime.find(n => n.props?.['data-playbook-panel'] === 'true'));
+  const occurrences = panelText.split(msg).length - 1;
+  assert.equal(occurrences, 1, 'identical error and notice message rendered only once, got ' + occurrences);
+  assert.equal(runtime.find(n => n.props?.['data-playbook-notice'] === 'true'), undefined);
+});
+
+test('软提示样式补充：纯 MISSING（无硬故障）汇总条 data-hard-faults=false 且单元格不渲染 wsv-error', async t => {
+  const def = validateDefinition({
+    version: 3, name: '纯软提示台',
+    tables: [{ key: 't', label: '表', primary: 'k', fields: [
+      { key: 'k', label: '键', type: 'text' }, { key: 'a', label: '分', type: 'number' },
+      { key: 'mn', label: '最低分', type: 'number', formula: 'min(a, 100)' },
+    ] }],
+    views: [{ key: 'v1', title: '表视图', kind: 'table', table: 't' }],
+  });
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const Views = createStudioViews(runtime.React);
+  runtime.mount(runtime.h(Views, { definition: def, data: { t: [{ _id: 'r1', k: 'K1', a: null }] }, ui: { selected: {} }, locale: 'zh' }));
+  await runtime.settle(3);
+  runtime.flush();
+  assert.equal(runtime.all(n => n.props?.className === 'wsv-error').length, 0, 'pure soft MISSING never renders red wsv-error');
+  assert.ok(runtime.all(n => n.props?.className === 'wsv-softnote').length >= 1);
+  const probBox = runtime.find(n => typeof n.props?.className === 'string' && n.props.className.includes('wsv-problems'));
+  assert.ok(probBox && probBox.props['data-hard-faults'] === false, 'data-hard-faults=false when only soft issues');
+});

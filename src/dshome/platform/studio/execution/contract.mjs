@@ -6,21 +6,21 @@ const freeze = value => Object.freeze(value);
 export const TASK_RUN_DEFAULTS = freeze({
   maxSteps: 16,
   maxCalls: 32,
-  timeoutMs: 180_000,
-  maxTokensPerRun: 80_000,
+  timeoutMs: null,
+  maxTokensPerRun: null,
 });
 
 export const TASK_RUN_HARD = freeze({
   maxSteps: 24,
   maxCalls: 64,
-  timeoutMs: 300_000,
-  maxTokensPerRun: 80_000,
+  timeoutMs: 600_000,
+  maxTokensPerRun: 1_000_000,
 });
 
 export const TASK_BUDGET_DEFAULTS = freeze({
   maxRuns: 8,
   maxCalls: 96,
-  maxTokens: 200_000,
+  maxTokens: null,
 });
 
 export const EXECUTION_LIMITS = freeze({
@@ -88,33 +88,46 @@ function strictObject(value, allowed, label) {
 
 // Role limits may tighten the task-default run envelope, never raise it.
 // Unknown keys, fractional values and zero/negative limits are invalid.
+// Role limits may tighten maxSteps/maxCalls below their defaults. timeoutMs and
+// maxTokensPerRun default to null (no wall-clock or token ceiling; owner manual stop
+// controls runs) and may be set to positive integers up to TASK_RUN_HARD or null.
+const NULLABLE_RUN_LIMITS = new Set(['timeoutMs', 'maxTokensPerRun']);
 export function resolveRunLimits(roleLimits = {}, requested = {}) {
   strictObject(roleLimits, RUN_LIMIT_KEYS, 'roleLimits');
   strictObject(requested, RUN_LIMIT_KEYS, 'requested');
   const role = {}, task = {};
   for (const key of RUN_LIMIT_KEYS) {
-    const cap = TASK_RUN_DEFAULTS[key];
+    const nullable = NULLABLE_RUN_LIMITS.has(key);
     if (Object.hasOwn(roleLimits, key)) {
       const value = roleLimits[key];
-      if (!Number.isSafeInteger(value) || value < 1 || value > cap) throw budgetError('INVALID');
+      if (nullable) {
+        if (value !== null && (!Number.isSafeInteger(value) || value < 1 || value > TASK_RUN_HARD[key])) throw budgetError('INVALID');
+      } else if (!Number.isSafeInteger(value) || value < 1 || value > TASK_RUN_DEFAULTS[key]) throw budgetError('INVALID');
       role[key] = value;
     }
     if (Object.hasOwn(requested, key)) {
       const value = requested[key];
-      if (!Number.isSafeInteger(value) || value < 1) throw budgetError('INVALID');
-      if (value > (role[key] ?? cap)) throw budgetError('OVER_BUDGET');
+      if (nullable) {
+        if (value === null) {
+          if (typeof role[key] === 'number') throw budgetError('OVER_BUDGET');
+        } else {
+          if (!Number.isSafeInteger(value) || value < 1) throw budgetError('INVALID');
+          const cap = typeof role[key] === 'number' ? role[key] : TASK_RUN_HARD[key];
+          if (value > cap) throw budgetError('OVER_BUDGET');
+        }
+      } else {
+        if (!Number.isSafeInteger(value) || value < 1) throw budgetError('INVALID');
+        if (value > (role[key] ?? TASK_RUN_DEFAULTS[key])) throw budgetError('OVER_BUDGET');
+      }
       task[key] = value;
     }
   }
   return freeze({
-    maxSteps: Math.min(capOf('maxSteps'), task.maxSteps ?? role.maxSteps ?? TASK_RUN_DEFAULTS.maxSteps),
-    maxCalls: Math.min(capOf('maxCalls'), task.maxCalls ?? role.maxCalls ?? TASK_RUN_DEFAULTS.maxCalls),
-    timeoutMs: Math.min(capOf('timeoutMs'), task.timeoutMs ?? role.timeoutMs ?? TASK_RUN_DEFAULTS.timeoutMs),
-    maxTokensPerRun: Math.min(capOf('maxTokensPerRun'), task.maxTokensPerRun ?? role.maxTokensPerRun ?? TASK_RUN_DEFAULTS.maxTokensPerRun),
+    maxSteps: Object.hasOwn(task, 'maxSteps') ? task.maxSteps : (role.maxSteps ?? TASK_RUN_DEFAULTS.maxSteps),
+    maxCalls: Object.hasOwn(task, 'maxCalls') ? task.maxCalls : (role.maxCalls ?? TASK_RUN_DEFAULTS.maxCalls),
+    timeoutMs: Object.hasOwn(task, 'timeoutMs') ? task.timeoutMs : (Object.hasOwn(role, 'timeoutMs') ? role.timeoutMs : TASK_RUN_DEFAULTS.timeoutMs),
+    maxTokensPerRun: Object.hasOwn(task, 'maxTokensPerRun') ? task.maxTokensPerRun : (Object.hasOwn(role, 'maxTokensPerRun') ? role.maxTokensPerRun : TASK_RUN_DEFAULTS.maxTokensPerRun),
   });
-  function capOf(key) {
-    return Math.min(TASK_RUN_DEFAULTS[key], TASK_RUN_HARD[key]);
-  }
 }
 
 // Task-level totals can only be tightened from the fixed defaults. Per-run
@@ -125,6 +138,11 @@ export function resolveTaskBudget(requested = {}) {
   for (const key of TASK_BUDGET_KEYS) {
     if (!Object.hasOwn(requested, key)) continue;
     const value = requested[key];
+    if (key === 'maxTokens') {
+      if (value !== null && (!Number.isSafeInteger(value) || value < 1)) throw budgetError('INVALID');
+      result[key] = value;
+      continue;
+    }
     if (!Number.isSafeInteger(value) || value < 1) throw budgetError('INVALID');
     if (value > TASK_BUDGET_DEFAULTS[key]) throw budgetError('OVER_BUDGET');
     result[key] = value;

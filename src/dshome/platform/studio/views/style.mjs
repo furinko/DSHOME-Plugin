@@ -38,6 +38,7 @@ export const css = `
 .wsv-root :focus-visible,.wsv-root .wsv-card:focus{outline:2px solid var(--wv-accent);outline-offset:-2px}
 .wsv-root small,.wsv-root summary{color:var(--wv-muted);font-size:12px}
 .wsv-root :is([role=alert],.wsv-error,.wsv-problems summary){color:var(--wv-error)}
+.wsv-root small.wsv-softnote,.wsv-root .wsv-softnote,.wsv-root .wsv-problems[data-hard-faults=false] summary{color:var(--wv-muted)}
 .wsv-root [aria-invalid=true]{border-color:var(--wv-error)!important}
 .wsv-root .wsv-inset{padding:10px 12px;border-radius:12px;background:var(--wv-surface);border:1px solid var(--wv-edge)}
 .wsv-root summary{padding:5px 0}.wsv-root summary:hover{color:var(--wv-accent)}

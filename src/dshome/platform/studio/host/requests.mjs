@@ -185,7 +185,7 @@ export function parse(input) {
     if ('limits' in r) {
       check(plain(r.limits));
       for (const key of Object.keys(r.limits)) check(RUN_LIMIT_KEYS.includes(key));
-      for (const value of Object.values(r.limits)) check(Number.isSafeInteger(value) && value >= 1);
+      for (const [lk, value] of Object.entries(r.limits)) check(value === null ? (lk === 'timeoutMs' || lk === 'maxTokensPerRun') : (Number.isSafeInteger(value) && value >= 1));
     }
   }
   if (r.action === 'taskDraft') {

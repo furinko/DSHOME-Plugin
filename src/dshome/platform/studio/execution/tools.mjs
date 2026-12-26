@@ -208,7 +208,7 @@ export function createTaskTools(context) {
   }
 
   add('board_describe',
-    'Describe the current task role, the readable tables/fields (with primary, formula, readonly, required, default, enum options, transitions and min/max), the create/update targets granted to this role, the pinned board revision and the task limits (maxSteps includes the final text-only reply step: tools may only be called on steps 1..maxToolSteps = maxSteps-1, never on the last step). Only board data returned by board_query includes row _id; use a row _id as proposal_stage update.id. Contains no credentials or paths.',
+    'Describe the current task role, the readable tables/fields (with primary, formula, readonly, required, default, enum options, transitions and min/max), the create/update targets granted to this role, the pinned board revision and the task limits (maxSteps includes the final text-only reply step: tools may only be called on steps 1..maxToolSteps = maxSteps-1, never on the last step; timeoutMs/maxTokensPerRun null means no wall-clock or token ceiling). Only board data returned by board_query includes row _id; use a row _id as proposal_stage update.id. Contains no credentials or paths.',
     { type: 'object', properties: {}, additionalProperties: false },
     async args => {
       exact(args, []);

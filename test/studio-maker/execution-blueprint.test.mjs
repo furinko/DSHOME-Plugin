@@ -81,7 +81,7 @@ test('maker builds and patches execution@1 blueprints with accurate capability g
       assert.match(options.prompt, /不要仅因需要 AI 新建记录、跨表提案、固定只读工具或持久任务台账就误判为 capability_gap/);
       assert.match(options.prompt, /不得用同名表格、台账或手工步骤冒充自动执行/);
       assert.match(options.prompt, /execution@1/);
-      assert.match(options.prompt, /32000–48000/);
+      assert.match(options.prompt, /maxTokensPerRun 默认 null/);
       assert.match(options.prompt, /非公式 readonly/);
       assert.match(options.prompt, /第 1 至 maxSteps-1 步发起，第 maxSteps 步纯文本收尾不可调工具/);
       assert.doesNotMatch(options.prompt, /新建记录[^\n。]{0,16}一律[^\n。]{0,12}capability_gap/);

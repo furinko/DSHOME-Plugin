@@ -431,7 +431,7 @@ async function scenarioE() {
   };
   const usages = [
     { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
-    { inputTokens: 500, outputTokens: 400, cacheReadTokens: 4500, totalTokens: 5400 },
+    { inputTokens: 4800, outputTokens: 600, cacheReadTokens: 4500, totalTokens: 9900 },
   ];
   await withKernel(provider, async ({ ctx }) => {
     const { board, host } = await seedHost(ctx, definition, demoData(), 'se');

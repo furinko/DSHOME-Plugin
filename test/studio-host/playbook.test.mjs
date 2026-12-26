@@ -187,7 +187,10 @@ test('手动步进: 阶段发起→待审不自动批→批准落表→continueN
   const second = tasksAfter.tasks.find(t => t.templateKey === 'step_report');
   const det2 = await h.run({ action: 'taskGet', id: h.board.id, taskId: second.id }, peer);
   const prevInput = det2.task.inputs.find(i => i.key === 'prev_reports');
-  assert.deepEqual(prevInput?.rowIds, [r1Row._id], 'next stage auto-assembled committed previous-stage output row ID');
+  assert.equal(prevInput, undefined, 'optional required:false input is not auto-stuffed without explicit selection');
+  const stepReportTpl = makePbDef().execution.tasks.find(t => t.key === 'step_report');
+  const explicitPick = resolveStageInputs({ board: boardNow, template: stepReportTpl, stage: { label: '报告' }, selected: { reports: [r1Row._id] } });
+  assert.deepEqual(explicitPick.inputs.find(i => i.key === 'prev_reports')?.rowIds, [r1Row._id], 'explicit selection of previous output row is honored');
 
   await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[1].state === 'needs_review' || s.stages[1].state === 'done');
 });
@@ -381,4 +384,106 @@ test('createPlaybookRunner 直接单元调用: status 在非 execution 台上返
   assert.equal(res.supported, false);
   runner.dispose();
   await store.close();
+});
+
+test('optional required:false 输入未显式选中时不预填首行、显式选中后携带（避免参照项乱塞首行）', () => {
+  const board = { definition: { tables: [{ key: 'ch', label: '章节' }] }, data: { ch: [{ _id: 'c1' }, { _id: 'c2' }] } };
+  const template = { inputs: [
+    { key: 'target', label: '目标', table: 'ch', multiple: false, required: true },
+    { key: 'ref', label: '参照', table: 'ch', multiple: false, required: false },
+  ] };
+  const noSel = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: {} });
+  assert.deepEqual(noSel.inputs, [{ key: 'target', rowIds: ['c1'] }], 'optional input omitted when user did not select rows');
+  assert.equal(noSel.skipped.some(s => s.key === 'ref' && s.optional), true);
+  const withSel = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: { ch: ['c2'] } });
+  assert.ok(withSel.inputs.some(i => i.key === 'ref' && i.rowIds[0] === 'c2'), 'selected rows on optional input are included');
+});
+
+test('auto 托管遇到 0 落表提案的 completed 阶段（模型判断目标已存在跳过）标 no_change 暂停推进且不跑下游', async t => {
+  const skipRunner = scriptRunner(async () => '核对后确认第 1 章已存在正文，按规则不重复新建，未提交提案');
+  const h = await runPbHost(t, { runTask: skipRunner, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
+  const peer = new AbortController().signal;
+  await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'plan', mode: 'auto', provider: 'fixture', model: 'model-a', consent: true, requestId: 'nc-auto-1' }, peer);
+  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 8000 });
+  assert.equal(snap.mode, 'step');
+  assert.equal(snap.stages[0].state, 'no_change', JSON.stringify(snap.stages[0]));
+  assert.equal(snap.stages[0].taskStatus, 'completed');
+  assert.equal(snap.stages[0].canRun, true, 'user can still manually re-run or adjust after reviewing');
+  assert.ok(snap.notice.includes('未产生落表提案') && snap.notice.includes('已存在'), snap.notice);
+  const list = await h.run({ action: 'taskList', id: h.board.id }, peer);
+  assert.equal(list.tasks.length, 1, 'downstream stage must NOT be started when upstream produced no commits');
+});
+
+test('跨阶段在途互斥：阶段 A 运行中时再点阶段 B 运行不另起任务，返回 already_running 并跟随在途阶段', async t => {
+  let releaseGate;
+  const gate = new Promise(r => { releaseGate = r; });
+  let entered;
+  const enteredP = new Promise(r => { entered = r; });
+  const counter = { n: 0 };
+  const runner = scriptRunner(async ({ call }) => {
+    entered();
+    await withTimeout(gate, 8000, 'mutex-gate');
+    const seq = ++counter.n;
+    const st = await call('proposal_stage', {
+      summary: '互斥提案' + seq,
+      operations: [{ op: 'create', table: 'reports', fields: { report_code: 'MX-' + seq, contract_code: 'C-1', summary: 's', content: 'c' } }],
+    });
+    assert.equal(st.ok, true, JSON.stringify(st));
+    return 'done';
+  });
+  const h = await runPbHost(t, { runTask: runner, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
+  const peer = new AbortController().signal;
+  await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'plan', mode: 'step', provider: 'fixture', model: 'model-a', consent: true, requestId: 'mx-a' }, peer);
+  await withTimeout(enteredP, 5000, 'entered');
+
+  const resB = await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'report', mode: 'step', provider: 'fixture', model: 'model-a', consent: true, requestId: 'mx-b' }, peer);
+  assert.equal(resB.lastAction.outcome, 'already_running', JSON.stringify(resB.lastAction));
+  assert.equal(resB.lastAction.stageKey, 'plan');
+  assert.equal(resB.activeStageKey, 'plan');
+  let list = await h.run({ action: 'taskList', id: h.board.id }, peer);
+  assert.equal(list.tasks.length, 1, 'no second stage task created while another stage task is active');
+
+  const resA2 = await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'plan', mode: 'auto', provider: 'fixture', model: 'model-a', consent: true, requestId: 'mx-a2' }, peer);
+  assert.notEqual(resA2.lastAction.outcome, 'started', 'same in-flight task is followed, never started anew');
+  list = await h.run({ action: 'taskList', id: h.board.id }, peer);
+  assert.equal(list.tasks.length, 1);
+
+  releaseGate();
+  await until(() => h.run({ action: 'taskGet', id: h.board.id, taskId: resB.lastAction.taskId }, peer), d => d.task.status === 'awaiting_review' || d.task.status === 'completed', { timeout: 8000 });
+});
+
+test('queued 排队任务在阶段状态单独显示 queued（排队中）而非 running', async t => {
+  let releaseGate;
+  const gate = new Promise(r => { releaseGate = r; });
+  let callCount = 0;
+  let firstEntered;
+  const firstP = new Promise(r => { firstEntered = r; });
+  const runner = async (_ctx, options) => {
+    callCount += 1;
+    const myCall = callCount;
+    options.onProgress?.({ type: 'started' });
+    if (myCall === 1) {
+      firstEntered();
+      await withTimeout(gate, 8000, 'queue-gate');
+    }
+    if (options.signal?.aborted) throw Object.assign(new Error('aborted'), { code: 'AGENT_ABORTED' });
+    options.onProgress?.({ type: 'completed' });
+    return '排队测试完成';
+  };
+  const h = await createHostHarness(t, {
+    definition: makePbDef(), data: makeData(), runTask: runner,
+    execution: { maxConcurrentRuns: 1 },
+    playbook: { timer: false, pumpThrottleMs: 0 },
+  });
+  const peer = new AbortController().signal;
+  await h.run({ action: 'taskStart', id: h.board.id, expectedRevision: 1, requestId: 'q-t1', templateKey: 'step_report', provider: 'fixture', model: 'model-a', consent: true, inputs: [{ key: 'contract_ref', rowIds: ['c1'] }] }, peer);
+  await withTimeout(firstP, 5000, 'first-entered');
+  await h.run({ action: 'taskStart', id: h.board.id, expectedRevision: 1, requestId: 'q-t2', templateKey: 'step_report', title: '[阶段:report] 撰写报告', provider: 'fixture', model: 'model-a', consent: true, inputs: [{ key: 'contract_ref', rowIds: ['c1'] }] }, peer);
+  const s = await h.run({ action: 'playbookStatus', id: h.board.id, focusStageKey: 'report' }, peer);
+  const rs = s.stages.find(x => x.key === 'report');
+  assert.equal(rs.taskStatus, 'queued');
+  assert.equal(rs.state, 'queued');
+  assert.equal(rs.canRun, false);
+  assert.ok(String(rs.runDisabledReason).includes('排队'));
+  releaseGate();
 });

@@ -120,7 +120,7 @@ export function createStudioViews(React) {
         h('button',{type:'button',onClick:()=>root.current?.querySelector('[data-draft] :is(input,select,textarea,button):not(:disabled)')?.focus()},t('返回输入','Return to input')),
         h('button',{type:'button',onClick:()=>saveDraft(null)},t('放弃输入','Discard input'))),
       authoringNotes(sources,locale,hideAuthoringNotes).map(({key,title,messages})=>h(Notes,{key,title,messages})),
-      result.issues.length>0 && h('details',{className:'wsv-inset wsv-problems'},
+      result.issues.length>0 && h('details',{className:'wsv-inset wsv-problems','data-hard-faults':result.hardFaults.length>0},
         h('summary',null,`${t('计算提示','Calculation issues')} · ${result.issues.length}`),
         h('ul',null,result.issues.map((issue,i)=>h('li',{key:i},
           `${issue.path} · ${issue.message} `,issue.row && h('button',{type:'button',disabled:pending,onClick:()=>jump(issue)},t('清除筛选并定位','Clear filters & locate')))))),

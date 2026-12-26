@@ -1,5 +1,5 @@
 import { actionEnabled, selectedRow, viewRows } from '../engine/index.mjs';
-import { fieldAction, isWritable, labelOf, lanes, mutableRows, outputProps, pages, recordName, route, textOf } from './model.mjs';
+import { fieldAction, isHardIssueCode, isWritable, labelOf, lanes, mutableRows, outputProps, pages, recordName, route, textOf } from './model.mjs';
 import { createInputs } from './inputs.mjs';
 import { createChart } from './chart.mjs';
 import { createCanvas } from '../canvas/render.mjs';
@@ -77,7 +77,7 @@ export function createCard(React) {
       return h('div',{key:f.key,className:'wsv-metric','data-field':f.key},note(labelOf(f,units)),
         h('output',outputProps(selected[f.key],f,units,locale)),
         base && selected[f.key] !== base[f.key] && note(`${t('原值','Original')}: ${textOf(base[f.key],f,locale)}`),
-        issue && h('span',{className:'wsv-error'},issue.message));
+        issue && h('span',{className:isHardIssueCode(issue.code)?'wsv-error':'wsv-softnote'},issue.message));
     }));
   }
   function Evidence({ctx}) {
@@ -95,7 +95,7 @@ export function createCard(React) {
           refs.map((e,i)=>h('small',{key:i},[e.path,e.sheet,e.cell,e.line??e.startLine,e.endLine,e.version].filter(Boolean).join(' · '))),
           it.changed && h('div',{className:'wsv-inline'},note(`${t('原值','Original')}: ${textOf(it.original,field,locale)}`),
             !readOnly && !field.transitions && isWritable(table,field) && button(t('恢复原值','Restore original'),()=>dispatch(fieldAction(table,selected,field,it.original)))),
-          issue && h('span',{className:'wsv-error'},issue.message));
+          issue && h('span',{className:isHardIssueCode(issue.code)?'wsv-error':'wsv-softnote'},issue.message));
       })));
   }
 

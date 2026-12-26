@@ -1,6 +1,6 @@
 import { ensure, key, line, list, own, shape, snapshot, unique } from '../engine/guard.mjs';
 import { hasInvisibleText, hasLocalPathOrUrl, hasScriptOrCredential } from '../engine/text-guard.mjs';
-import { EXECUTION_LIMITS as X, TASK_RUN_DEFAULTS, RUN_LIMIT_KEYS, resolveRunLimits } from './contract.mjs';
+import { EXECUTION_LIMITS as X, TASK_RUN_DEFAULTS, TASK_RUN_HARD, RUN_LIMIT_KEYS, resolveRunLimits } from './contract.mjs';
 
 // ---------------------------------------------------------------------------
 // execution@1 definition contract. The normalized plan is derived from a
@@ -26,8 +26,13 @@ function validateLimits(limits, path) {
   for (const name of RUN_LIMIT_KEYS) {
     if (!own(limits, name)) continue;
     const value = limits[name];
-    ensure(Number.isInteger(value) && value >= 1 && value <= TASK_RUN_DEFAULTS[name],
-      `${path}.${name}`, `须为 1–${TASK_RUN_DEFAULTS[name]} 之间的整数，且只能收紧`);
+    if (name === 'timeoutMs' || name === 'maxTokensPerRun') {
+      ensure(value === null || (Number.isInteger(value) && value >= 1 && value <= TASK_RUN_HARD[name]),
+        `${path}.${name}`, `须为 null（不限）或 1–${TASK_RUN_HARD[name]} 之间的正整数`);
+    } else {
+      ensure(Number.isInteger(value) && value >= 1 && value <= TASK_RUN_DEFAULTS[name],
+        `${path}.${name}`, `须为 1–${TASK_RUN_DEFAULTS[name]} 之间的整数，且只能收紧`);
+    }
     effective[name] = value;
   }
   return effective;
@@ -368,7 +373,7 @@ export function buildExecutionSummaryModel(definition) {
     const propose = grants.propose ?? {};
     let limits;
     try { limits = resolveRunLimits(role.limits ?? {}); }
-    catch { limits = { maxSteps: role.limits?.maxSteps ?? 16, maxCalls: role.limits?.maxCalls ?? 32, timeoutMs: role.limits?.timeoutMs ?? 180000, maxTokensPerRun: role.limits?.maxTokensPerRun ?? 80000 }; }
+    catch { limits = { maxSteps: role.limits?.maxSteps ?? 16, maxCalls: role.limits?.maxCalls ?? 32, timeoutMs: role.limits?.timeoutMs ?? null, maxTokensPerRun: role.limits?.maxTokensPerRun ?? null }; }
     return {
       key: role.key,
       label: role.label || role.key,

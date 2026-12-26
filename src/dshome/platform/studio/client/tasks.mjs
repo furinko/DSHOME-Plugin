@@ -765,11 +765,12 @@ export function createTasks(React, ui, options = {}) {
       if (!accounts.startOpen) return null;
       const templateOptions = [['', t('TaskTemplateChoose')], ...templates.map(tp => [tp.key, tp.label])];
       const modelChoices = accounts.models?.map((item, index) => [String(index), `${item.name || item.model} · ${item.provider} / ${item.model}`]);
+      const tokText = v => (v === null ? t('OpsUnlimited') : `${v} tokens`);
       const budgetTextValue = format(t('TaskBudgetNote'), {
         runs: TASK_BUDGET_DEFAULTS.maxRuns, calls: TASK_BUDGET_DEFAULTS.maxCalls,
-        tokens: TASK_BUDGET_DEFAULTS.maxTokens, steps: TASK_RUN_DEFAULTS.maxSteps,
-        runcalls: TASK_RUN_DEFAULTS.maxCalls, runtokens: TASK_RUN_DEFAULTS.maxTokensPerRun,
-        timeoutsec: Math.round(TASK_RUN_DEFAULTS.timeoutMs / 1000),
+        tokens: tokText(TASK_BUDGET_DEFAULTS.maxTokens), steps: TASK_RUN_DEFAULTS.maxSteps,
+        runcalls: TASK_RUN_DEFAULTS.maxCalls, runtokens: tokText(TASK_RUN_DEFAULTS.maxTokensPerRun),
+        timeout: TASK_RUN_DEFAULTS.timeoutMs === null ? t('OpsUnlimited') : `${Math.round(TASK_RUN_DEFAULTS.timeoutMs / 1000)}s`,
       });
       return h('div', { className: 'wsc-card wsc-stack', role: 'group', 'aria-label': t('TasksStartTitle') },
         row(h('strong', null, t('TasksStartTitle')), h('div', { className: 'wsc-grow' }),
@@ -1031,7 +1032,8 @@ export function createTasks(React, ui, options = {}) {
       const open = proposals.filter(item => PROPOSAL_OPEN.has(item.status));
       const history = proposals.filter(item => !PROPOSAL_OPEN.has(item.status));
       const callsUsed = runs.reduce((sum, run) => sum + (Number.isSafeInteger(run.calls) ? run.calls : 0), 0);
-      const budgetLine = `${t('TaskBudget')}: ${t('TaskBudgetRuns')} ${runs.length}/${TASK_BUDGET_DEFAULTS.maxRuns} (${t('TaskBudgetRemaining')} ${Math.max(0, TASK_BUDGET_DEFAULTS.maxRuns - runs.length)}) · ${t('TaskBudgetCalls')} ${callsUsed}/${TASK_BUDGET_DEFAULTS.maxCalls} (${t('TaskBudgetRemaining')} ${Math.max(0, TASK_BUDGET_DEFAULTS.maxCalls - callsUsed)}) · ${t('TaskBudgetTokens')} ≤ ${TASK_BUDGET_DEFAULTS.maxTokens}`;
+      const totalTokText = TASK_BUDGET_DEFAULTS.maxTokens === null ? t('OpsUnlimited') : `≤ ${TASK_BUDGET_DEFAULTS.maxTokens}`;
+      const budgetLine = `${t('TaskBudget')}: ${t('TaskBudgetRuns')} ${runs.length}/${TASK_BUDGET_DEFAULTS.maxRuns} (${t('TaskBudgetRemaining')} ${Math.max(0, TASK_BUDGET_DEFAULTS.maxRuns - runs.length)}) · ${t('TaskBudgetCalls')} ${callsUsed}/${TASK_BUDGET_DEFAULTS.maxCalls} (${t('TaskBudgetRemaining')} ${Math.max(0, TASK_BUDGET_DEFAULTS.maxCalls - callsUsed)}) · ${t('TaskBudgetTokens')} ${totalTokText}`;
       const taskPauseDisabled = !canPause(task);
       const taskResumeDisabled = !canResume(task);
       const taskCancelDisabled = !canCancel(task);
@@ -1062,7 +1064,7 @@ export function createTasks(React, ui, options = {}) {
             : runs.map((run, index) => h('details', { key: run.id, open: index === runs.length - 1 || undefined },
               h('summary', null, `${format(t('TaskRunLine'), { attempt: run.attempt })} · ${runStatusLabel(t, run)} · ${run.provider} / ${run.model}`),
               h('div', { className: 'wsc-stack' },
-                note(`${t('TaskRunBase')} v${run.baseRevision} · ${t('TaskSteps')} ${Number.isSafeInteger(run.steps?.length) ? run.steps.length : t('TaskUnavailable')} · ${t('TaskBudgetCalls')} ${run.calls} · ${t('TaskRunLimits')} ${run.maxSteps}/${run.maxCalls}/${run.maxTokens}/${run.timeoutMs}ms`),
+                note(`${t('TaskRunBase')} v${run.baseRevision} · ${t('TaskSteps')} ${Number.isSafeInteger(run.steps?.length) ? run.steps.length : t('TaskUnavailable')} · ${t('TaskBudgetCalls')} ${run.calls} · ${t('TaskRunLimits')} ${run.maxSteps}/${run.maxCalls}/${run.maxTokens === null ? t('OpsUnlimited') : run.maxTokens}/${run.timeoutMs === null ? t('OpsUnlimited') : `${run.timeoutMs}ms`}`),
                 note(`${t('TaskRunUsage')}: ${usageSummaryText(t, run.usage)}`),
                 run.error?.code && h('div', { role: 'alert', className: 'wsc-alert' }, `${t('TaskError')}: ${codeText(t, run.error.code)}`),
                 run.finalText !== undefined && note(`${t('TaskFinalText')}: ${run.finalText}`),
