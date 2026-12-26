@@ -40,4 +40,5 @@ export const ENGINE_GUIDE = [
   'actions:[{key,label,table,when?:布尔表达式,effects:[{type:set或transition,field,formula:表达式字符串}]}]，同一行按旧值计算，一次提交；状态转换须符合 transitions。直接交互 type 为 select(table,id)、filter(table,value)、edit/transition(table,id,field,value)、add(table,id,values)、remove(table,id)、run(key,id)，用对象字段，不要调用脚本。',
   CAPABILITY_GUIDE,
   CANVAS_GUIDE,
+  `playbook 扩展（playbook@1）：声明 extensions:[{key:"playbook",version:1}] 且已声明 execution@1 后，可写顶层 playbook:{stages:[{key,label,taskKey,views?,allowEmptyInputs?,outputTable?,next?}]}（1–12 个阶段，key 唯一）。taskKey 必须引用 execution.tasks 的模板 key；views 为本阶段首屏聚焦的 1–6 个已声明视图 key（建议 2–4 个）；allowEmptyInputs 列出该模板允许在空表时省略的参考输入 key（角色可自行用 board_query 查表）；outputTable 为本阶段产物表 key（用于行数与空态运行入口）；next 可选指定下一阶段 key（不能指向自身，省略则按数组顺序）。阶段流程在工作台首屏提供阶段流程条、自动装配行输入与一键发起/批准/继续/自动推进；正式写回仍经内核版本校验与单次 store.edit，版本冲突、写入失败或非标准提案即停并切回手动。未声明 playbook 但有 execution.tasks 的台也可使用默认阶段列表逐模板发起任务。`,
 ].join('\n');

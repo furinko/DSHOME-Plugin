@@ -183,7 +183,7 @@ export async function createKernelHarness(t, {
 }
 
 export async function createHostHarness(t, {
-  definition = sampleDefinition(), data = boardA(), runTask, facility = taskMemory(), now, execution = {}, assistant,
+  definition = sampleDefinition(), data = boardA(), runTask, facility = taskMemory(), now, execution = {}, assistant, playbook,
 } = {}) {
   const seed = createStore(facility);
   let board;
@@ -192,6 +192,7 @@ export async function createHostHarness(t, {
   const ctx = { storageDomain: facility, get() { return null; } };
   const host = createStudioHost(ctx, {
     ...(assistant ? { assistant } : {}),
+    ...(playbook ? { playbook } : {}),
     execution: {
       runTask: runTask ?? scriptRunner(async () => 'DONE'),
       authorizeModel: async () => {}, openSources, ...(now ? { now } : {}), ...execution,

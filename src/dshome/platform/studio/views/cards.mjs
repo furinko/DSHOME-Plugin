@@ -110,8 +110,13 @@ export function createCard(React) {
   function Body({ctx}) {
     const {view,selected,fields,rows,t} = ctx;
     if (view.kind==='extension') return h(Extension,{ctx});
-    if (!rows.length) return h('p',{className:'wsv-empty'},ctx.result.rows[view.table].length?
-      t('当前筛选或关联没有匹配项','Nothing matches this filter or linked selection'):t('还没有数据','No records yet'));
+    if (!rows.length) {
+      const ea = typeof ctx.emptyActionForView === 'function' ? ctx.emptyActionForView(view) : null;
+      return h('div',{className:'wsv-stack',style:{gap:'8px'}},
+        h('p',{className:'wsv-empty'},ctx.result.rows[view.table].length?
+          t('当前筛选或关联没有匹配项','Nothing matches this filter or linked selection'):t('还没有数据','No records yet')),
+        ea ? button(ea.label,ea.onClick,{'data-empty-stage-run':view.key,disabled:!!ea.disabled,className:'wsv-primary'}) : null);
+    }
     if (!selected && !['chart','table','list','board'].includes(view.kind)) return note(t('请从关联范围中选择记录','Select a matching record'));
     switch (view.kind) {
       case 'board': case 'list': case 'table': return h(Collection,{ctx});

@@ -139,6 +139,6 @@ test('Maker assignment carries generic information-architecture constraints with
     },
   });
   assert.ok(prompt.includes('视图与布局信息架构（通用约束）'));
-  assert.ok(prompt.includes('4–10 个') && prompt.includes('驾驶舱'));
+  assert.ok(prompt.includes('8–20 个') && prompt.includes('playbook') && prompt.includes('驾驶舱'));
   assert.equal(ENGINE_GUIDE.indexOf('canvas') < 4000, true, 'ENGINE_GUIDE frozen guide keeps canvas within default 4000-char inspect window');
 });

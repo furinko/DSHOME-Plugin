@@ -1,4 +1,24 @@
-export const APPROVAL_MODES = Object.freeze(['manual', 'batch', 'auto']);
+export const APPROVAL_MODES = Object.freeze(['manual', 'data', 'all']);
+
+export function cardHasRemove(card) {
+  const acts = Array.isArray(card?.actions) ? card.actions : [];
+  const prev = Array.isArray(card?.previewOps) ? card.previewOps : [];
+  return acts.some(a => a?.type === 'remove') || prev.some(o => o?.op === 'remove');
+}
+
+export function cardAutoEligible(mode, card) {
+  if (!card || card.status !== 'pending') return false;
+  if (mode !== 'data' && mode !== 'all') return false;
+  if (card.kind === 'design') return mode === 'all';
+  if (card.kind === 'data') return !cardHasRemove(card);
+  return false;
+}
+
+function enterManualAfterAutoStop(st, reason, nowMs) {
+  st.failStopCount = (st.failStopCount || 0) + 1;
+  st.approvalMode = 'manual';
+  if (reason) st.linkageNotice = { text: String(reason).slice(0, 300), isError: true, at: nowMs };
+}
 
 const ACTIVE_TASK_STATUS = new Set(['queued', 'running', 'awaiting_review']);
 const MAX_WATCHED = 40;
@@ -63,8 +83,6 @@ export function createTaskLinkage(deps, options = {}) {
   const { tasks, store, now, idFactory, isAlive, notify, refreshBoard, resolveRoute } = deps;
   const pumpIntervalMs = Number.isFinite(options.pumpMs) && options.pumpMs >= 20 ? options.pumpMs : 3500;
   const pumpThrottleMs = Number.isFinite(options.pumpThrottleMs) && options.pumpThrottleMs >= 0 ? options.pumpThrottleMs : 800;
-  const batchQuietMs = Number.isFinite(options.batchQuietMs) && options.batchQuietMs >= 0 ? options.batchQuietMs : 2500;
-  const emptyBatchMs = Number.isFinite(options.emptyBatchMs) && options.emptyBatchMs >= 0 ? options.emptyBatchMs : 30000;
 
   const active = new Map();
   let timer = null;
@@ -78,8 +96,8 @@ export function createTaskLinkage(deps, options = {}) {
   function ensureState(s) {
     if (!s.taskLink) {
       s.taskLink = {
-        watched: new Map(), approvalMode: 'manual', batch: null, autoDecided: new Map(),
-        commitSeq: 0, lastCommit: null, lastPumpAt: 0, pumping: null,
+        watched: new Map(), approvalMode: 'manual', autoDecided: new Map(), autoCards: new Set(),
+        failStopCount: 0, linkageNotice: null, commitSeq: 0, lastCommit: null, lastPumpAt: 0, pumping: null,
         abort: new AbortController(),
       };
     }
@@ -108,7 +126,7 @@ export function createTaskLinkage(deps, options = {}) {
     const st = ensureState(s);
     return {
       approvalMode: st.approvalMode,
-      batch: st.batch ? { startedAt: st.batch.startedAt, approvedCount: st.batch.approvedCount, taskCount: st.batch.taskIds.size } : null,
+      linkageNotice: st.linkageNotice ? { ...st.linkageNotice } : null,
       lastTaskCommit: st.lastCommit ? { ...st.lastCommit, items: st.lastCommit.items.map(it => ({ ...it })) } : null,
       trackedTasks: [...st.watched.values()].sort((a, b) => b.addedAt - a.addedAt).slice(0, 12).map(watchedPublic),
     };
@@ -118,7 +136,10 @@ export function createTaskLinkage(deps, options = {}) {
     if (options.manualOnly) return;
     const needed = !disposed && [...active.values()].some(s => {
       const st = s.taskLink;
-      return st && st.watched.size > 0 && (st.approvalMode !== 'manual' || [...st.watched.values()].some(w => ACTIVE_TASK_STATUS.has(w.status)));
+      if (!st) return false;
+      const activeWatched = st.watched.size > 0 && [...st.watched.values()].some(w => ACTIVE_TASK_STATUS.has(w.status) || (st.approvalMode !== 'manual' && (w.pendingProposals ?? 0) > 0));
+      const autoCardsPending = st.approvalMode !== 'manual' && s.cards && [...s.cards.values()].some(c => cardAutoEligible(st.approvalMode, c) && !st.autoCards.has(c.cardId));
+      return activeWatched || Boolean(autoCardsPending);
     });
     if (needed && !timer) {
       timer = setInterval(() => { void pumpAll(); }, pumpIntervalMs);
@@ -143,12 +164,12 @@ export function createTaskLinkage(deps, options = {}) {
   }
 
   function setMode(s, mode) {
-    if (!APPROVAL_MODES.includes(mode)) fail('INVALID', '审批档位须为 manual、batch 或 auto。');
+    if (!APPROVAL_MODES.includes(mode)) fail('INVALID', '审批档位须为 manual、data 或 all。');
     const st = ensureState(s);
     st.approvalMode = mode;
-    st.batch = mode === 'batch' ? { startedAt: now(), taskIds: new Set(), approvedCount: 0, quietSince: null } : null;
+    if (mode !== 'manual') st.linkageNotice = null;
     register(s);
-    if (mode === 'manual') syncTimer();
+    syncTimer();
     return st.approvalMode;
   }
 
@@ -198,15 +219,14 @@ export function createTaskLinkage(deps, options = {}) {
       if (!oldest) break;
       st.watched.delete(oldest.taskId);
     }
-    if (st.approvalMode === 'batch' && st.batch) st.batch.taskIds.add(task.id);
     register(s);
     return {
       ok: true, taskId: task.id, title: w.title, templateKey: w.templateKey, status: w.status,
       approvalMode: st.approvalMode,
       modelRoute: { provider: route.provider, model: route.model },
       hint: st.approvalMode === 'manual'
-        ? '提案产出后需用户在界面亲手批准（可在抽屉一键批准全部待审）。'
-        : '受控任务提案产出后将按当前自动审批档由系统落表。',
+        ? '提案产出后需用户在界面亲手批准（可在工作台待办区逐条或一键批准）。'
+        : '受控任务 CRUD 提案产出后将按当前审批档由系统落表；若遇版本冲突或失败会自动切回手动档，绝不循环重试。',
     };
   }
 
@@ -310,12 +330,20 @@ export function createTaskLinkage(deps, options = {}) {
           if (w.boardId === wBoard) w.pendingProposals = Math.max(0, (w.pendingProposals ?? 0) - cb.count);
         }
       }
-      if (st.batch) st.batch.approvedCount += committedTotal;
       const desc = [...committedByBoard.values()].map(cb => `「${cb.boardId.slice(0, 8)}…」${cb.count} 项（${cb.titles.join('；')}）${cb.revision ? ' → v' + cb.revision : ''}`).join('；');
       const label = `${fromUser ? '你已在抽屉批准' : '已按档位批准'} ${committedTotal} 项任务提案落表（${desc}）。`;
       notify(s,
         `[系统事件] ${fromUser ? '用户在抽屉手动' : '系统自动'}批准了 ${committedTotal} 项受控任务提案并原子写入工作台（${desc}）。若这是你推进的环节，可基于新 revision 继续下一步（先查新数据再发起后续任务，避免基于旧版本操作）。`,
         label, false);
+      st.linkageNotice = { text: label, isError: false, at: now() };
+      deps.persist?.(s);
+      if (fromUser && typeof deps.wake === 'function') {
+        try { await deps.wake(s, `${label} 请先核对最新工作台版本与表数据（wb_overview / wb_query_rows），有明确下一步则继续推进；若目标已完成或无待办，简短汇报并停下等待用户指令。`, `task-user-decide:${st.commitSeq}`); } catch {}
+      }
+    }
+    if (decision === 'approve' && !committedByBoard.size && results.length) {
+      const bad = results.find(r => !r.ok || r.outcome !== 'committed');
+      if (bad) st.linkageNotice = { text: `有提案批准未完成（${bad.outcome || bad.code || '未写入'}），未强行落表，请核对。`, isError: true, at: now() };
     }
     if (decision === 'reject' && results.some(r => r.ok && r.outcome === 'rejected')) {
       notify(s, `[系统事件] 用户/助手驳回了部分任务提案（原因：${String(args.feedback ?? '').slice(0, 200) || '未填写'}），被驳回提案未写入正式表。`,
@@ -329,7 +357,6 @@ export function createTaskLinkage(deps, options = {}) {
     const st = ensureState(s);
     const modeChanged = st.approvalMode !== 'manual';
     st.approvalMode = 'manual';
-    st.batch = null;
     const cancelled = [];
     const kAcc = kAccess(s);
     for (const w of st.watched.values()) {
@@ -349,16 +376,18 @@ export function createTaskLinkage(deps, options = {}) {
   }
 
   async function pumpSession(s, { force = false } = {}) {
-    if (!available() || disposed || !isAlive(s)) return;
+    if (disposed || !isAlive(s)) return;
     const st = ensureState(s);
-    if (st.watched.size === 0) return;
+    const dueAutoCards = st.approvalMode !== 'manual' && s.cards
+      ? [...s.cards.values()].filter(c => cardAutoEligible(st.approvalMode, c) && !st.autoCards.has(c.cardId)) : [];
+    if (st.watched.size === 0 && dueAutoCards.length === 0) return;
     if (!force && now() - st.lastPumpAt < pumpThrottleMs) return;
     if (st.pumping) return st.pumping;
     st.pumping = (async () => {
       st.lastPumpAt = now();
       const kAcc = kAccess(s);
       const byBoard = new Map();
-      for (const w of st.watched.values()) {
+      for (const w of (available() ? st.watched.values() : [])) {
         if (!byBoard.has(w.boardId)) byBoard.set(w.boardId, []);
         byBoard.get(w.boardId).push(w);
       }
@@ -389,11 +418,18 @@ export function createTaskLinkage(deps, options = {}) {
                 .filter(p => p.status === 'pending' && !st.autoDecided.has(p.id))
                 .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
               for (const p of candidates) {
+                if (p.baseRevision !== (detail.boardRevision ?? p.baseRevision)) {
+                  st.autoDecided.set(p.id, 'skipped_old_base');
+                  autoIssues.push(`${String(w.title).slice(0, 40)}：提案基于旧版本 v${p.baseRevision}（当前 v${detail.boardRevision}），需重新生成`);
+                  enterManualAfterAutoStop(st, `检测到基于旧版本的待审提案（v${p.baseRevision}），已切回手动审批，请重新生成后再处理。`, now());
+                  break;
+                }
                 st.autoDecided.set(p.id, 'approving');
                 if (!isCrudTaskProposal(p)) {
                   st.autoDecided.set(p.id, 'skipped_non_crud');
                   autoIssues.push('含非标准增改项的提案已跳过自动落表');
-                  continue;
+                  enterManualAfterAutoStop(st, '提案含非标准增改项，已跳过自动落表并切回手动审批，请人工核对处理。', now());
+                  break;
                 }
                 try {
                   const out = await tasks.run({
@@ -408,22 +444,46 @@ export function createTaskLinkage(deps, options = {}) {
                     prev.revision = out?.resultRevision ?? prev.revision;
                     if (w.title && prev.titles.length < 3) prev.titles.push(String(w.title).slice(0, 60));
                     committedBoards.set(boardId, prev);
-                    if (st.batch) st.batch.approvedCount += 1;
                     if (out.task) {
                       w.status = out.task.status ?? w.status;
                       w.pendingProposals = countPending(out.task);
                       w.pendingItems = (out.task.proposals ?? []).filter(item => item.status === 'pending').map(projectTaskProposal);
                     }
+                    detail.boardRevision = out?.resultRevision ?? (detail.boardRevision ?? 0) + 1;
                   } else {
                     autoIssues.push(`${String(w.title).slice(0, 40)}：${outcome || '未写入'}`);
+                    enterManualAfterAutoStop(st, `提案自动落表返回「${outcome || '未写入'}」，已自动切回手动审批且不会重试，请人工处理。`, now());
+                    break;
                   }
                 } catch (err) {
                   st.autoDecided.set(p.id, 'err:' + String(err?.code || 'FAILED'));
                   autoIssues.push(`${String(w.title).slice(0, 40)}：${err?.code || '失败'}`);
+                  enterManualAfterAutoStop(st, `提案自动批准失败（${err?.code || 'FAILED'}），已自动切回手动审批且不会重试，请核对后手动处理。`, now());
+                  break;
                 }
               }
             }
           } catch { /* keep last known pending items */ }
+        }
+      }
+
+      const committedCards = [];
+      const cardIssues = [];
+      if ((st.approvalMode === 'data' || st.approvalMode === 'all') && s.cards && typeof deps.confirmCardById === 'function') {
+        const cardCands = [...s.cards.values()]
+          .filter(c => cardAutoEligible(st.approvalMode, c) && !st.autoCards.has(c.cardId))
+          .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)).slice(0, 4);
+        for (const card of cardCands) {
+          st.autoCards.add(card.cardId);
+          try { await deps.confirmCardById(s, card.cardId, kAccess(s)); }
+          catch (err) { cardIssues.push(`${String(card.title).slice(0, 40)}（${err?.code || 'FAILED'}）`); }
+          if (card.status === 'committed') {
+            committedCards.push(card);
+          } else {
+            cardIssues.push(`${String(card.title).slice(0, 40)}（${card.status}）`);
+            enterManualAfterAutoStop(st, `确认卡「${String(card.title).slice(0, 40)}」自动写入未成功（${card.status}），已自动切回手动审批，请查看后手动处理。`, now());
+            break;
+          }
         }
       }
 
@@ -433,36 +493,29 @@ export function createTaskLinkage(deps, options = {}) {
         try { await refreshBoard(s, kAcc); } catch {}
         const total = [...committedBoards.values()].reduce((n, b) => n + b.count, 0);
         const brief = [...committedBoards.values()].map(b => `${b.titles.join('、') || b.boardId.slice(0, 8)}（${b.count} 项${b.revision ? '，v' + b.revision : ''}）`).join('；');
+        st.linkageNotice = { text: `已按当前审批档自动落表 ${total} 项任务提案：${brief}`, isError: false, at: now() };
         notify(s,
-          `[系统事件] 按当前托管档自动批准并落表了 ${total} 项受控任务提案（${brief}）。你无需重新调用批准工具；如需继续下一步，请先查最新表数据与版本号再推进。`,
+          `[系统事件] 按当前审批档自动批准并落表了 ${total} 项受控任务提案（${brief}）。若随后收到 [工作台回执] 消息，以该回执中的最新 revision 与指引为准。`,
           `已自动落表 ${total} 项任务提案：${brief}`, false);
-      }
-      if (autoIssues.length) {
-        const brief = autoIssues.slice(0, 4).join('；');
-        notify(s,
-          `[系统事件] 有 ${autoIssues.length} 项提案未自动写入（${brief}）。未写入的提案不会自动重试，请如实告知用户并在抽屉提案面板手动处理或修正后重发。`,
-          `有 ${autoIssues.length} 项提案需手动处理：${brief}`, true);
-      }
-
-      if (st.approvalMode === 'batch' && st.batch) {
-        const ids = [...st.batch.taskIds];
-        const wsList = ids.map(id => st.watched.get(id)).filter(Boolean);
-        const tasksDone = ids.length > 0 && wsList.length === ids.length
-          && wsList.every(w => !ACTIVE_TASK_STATUS.has(w.status) && (w.pendingProposals ?? 0) === 0);
-        const emptyExpired = ids.length === 0 && now() - st.batch.startedAt >= emptyBatchMs;
-        if (tasksDone || emptyExpired) {
-          st.batch.quietSince ??= now();
-          if (now() - st.batch.quietSince >= batchQuietMs) {
-            const done = st.batch.approvedCount;
-            st.approvalMode = 'manual';
-            st.batch = null;
-            notify(s,
-              `[系统事件] 本批自动托管批次已结束（共自动落表 ${done} 项提案），审批档位已自动恢复为手动审批（manual）。后续任务提案需用户重新确认或手动批准。`,
-              `本批托管已结束：共自动落表 ${done} 项提案，已切回手动审批。`, false);
-          }
-        } else {
-          st.batch.quietSince = null;
+        if (typeof deps.wake === 'function') {
+          try { await deps.wake(s, `系统已按你选择的「${st.approvalMode === 'data' ? '数据自动' : '全托管'}」审批档自动批准并落表 ${total} 项任务提案（${brief}）。请先查最新表数据与版本号，继续明确的下一步；若目标已完成或暂无待办，简短汇报并停下等待用户指令。`, `auto-task-commit:${st.commitSeq}`); } catch {}
         }
+      }
+      if (committedCards.length) {
+        const revs = committedCards.map(c => 'v' + (c.resultRevision ?? '?')).join('、');
+        st.linkageNotice = { text: `已自动写入 ${committedCards.length} 张确认卡（生成修订 ${revs}），回执已发送给助手。`, isError: false, at: now() };
+        try { await refreshBoard(s, kAcc); } catch {}
+      }
+      if (autoIssues.length || cardIssues.length) {
+        const allIssues = [...autoIssues, ...cardIssues];
+        const brief = allIssues.slice(0, 4).join('；');
+        if (!st.linkageNotice?.isError) st.linkageNotice = { text: `有 ${allIssues.length} 项提案/卡片需手动处理：${brief}`, isError: true, at: now() };
+        notify(s,
+          `[系统事件] 有 ${allIssues.length} 项提案或确认卡未自动写入（${brief}）。自动审批已按保护规则切回 manual 手动档，未写入项不会自动重试；请如实告知用户原因并请用户核对处理。`,
+          `有 ${allIssues.length} 项内容需手动处理：${brief}`, true);
+      }
+      if (committedBoards.size || committedCards.length || autoIssues.length || cardIssues.length) {
+        try { deps.persist?.(s); } catch {}
       }
     })().finally(() => { st.pumping = null; syncTimer(); });
     return st.pumping;

@@ -34,6 +34,9 @@ function selection(input) {
   if (d.execution !== undefined || d.extensions?.some(ext => ext.key === 'execution')) {
     throw Error('组合暂不支持含受控任务（execution）的定义；请另存或导出该工作台');
   }
+  if (d.playbook !== undefined || d.extensions?.some(ext => ext.key === 'playbook')) {
+    throw Error('组合暂不支持含阶段流程（playbook）的定义；请另存或导出该工作台');
+  }
   const all = input.keys === undefined;
   const index = new Map(d.views.map(view => [view.key, view]));
   const keys = all ? d.views.map(view => view.key) : input.keys;

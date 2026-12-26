@@ -46,7 +46,7 @@ export function createStudioViews(React) {
       h('ul',null,messages.map((text,i)=>h('li',{key:i},text))));
   }
   return function StudioViews({definition,data,ui:controlled,onUiChange,onAction,onOperation,onValidityChange,locale='zh',
-    busy=false,readOnly=false,baseline,compare=false,sources,hideAuthoringNotes=false,extensions,draftOwner,instance}) {
+    busy=false,readOnly=false,baseline,compare=false,sources,hideAuthoringNotes=false,extensions,draftOwner,instance,viewFilterKeys=null,stageFilterLabel='',emptyActionForView=null}) {
     const t = translate(locale);
     const [local,saveUi] = useState(()=>tabDraft(draftOwner,instance)?.ui || {});
     const ui = controlled ?? local;
@@ -93,16 +93,18 @@ export function createStudioViews(React) {
     }
     const activeGroup = groupSel !== 'all' && groups.some(g=>g.key === groupSel) ? groupSel : 'all';
     const visibleCards = activeGroup === 'all' ? safeCards : safeCards.filter(c=>c.view.table === activeGroup);
+    const stageSet = Array.isArray(viewFilterKeys) && viewFilterKeys.length ? new Set(viewFilterKeys) : null;
+    const gridCards = stageSet ? safeCards.filter(c=>stageSet.has(c.view.key)) : visibleCards;
     const toggleGroupCollapse = (key) => setCollapsedViews(prev=>({...prev,[key]:!prev[key]}));
     const setAllCollapsed = value => {
       if (!value) { setCollapsedViews({}); return; }
       const next = {};
-      for (const {view} of visibleCards) next[view.key] = true;
+      for (const {view} of gridCards) next[view.key] = true;
       setCollapsedViews(next);
     };
     const shared={definition,result,perform,locale,t,draft,saveDraft,problem,report,locate,sources,extensions,compare,readOnly:disabled,
       collapsedMap:collapsedViews,onToggleCollapse:toggleGroupCollapse,
-      onOperation,
+      onOperation,emptyActionForView,
       originals:original.originals || new Map(),
       info:(table,row,field)=>cellInfo(table,row,field,original.failure?null:baseline,sources,original.index)};
     return h('div',rootProps,styles,
@@ -117,7 +119,9 @@ export function createStudioViews(React) {
         h('ul',null,result.issues.map((issue,i)=>h('li',{key:i},
           `${issue.path} · ${issue.message} `,issue.row && h('button',{type:'button',disabled:pending,onClick:()=>jump(issue)},t('清除筛选并定位','Clear filters & locate')))))),
       !cards.length && h('p',{role:'status'},t('没有满足显示条件的视图','No views meet the display conditions')),
-      safeCards.length > 1 && h('div',{className:'wsv-viewbar','data-view-nav':'true'},
+      stageSet && h('div',{className:'wsv-viewbar','data-stage-view-bar':'true'},
+        h('span',{style:{fontSize:'12px',color:'var(--ws-muted)'}},`${stageFilterLabel || t('本阶段视图','Stage views')} · ${gridCards.length} ${t('个聚焦视图','focused views')}`)),
+      !stageSet && safeCards.length > 1 && h('div',{className:'wsv-viewbar','data-view-nav':'true'},
         h('div',{className:'wsv-viewtabs',role:'group','aria-label':t('视图分组','View groups')},
           h('button',{type:'button',className:'wsv-chip'+(activeGroup==='all'?' on':''),'aria-pressed':activeGroup==='all','data-view-group':'all',onClick:()=>setGroupSel('all')},`${t('全部','All')} ${safeCards.length}`),
           ...groups.map(g=>h('button',{key:g.key,type:'button',className:'wsv-chip'+(activeGroup===g.key?' on':''),'aria-pressed':activeGroup===g.key,'data-view-group':g.key,onClick:()=>setGroupSel(g.key)},`${g.label} ${g.cards.length}`))),
@@ -127,8 +131,8 @@ export function createStudioViews(React) {
       !!Object.values(result.ui.filters || {}).some(Boolean) && h('div',{className:'wsv-inline'},
         h('small',null,t('筛选只影响视图，不改变公式统计','Filters do not change formula totals')),
         h('button',{type:'button',disabled:pending,onClick:()=>updateUi({...result.ui,filters:{}})},t('清除所有筛选','Clear all filters'))),
-      !visibleCards.length && safeCards.length > 0 && h('p',{role:'status'},t('当前分组暂无可显示视图','No views in this group')),
+      !gridCards.length && safeCards.length > 0 && h('p',{role:'status'},t('当前分组暂无可显示视图','No views in this group')),
       h('div',{className:'wsv-grid',style:{'--wv-columns':definition.layout?.columns ?? 2}},
-        visibleCards.map(({view,span})=>h(Card,{key:view.key,shared,view,span}))));
+        gridCards.map(({view,span})=>h(Card,{key:view.key,shared,view,span}))));
   };
 }

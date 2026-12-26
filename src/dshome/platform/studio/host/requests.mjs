@@ -35,6 +35,10 @@ const allowed = {
   taskStopAll: 'id requestId',
   taskEnable: 'id requestId',
   taskDecide: 'id expectedRevision requestId proposalId decision feedback?',
+  playbookStatus: 'id focusStageKey? selected?',
+  playbookRun: 'id expectedRevision? stageKey? mode? provider? model? root? selected? consent requestId',
+  playbookDecide: 'id expectedRevision? stageKey? proposalId? decision feedback? continueNext? requestId selected?',
+  playbookStop: 'id requestId',
   assistantOpen: 'boardId sessionId? provider? model? context? cwd?',
   assistantSend: 'sessionId text provider? model? context? requestId?',
   assistantGet: 'sessionId',
@@ -192,6 +196,29 @@ export function parse(input) {
     check(['approve', 'reject', 'reconcile'].includes(r.decision));
     if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && !r.feedback.includes('\0'));
   }
+  if (r.action === 'playbookStatus' || r.action === 'playbookRun' || r.action === 'playbookDecide') {
+    if ('selected' in r) {
+      check(plain(r.selected) && Object.keys(r.selected).length <= 32);
+      for (const [tk, ids] of Object.entries(r.selected)) {
+        check(/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(tk));
+        check(Array.isArray(ids) && ids.length <= 16);
+        for (const id of ids) line(id, 256);
+      }
+    }
+  }
+  if (r.action === 'playbookStatus' && 'focusStageKey' in r) declaredKey(r.focusStageKey);
+  if (r.action === 'playbookRun') {
+    if ('stageKey' in r) declaredKey(r.stageKey);
+    if ('mode' in r) check(r.mode === 'step' || r.mode === 'auto');
+    if ('provider' in r || 'model' in r) { check('provider' in r && 'model' in r); routeIdentity(); }
+  }
+  if (r.action === 'playbookDecide') {
+    if ('stageKey' in r) declaredKey(r.stageKey);
+    check(['approve', 'reject'].includes(r.decision));
+    if (r.decision === 'reject') check('proposalId' in r);
+    if ('continueNext' in r) check(typeof r.continueNext === 'boolean');
+    if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && !r.feedback.includes('\0'));
+  }
   if (r.action === 'operationConfirm') {
     check(('runId' in r) !== ('runIds' in r), 'INVALID', '请提供 runId 或 runIds 之一。');
     if ('runIds' in r) {
@@ -263,7 +290,7 @@ function parseAssistantRequest(r) {
   if ('text' in r) check(typeof r.text === 'string' && r.text.trim().length > 0 && r.text.length <= 8000 && !r.text.includes('\0'));
   if ('context' in r) check(plain(r.context) && JSON.stringify(r.context).length <= 32768);
   if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));
-  if ('mode' in r) check(['manual', 'batch', 'auto'].includes(r.mode));
+  if ('mode' in r) check(['manual', 'data', 'all'].includes(r.mode));
   if ('decision' in r) check(['approve', 'reject'].includes(r.decision));
   if ('proposalId' in r) check(typeof r.proposalId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,124}$/.test(r.proposalId));
   if ('allPending' in r) check(typeof r.allPending === 'boolean');

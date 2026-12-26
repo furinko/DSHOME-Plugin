@@ -8,6 +8,7 @@ import { resolveRefresh } from '../store/resolve.mjs';
 import { caption, definitionChanges, measure } from './forms.mjs';
 import { createOperations, usageText, budgetText } from './operations.mjs';
 import { createTasks } from './tasks.mjs';
+import { createPlaybookPanel } from './playbook.mjs';
 import { failureReason } from './locale.mjs';
 import { buildExecutionSummaryModel } from './execution-summary.mjs';
 
@@ -54,6 +55,7 @@ export function preview(React, ui, options = {}) {
   const Scenarios = createScenarios(React);
   const Operations = createOperations(React, ui);
   const Tasks = createTasks(React, ui, { pollMs: options.taskPollMs });
+  const PlaybookPanel = createPlaybookPanel(React, ui, { pollMs: options.playbookPollMs });
   function UsagePanel({ t, job }) {
     if (!job?.usage && !job?.budget) return null;
     const lines = [];
@@ -113,12 +115,12 @@ export function preview(React, ui, options = {}) {
       h(Paged, { t, items: conflicts, render: values })),
     summary(`${t('Changes')} · ${changes.length}`, h(Paged, { t, items: changes, render: values })));
   }
-  function Canvas({ x, draft, data, baseline, readOnly = false, desk = false, onOperation }) {
+  function Canvas({ x, draft, data, baseline, readOnly = false, desk = false, onOperation, viewFilterKeys = null, stageFilterLabel = '', emptyActionForView = null }) {
     const { locale, tab, s, validity } = x;
     const instance = s.instance;
     return h(Views, { key: instance, draftOwner: tab, instance, definition: draft.definition, data, locale, sources: draft, baseline,
       readOnly, hideAuthoringNotes: true, busy: !!s.busy || !!s.pending || s.stale || scenarioBusy(s) || !!s.opConfirm,
-      onOperation,
+      onOperation, viewFilterKeys, stageFilterLabel, emptyActionForView,
       ...(!readOnly && { onValidityChange: validity, onAction: (action, next) => tab.action(instance, action, next) }),
       ...(desk && { ui: s.ui, onUiChange: ui => { if (tab.read().instance === instance) tab.set({ ui }); } }) });
   }
@@ -185,6 +187,8 @@ export function preview(React, ui, options = {}) {
   function Desk({ x }) {
     const { t, tab, s, session } = x, { board } = s;
     const [opRequest, setOpRequest] = React.useState(null);
+    const [stageViewFilter, setStageViewFilter] = React.useState(null);
+    const stageRunRef = React.useRef(null);
     if (!board) return s.busy ? null : btn(t('Reread'), tab.load);
     const archived = board.archived === true;
     const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s) || !!s.opConfirm;
@@ -219,7 +223,11 @@ export function preview(React, ui, options = {}) {
       archived && note(t('ArchivedReadOnly')),
       !archived && dirty && note(t('UnsavedHint')), !archived && !s.valid && note(t('Invalid')),
       scenarioBusy(s) && note(t('ScenarioBusy')),
+      hasExecution && h(PlaybookPanel, { key: board.id, api: x.api, board, selected: s.ui?.selected ?? {}, locale: x.locale,
+        onStageFocusChange: setStageViewFilter, runStageRef: stageRunRef,
+        onBoardRevisionChange: rev => { if (!dirty && rev !== board.revision) tab.load(); } }),
       h('div', { 'data-desk-canvas': 'true' }, h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived,
+        viewFilterKeys: stageViewFilter?.keys ?? null, stageFilterLabel: stageViewFilter?.label ?? '', emptyActionForView: stageViewFilter?.emptyActionForView,
         onOperation: archived ? undefined : (key, rowId) => setOpRequest({ key, rowId, serial: Date.now() + Math.random() }) })),
       hasOperations && h(Operations, { x, board, request: opRequest, locked: opsLocked }),
       h('div', { className: 'wsc-stack', 'data-desk-meta': 'true' },

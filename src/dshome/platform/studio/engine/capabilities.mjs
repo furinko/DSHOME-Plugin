@@ -30,6 +30,7 @@ export const CAPABILITIES = Object.freeze({
     Object.freeze({ key:'canvas', version:1, kind:'trusted-view' }),
     Object.freeze({ key:'operations', version:1, kind:'governed-ai-operations' }),
     Object.freeze({ key:'execution', version:1, kind:'governed-ai-execution' }),
+    Object.freeze({ key:'playbook', version:1, kind:'governed-ai-playbook' }),
   ]),
   modelExecution: Object.freeze({
     supported: true,
@@ -157,6 +158,19 @@ export const CAPABILITIES = Object.freeze({
     modelBindingInDefinition: false,
     credentialsInDefinition: false,
     currencyCost: false,
+  }),
+  playbook: Object.freeze({
+    supported: true,
+    extension: 'playbook@1',
+    requires: Object.freeze(['execution@1']),
+    stagesMin: 1,
+    stagesMax: 12,
+    stageViewsMax: 6,
+    inputAutoAssembly: true,
+    autoAdvanceExplicitOnly: true,
+    stopOnConflictOrFailure: true,
+    kernelCasCommit: true,
+    background: false,
   }),
   unsupported: Object.freeze([
     'background-scheduling', 'automatic-trigger-arming', 'persistent-trigger-arming',

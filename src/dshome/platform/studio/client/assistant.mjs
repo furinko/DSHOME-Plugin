@@ -100,13 +100,14 @@ export function sortDrawerCards(cards) {
 const style = `
 .wsc-asst{position:relative;width:min(460px,44cqw);min-width:300px;flex:none;align-self:stretch;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,var(--ws-paper));border-left:1px solid var(--ws-line);overflow:hidden}
 .wsc-asst[hidden]{display:none!important}
-.wsc-asst-head{display:flex;align-items:center;gap:4px;padding:7px 10px;border-bottom:1px solid var(--ws-line);flex:none}
-.wsc-asst-ctx{flex:none;padding:5px 10px;border-bottom:1px solid var(--ws-line);font-size:12px;color:var(--ws-muted);background:var(--dsw-alias-bg-base,var(--ws-paper));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wsc-asst-cardsbox{flex:none;max-height:32%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);display:flex;flex-direction:column}
-.wsc-asst-cardsbar{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:12px;font-weight:650}
-.wsc-asst-apprbar{flex:none;display:flex;align-items:center;gap:6px;padding:5px 10px;border-bottom:1px solid var(--ws-line);font-size:12px;flex-wrap:wrap;background:var(--ws-paper)}
-.wsc-asst-tasksbox{flex:none;max-height:24%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper)}
-.wsc-asst-taskitem{border:1px solid var(--ws-line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:5px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
+.wsc-asst-head{display:flex;align-items:center;gap:4px;padding:5px 8px;border-bottom:1px solid var(--ws-line);flex:none;flex-wrap:nowrap}
+.wsc-asst-ctx{position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
+.wsc-asst-cardsbox{flex:none;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);display:flex;flex-direction:column}
+.wsc-asst-todobox{flex:none;max-height:28%;display:flex;flex-direction:column;overflow:hidden;border-bottom:1px solid var(--ws-line);background:var(--ws-paper)}
+.wsc-asst-todobody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-top:4px}
+.wsc-asst-cardsbar{display:flex;align-items:center;gap:6px;padding:4px 8px;font-size:12px;font-weight:650;flex:none;white-space:nowrap}
+.wsc-asst-apprbar{flex:none;display:flex;align-items:center;gap:4px;padding:4px 8px;border-bottom:1px solid var(--ws-line);font-size:11px;flex-wrap:nowrap;background:var(--ws-paper);white-space:nowrap}
+.wsc-asst-tasksbox{padding:0 8px;display:flex;flex-direction:column;gap:6px}.wsc-asst-taskitem{border:1px solid var(--ws-line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:5px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
 .wsc-asst-cardslist{padding:0 10px 10px;display:flex;flex-direction:column;gap:8px}
 .wsc-asst-conv{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base,var(--ws-paper))}
 .wsc-asst-conv [data-conversation-content]{flex:1;min-height:0}
@@ -114,7 +115,7 @@ const style = `
 .wsc-asst-notice{font-size:12px;color:var(--ws-muted);padding:2px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .wsc-asst-error{font-size:12px;color:var(--ws-danger)}
 .wsc-asst-sessbar{flex:none;display:flex;align-items:center;gap:6px;padding:4px 10px;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);font-size:12px}
-.wsc-asst-sesslist{flex:none;max-height:28%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);padding:6px;display:flex;flex-direction:column;gap:4px}
+.wsc-asst-sesslist{position:absolute;top:38px;left:8px;right:8px;z-index:30;max-height:38%;overflow:auto;box-shadow:0 10px 28px rgba(0,0,0,.16);border:1px solid var(--ws-line);border-radius:10px;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);padding:6px;display:flex;flex-direction:column;gap:4px}
 .wsc-asst-sessitem{display:flex;align-items:center;gap:6px;width:100%;text-align:left;font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid transparent;background:none;cursor:pointer;color:inherit}
 .wsc-asst-sessitem[aria-pressed=true]{background:var(--ws-tint);border-color:color-mix(in srgb,var(--ws-accent) 25%,var(--ws-line))}
 .wsc-asst-warn{font-size:12px;color:var(--ws-warning,#b45309);background:rgba(245,158,11,0.09);padding:6px 10px;border-bottom:1px solid var(--ws-line);flex:none;white-space:pre-wrap}
@@ -226,8 +227,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const [confirmingMap, setConfirmingMap] = React.useState({});
     const [issue, setIssue] = React.useState('');
     const [details, setDetails] = React.useState({});
-    const [cardsOpen, setCardsOpen] = React.useState(true);
-    const [taskBoxOpen, setTaskBoxOpen] = React.useState(true);
+    const [todoOpen, setTodoOpen] = React.useState(true);
     const [switcherOpen, setSwitcherOpen] = React.useState(false);
     const [, setSessListTick] = React.useState(0);
     const [taskBusy, setTaskBusy] = React.useState('');
@@ -334,7 +334,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
         if (seq !== openSeqRef.current) return;
         try { writeSessionHistory(storage, withSessionInHistory(readSessionHistory(storage), ctxKey, res.sessionId)); } catch {}
         applyBoundResult(res, { notifyCommit: false });
-        setCardsOpen(true);
+        setTodoOpen(true); setSwitcherOpen(false);
       } catch (err) {
         if (seq === openSeqRef.current) setIssue(err?.message || t('OpenSessionFailed'));
       } finally {
@@ -552,98 +552,99 @@ export function createAssistantDrawer(React, ui, options = {}) {
       return buildSwitchableSessions({ historyIds: mergedHist, sessionsSnapshot: snapList, archivedIds, currentSessionId: sessionId, limit: 30 });
     }
 
-    function renderSessionSwitcher() {
-      if (!sessionId) return null;
+    function renderSessionDropdown() {
+      if (!sessionId || !switcherOpen) return null;
       const items = switcherItems();
-      const activeItem = items.find(it => it.sessionId === sessionId);
-      const shortTitle = (activeItem?.title ?? sessionId).slice(0, 22);
       const fmtTime = ts => {
         if (!ts || !Number.isFinite(ts) || ts <= 0) return '';
         try { const d = new Date(ts); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); } catch { return ''; }
       };
-      return h('div', { 'data-assistant-session-bar': 'true' },
-        h('div', { className: 'wsc-asst-sessbar' },
-          btn('会话：' + shortTitle + (switcherOpen ? ' ▴' : ' ▾'), () => setSwitcherOpen(v => !v), false, 'plain', {
-            'aria-expanded': switcherOpen, 'data-assistant-session-switcher-toggle': 'true',
-            style: { fontSize: '12px', padding: '2px 6px', minHeight: '24px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-          })),
-        switcherOpen ? h('div', { className: 'wsc-asst-sesslist', 'data-assistant-session-switcher': 'true' },
-          btn('＋ ' + t('NewChat'), () => { setSwitcherOpen(false); void openRef.current(true); }, Boolean(uiBusy), 'plain', { 'data-assistant-switch-new': 'true', style: { justifyContent: 'flex-start', fontSize: '12px' } }),
-          ...items.map(it => h('button', {
-            key: it.sessionId, type: 'button', className: 'wsc-asst-sessitem',
-            'data-assistant-switch-to': it.sessionId, 'aria-pressed': it.sessionId === sessionId,
-            onClick: () => { void switchToSession(it.sessionId); },
-          },
-            h('span', { style: { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, it.title),
-            it.running ? h('span', { style: { fontSize: '11px', color: 'var(--ws-accent)' } }, '●') : null,
-            h('span', { style: { fontSize: '11px', color: 'var(--ws-muted)', flex: 'none' } }, fmtTime(it.updatedAt))))) : null);
+      return h('div', { className: 'wsc-asst-sesslist', 'data-assistant-session-switcher': 'true' },
+        btn('＋ ' + t('NewChat'), () => { setSwitcherOpen(false); void openRef.current(true); }, Boolean(uiBusy), 'plain', { 'data-assistant-switch-new': 'true', style: { justifyContent: 'flex-start', fontSize: '12px' } }),
+        ...items.map(it => h('button', {
+          key: it.sessionId, type: 'button', className: 'wsc-asst-sessitem',
+          'data-assistant-switch-to': it.sessionId, 'aria-pressed': it.sessionId === sessionId,
+          onClick: () => { void switchToSession(it.sessionId); },
+        },
+          h('span', { style: { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, it.title),
+          it.running ? h('span', { style: { fontSize: '11px', color: 'var(--ws-accent)' } }, '●') : null,
+          h('span', { style: { fontSize: '11px', color: 'var(--ws-muted)', flex: 'none' } }, fmtTime(it.updatedAt)))));
     }
 
     function renderApprovalBar() {
       if (!sessionId) return null;
-      const mode = snap?.approvalMode ?? 'manual';
-      return h('div', { className: 'wsc-asst-apprbar', 'data-assistant-approval-bar': 'true' },
-        h('span', { style: { flex: 'none', fontWeight: 650, fontSize: '12px' } }, t('ApprovalLabel')),
-        ...['manual', 'batch', 'auto'].map(m => btn(t('Approval_' + m), () => { void setApprovalMode(m); }, Boolean(taskBusy), mode === m ? 'primary' : 'plain', {
+      const rawMode = snap?.approvalMode ?? 'manual';
+      const mode = ['manual', 'data', 'all'].includes(rawMode) ? rawMode : 'manual';
+      return h('div', { className: 'wsc-asst-apprbar', 'data-assistant-approval-bar': 'true', role: 'group', 'aria-label': t('ApprovalLabel') },
+        ...['manual', 'data', 'all'].map(m => btn(t('Approval_' + m), () => { void setApprovalMode(m); }, Boolean(taskBusy), mode === m ? 'primary' : 'plain', {
           'aria-pressed': mode === m, 'data-assistant-approval-mode': m,
-          style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', whiteSpace: 'nowrap' },
+          title: t('ApprovalHint_' + m),
+          style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', whiteSpace: 'nowrap', flex: 'none' },
         })),
-        h('div', { style: { fontSize: '11px', color: 'var(--ws-muted)', width: '100%' } }, t('ApprovalHint_' + mode)));
+        h('span', { style: { flex: '1', minWidth: '0', fontSize: '11px', color: 'var(--ws-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t('ApprovalHint_' + mode) }, t('ApprovalHint_' + mode)));
     }
 
-    function renderTasksPanel() {
-      if (!sessionId || trackedTasks.length === 0) return null;
-      return h('div', { className: 'wsc-asst-tasksbox', 'data-assistant-tasks': 'true' },
+    function renderTodoPanel() {
+      if (!sessionId || (pendingCards.length === 0 && trackedTasks.length === 0 && handledCards.length === 0)) return null;
+      const pendingPropsTotal = trackedTasks.reduce((n, w) => n + (w.pendingProposals ?? 0), 0);
+      const badge = pendingCards.length + pendingPropsTotal;
+      const taskSection = trackedTasks.length > 0
+        ? h('div', { className: 'wsc-asst-tasksbox', 'data-assistant-tasks': 'true' }, ...trackedTasks.map(w => renderTrackedTask(w)))
+        : null;
+      const cardSection = allCards.length > 0
+        ? h('div', { 'data-assistant-cards': 'true', style: { padding: '0 8px 8px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+            ...pendingCards.map(card => h(CardView, {
+              key: `card-${card.cardId}`, card, t, confirming: !!confirmingMap[card.cardId],
+              onConfirm: confirmCard, onDismiss: dismissCard,
+              detailState: details[card.cardId], onToggleDetail: loadDetail, tStudio,
+            })),
+            handledCards.length > 0
+              ? h('details', { className: 'wsc-details' },
+                  h('summary', null, `${t('RecentHandledCards')} · ${handledCards.length}`),
+                  h('div', { className: 'wsc-stack', style: { gap: '6px', marginTop: '6px' } },
+                    ...handledCards.slice(0, 10).map(card => h(CardView, {
+                      key: `card-${card.cardId}`, card, t, confirming: !!confirmingMap[card.cardId],
+                      onConfirm: confirmCard, onDismiss: dismissCard,
+                      detailState: details[card.cardId], onToggleDetail: loadDetail, tStudio,
+                    }))))
+              : null)
+        : null;
+      return h('div', { className: 'wsc-asst-todobox', 'data-assistant-todo-panel': 'true' },
         h('div', { className: 'wsc-asst-cardsbar' },
-          btn(taskBoxOpen ? '▾' : '▸', () => setTaskBoxOpen(v => !v), false, 'plain', { 'aria-expanded': taskBoxOpen, 'data-task-box-toggle': 'true', style: { padding: '2px 4px' } }),
-          h('span', null, t('TrackedTasksTitle') + ' · ' + trackedTasks.length),
+          btn(todoOpen ? '▾' : '▸', () => setTodoOpen(v => !v), false, 'plain', { 'aria-expanded': todoOpen, 'aria-label': t('TodoTitle'), 'data-todo-box-toggle': 'true', 'data-task-box-toggle': 'true', style: { padding: '2px 4px', minHeight: '24px' } }),
+          h('span', null, t('TodoTitle') + (badge ? ` · ${badge}` : '')),
           h('div', { style: { flex: '1' } }),
-          btn(t('ApproveAllPending'), () => { void decideTaskProposal(null, 'approve', boardIdArg, true); }, Boolean(taskBusy) || !hasPendingTracked, 'plain', { 'data-assistant-approve-all': 'true', style: { fontSize: '12px', whiteSpace: 'nowrap' } }),
-          btn(t('StopMyTasks'), () => { void stopMyTasks(); }, Boolean(taskBusy) || !hasActiveTracked, 'plain', { 'data-assistant-stop-tasks': 'true', style: { fontSize: '12px', whiteSpace: 'nowrap' } })),
-        taskBoxOpen
-          ? h('div', { className: 'wsc-asst-cardslist' }, ...trackedTasks.map(w => renderTrackedTask(w)))
-          : null);
+          trackedTasks.length > 0 ? btn(t('ApproveAllPending'), () => { void decideTaskProposal(null, 'approve', boardIdArg, true); }, Boolean(taskBusy) || !hasPendingTracked, 'plain', { 'data-assistant-approve-all': 'true', title: t('ApproveAllPending'), style: { fontSize: '11px', padding: '2px 6px', minHeight: '24px', whiteSpace: 'nowrap' } }) : null,
+          trackedTasks.length > 0 ? btn(t('StopMyTasks'), () => { void stopMyTasks(); }, Boolean(taskBusy) || !hasActiveTracked, 'plain', { 'data-assistant-stop-tasks': 'true', title: t('StopMyTasks'), style: { fontSize: '11px', padding: '2px 6px', minHeight: '24px', whiteSpace: 'nowrap' } }) : null),
+        todoOpen ? h('div', { className: 'wsc-asst-todobody' }, taskSection, cardSection) : null);
     }
 
     if (!open) return null;
+    const headItems = sessionId ? switcherItems() : [];
+    const activeHeadItem = headItems.find(it => it.sessionId === sessionId);
+    const headShortTitle = (activeHeadItem?.title ?? t('Title')).slice(0, 18);
     return h('aside', {
       className: 'wsc-asst', 'aria-label': t('Title'), 'data-assistant-drawer': 'true',
       'data-host-session-id': sessionId ?? '',
     },
       h('style', null, style),
+      h('span', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true' }, contextText),
       h('div', { className: 'wsc-asst-head' },
-        h('strong', { style: { whiteSpace: 'nowrap' } }, t('Title')),
-        h('div', { style: { flex: '1' } }),
+        btn(headShortTitle + (switcherOpen ? ' ▴' : ' ▾'), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
+          'aria-expanded': switcherOpen, 'data-assistant-session-switcher-toggle': 'true', title: contextText,
+          style: { flex: '1', minWidth: '0', maxWidth: '100%', justifyContent: 'flex-start', fontSize: '12px', padding: '3px 6px', minHeight: '26px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+        }),
         sessionId && typeof hostBridge?.openSession === 'function'
-          ? btn(t('OpenInHostChat'), () => { const err = hostBridge.openSession(sessionId); if (err) setIssue(String(err)); }, false, 'plain', { 'data-assistant-open-host': 'true', style: { whiteSpace: 'nowrap', fontSize: '12px' } })
+          ? btn(t('OpenInHostChat'), () => { const err = hostBridge.openSession(sessionId); if (err) setIssue(String(err)); }, false, 'plain', { 'data-assistant-open-host': 'true', title: t('OpenInHostChat'), style: { whiteSpace: 'nowrap', fontSize: '11px', padding: '3px 6px', minHeight: '26px', flex: 'none' } })
           : null,
-        btn(t('NewChat'), () => { void openRef.current(true); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none' } }),
-        btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none' } })),
-      h('div', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true', title: contextText }, contextText),
+        btn(t('NewChat'), () => { void openRef.current(true); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), title: t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '12px', padding: '3px 8px', minHeight: '26px' } }),
+        btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none', padding: '2px 6px', minHeight: '26px' } })),
+      renderSessionDropdown(),
+      renderApprovalBar(),
       issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
       snap?.turnNotice?.text ? h('div', { className: 'wsc-asst-warn', role: 'status', 'data-assistant-turn-notice': 'true' }, snap.turnNotice.text) : null,
-      renderSessionSwitcher(),
-      renderApprovalBar(),
-      renderTasksPanel(),
-      allCards.length > 0 && h('div', { className: 'wsc-asst-cardsbox', 'data-assistant-cards': 'true' },
-        h('div', { className: 'wsc-asst-cardsbar' },
-          btn(cardsOpen ? '▾' : '▸', () => setCardsOpen(v => !v), false, 'plain', { 'aria-expanded': cardsOpen, 'aria-label': t('PendingCards') }),
-          h('span', null, pendingCards.length ? `${t('PendingCards')} · ${pendingCards.length}` : t('RecentHandledCards')),
-          h('div', { style: { flex: '1' } })),
-        cardsOpen && h('div', { className: 'wsc-asst-cardslist' },
-          ...pendingCards.map(card => h(CardView, {
-            key: `card-${card.cardId}`, card, t, confirming: !!confirmingMap[card.cardId],
-            onConfirm: confirmCard, onDismiss: dismissCard,
-            detailState: details[card.cardId], onToggleDetail: loadDetail, tStudio,
-          })),
-          handledCards.length > 0 && h('details', { className: 'wsc-details' },
-            h('summary', null, `${t('RecentHandledCards')} · ${handledCards.length}`),
-            h('div', { className: 'wsc-stack', style: { gap: '6px', marginTop: '6px' } },
-              ...handledCards.slice(0, 10).map(card => h(CardView, {
-                key: `card-${card.cardId}`, card, t, confirming: !!confirmingMap[card.cardId],
-                onConfirm: confirmCard, onDismiss: dismissCard,
-                detailState: details[card.cardId], onToggleDetail: loadDetail, tStudio,
-              })))))),
+      snap?.linkageNotice?.text ? h('div', { className: snap.linkageNotice.isError ? 'wsc-asst-notice wsc-asst-error' : 'wsc-asst-notice', role: 'status', 'data-assistant-linkage-notice': 'true', style: { fontSize: '11px', padding: '3px 10px' } }, snap.linkageNotice.text) : null,
+      renderTodoPanel(),
       h('div', { className: 'wsc-asst-conv', 'data-assistant-host-conversation': 'true' },
         canEmbed && sessionId && activeRef?.ref
           ? h(hostBridge.SessionProvider, { session: activeRef.ref, empty: () => h('div', { className: 'wsc-asst-fallback' }, note(t('LoadingHostSession'))) },
@@ -651,6 +652,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
           : h('div', { className: 'wsc-asst-fallback' },
               note(!canEmbed || issue ? t('HostBridgeUnavailable') : t('LoadingHostSession')),
               !uiBusy && btn(t('Retry'), () => { void openRef.current(false); }, false, '', { 'data-assistant-retry-open': 'true' }))),
-      h('div', { className: 'wsc-asst-foot' }, h('div', { className: 'wsc-asst-notice' }, t('MemNote'))));
+      h('div', { className: 'wsc-asst-foot', style: { padding: '4px 10px' } },
+        h('div', { className: 'wsc-asst-notice', title: t('MemNote'), style: { padding: 0, fontSize: '11px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('MemNote'))));
   };
 }

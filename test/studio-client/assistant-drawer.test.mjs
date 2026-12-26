@@ -377,14 +377,16 @@ test('drawer approval mode buttons, task/proposal panel actions and live task co
   const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 500, storage });
   const props = { api, board: boardObj, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted: bid => committedBoards.push(bid), hostBridge: bridge };
   runtime.mount(runtime.h(Drawer, props));
-  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'batch')), 'approval buttons rendered');
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'data')), 'approval buttons rendered');
 
   assert.equal(runtime.inputs().length, 0, 'no self-written input/select/textarea added to drawer');
+  assert.ok(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'all'), 'all approval mode button present');
+  assert.equal(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'batch'), undefined, 'legacy batch mode button removed');
   const manualBtn = runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'manual');
   assert.equal(manualBtn.props['aria-pressed'], true);
-  runtime.click(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'batch'));
-  await settleUntil(runtime, () => mode === 'batch' && runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'batch')?.props['aria-pressed'] === true, 'batch mode selected via RPC');
-  assert.ok(calls.some(c => c.action === 'assistantSetApproval' && c.mode === 'batch'));
+  runtime.click(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'data'));
+  await settleUntil(runtime, () => mode === 'data' && runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'data')?.props['aria-pressed'] === true, 'data mode selected via RPC');
+  assert.ok(calls.some(c => c.action === 'assistantSetApproval' && c.mode === 'data'));
 
   await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-task-proposal-id'] === 'p_1')), 'pending proposal card shown');
   runtime.click(runtime.find(n => n.props?.['data-task-proposal-approve'] === 'p_1'));

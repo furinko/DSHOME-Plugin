@@ -25,7 +25,7 @@ async function authorizeModel(ctx, route, signal) {
 
 // The existing Typert owner gate is the only caller. No direct remote methods
 // or global Agent tools are registered here. AI availability is checked lazily.
-export function createStudioHost(ctx, {loadLegacy, operations, budget, execution, assistant} = {}) {
+export function createStudioHost(ctx, {loadLegacy, operations, budget, execution, assistant, playbook} = {}) {
   const store = createStore(ctx.storageDomain);
   const budgetNow = typeof execution?.now === 'function' ? execution.now
     : typeof operations?.now === 'function' ? operations.now : Date.now;
@@ -55,5 +55,5 @@ export function createStudioHost(ctx, {loadLegacy, operations, budget, execution
     preflight:options => preflightMaker(ctx,options),
     make:options => runMaker(ctx, options),
     completeOperation:(route, request) => completeTextDetailed(service(ctx), route, request),
-  }, {operations, budget, budgetInstance: sharedBudget, assistant});
+  }, {operations, budget, budgetInstance: sharedBudget, assistant, playbook});
 }

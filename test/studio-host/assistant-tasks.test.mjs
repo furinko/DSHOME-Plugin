@@ -3,13 +3,21 @@ import assert from 'node:assert/strict';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
 import { createAssistantManager } from '../../src/dshome/platform/studio/host/assistant.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
-import { createTaskLinkage, isCrudTaskProposal } from '../../src/dshome/platform/studio/host/assistant-tasks.mjs';
+import { createTaskLinkage, isCrudTaskProposal, cardHasRemove, cardAutoEligible } from '../../src/dshome/platform/studio/host/assistant-tasks.mjs';
 import { seedBoard, taskMemory } from '../studio-execution/task-fixtures.mjs';
 import { novelDef, seedData } from './assistant-fixtures.mjs';
 
+const ROLES = [{
+  key: 'r1', label: '测试执行角色', instructions: '按目标提出结构化提案。',
+  grants: {
+    read: [{ table: 'outline', fields: ['ch_no', 'title', 'status'] }, { table: 'chapter', fields: ['ch_no', 'title', 'content'] }],
+    draftWrite: true,
+    propose: { create: [{ table: 'chapter', fields: ['ch_no', 'title', 'content'] }], update: [{ table: 'outline', fields: ['title'] }] },
+  },
+}];
 const TEMPLATES = [
-  { key: 'gen_ideas', label: '创意方案生成', role: 'r1', goal: '产出多方案候选提案', inputs: [{ key: 'ref', table: 'outline', required: false, multiple: true }] },
-  { key: 'audit_plan', label: '章纲审校', role: 'r1', goal: '审校既有章纲', inputs: [{ key: 'target', table: 'outline', required: true, multiple: false }] },
+  { key: 'gen_ideas', label: '创意方案生成', role: 'r1', goal: '产出多方案候选提案', inputs: [{ key: 'ref', label: '参考章纲', table: 'outline', required: false, multiple: true }] },
+  { key: 'audit_plan', label: '章纲审校', role: 'r1', goal: '审校既有章纲', inputs: [{ key: 'target', label: '目标章纲', table: 'outline', required: true, multiple: false }] },
 ];
 
 function fakeSessionController() {
@@ -19,7 +27,7 @@ function fakeSessionController() {
     calls,
     async create(req) { calls.create.push(req); n += 1; return { sessionId: 'link-sess-' + n }; },
     async rename(req) { calls.rename.push(req); return { title: req.title }; },
-    async prompt(req) { calls.prompt.push(req); return { accepted: true }; },
+    async prompt(req, source) { calls.prompt.push({ req, source }); return { accepted: true }; },
     cancel(req) { calls.cancel.push(req); },
   };
 }
@@ -39,7 +47,7 @@ function fakeWorkspaceFs() {
 function fakeTasks(boardRev) {
   const tasksById = new Map();
   const order = [];
-  let n = 0, revSeq = 500;
+  let n = 0, curRev = boardRev;
   const staleIds = new Set();
   const errIds = new Set();
   const calls = { taskStart: [], taskGet: [], taskList: [], taskDecide: [], taskCancel: [] };
@@ -68,7 +76,7 @@ function fakeTasks(boardRev) {
       assert.ok(t, 'task exists');
       const id = 'p_' + (++n);
       const p = {
-        id, status: 'pending', summary, baseRevision: baseRevision ?? boardRev,
+        id, status: 'pending', summary, baseRevision: baseRevision ?? curRev,
         operations: ops, beforePreviews: [{ table: 'outline', field: 'title', preview: '候选标题' }], createdAt: Date.now() + n,
         sourceLocators: ['internal-only'],
       };
@@ -83,12 +91,12 @@ function fakeTasks(boardRev) {
       if (req.action) calls[req.action]?.push(structuredClone(req));
       if (req.action === 'taskList') {
         const list = order.map(id => tasksById.get(id)).filter(t => t && t.boardId === req.id);
-        return { ok: true, boardId: req.id, boardRevision: boardRev, halted: false, tasks: list.map(summary) };
+        return { ok: true, boardId: req.id, boardRevision: curRev, halted: false, tasks: list.map(summary) };
       }
       if (req.action === 'taskGet') {
         const t = tasksById.get(req.taskId);
         if (!t) throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
-        return { ok: true, task: structuredClone(t), boardRevision: boardRev, sourceRoot: 'SECRET_ROOT_SHOULD_NOT_LEAK' };
+        return { ok: true, task: structuredClone(t), boardRevision: curRev, sourceRoot: 'SECRET_ROOT_SHOULD_NOT_LEAK' };
       }
       if (req.action === 'taskStart') {
         assert.equal(req.consent, true);
@@ -119,7 +127,7 @@ function fakeTasks(boardRev) {
           if (p.status === 'pending') { p.status = 'stale'; t.status = t.proposals.some(x => x.status === 'pending') ? 'awaiting_review' : 'completed'; }
           return { ok: true, outcome: p.status === 'committed' ? 'committed' : 'stale', proposal: structuredClone(p), task: structuredClone(t) };
         }
-        p.status = 'committed'; p.resultRevision = ++revSeq;
+        p.status = 'committed'; curRev += 1; p.resultRevision = curRev;
         t.status = t.proposals.some(x => x.status === 'pending') ? 'awaiting_review' : 'completed';
         return { ok: true, outcome: 'committed', resultRevision: p.resultRevision, proposal: structuredClone(p), task: structuredClone(t) };
       }
@@ -143,7 +151,7 @@ async function makeEnv(t, opts = {}) {
     async run(req, auth) {
       const r = await realStore.run(req, auth);
       if (req.action === 'get' && r?.definition && opts.noExecution !== true) {
-        return { ...r, definition: { ...r.definition, execution: { roles: [], tasks: TEMPLATES } } };
+        return { ...r, definition: { ...r.definition, extensions: [...(r.definition.extensions ?? []).filter(e => e?.key !== 'execution'), { key: 'execution', version: 1 }], execution: { roles: ROLES, tasks: TEMPLATES } } };
       }
       return r;
     },
@@ -162,7 +170,7 @@ async function makeEnv(t, opts = {}) {
   const manager = createAssistantManager({ store: storeProxy, tasks: ft, hostCtx, getLlm: () => ({ listProviders: () => [{ id: 'provX' }], listModels: async () => [{ id: 'modY', provider: 'provX' }] }) }, {
     sessionController: sc, agents,
     workspaceBaseDir: 'D:/virtual-link-home', workspaceFs: fakeWorkspaceFs(),
-    taskPump: { manualOnly: true, pumpThrottleMs: 0, batchQuietMs: 0, emptyBatchMs: 5000, ...(opts.taskPump ?? {}) },
+    taskPump: { manualOnly: true, pumpThrottleMs: 0, ...(opts.taskPump ?? {}) },
   });
   const peerCtl = new AbortController();
   const access = { peer: peerCtl.signal, owner: () => true, authorized: () => !peerCtl.signal.aborted, signal: peerCtl.signal };
@@ -276,58 +284,134 @@ test('manual 档 pump 不自动批提案，wb_decide_proposals 拒绝执行；�
   assert.ok(typeof promptText === 'string');
 });
 
-test('auto 档自动落表受控 CRUD 提案，非 CRUD 与 STALE 不强行批且失败提案绝不重试', async t => {
+test('data / all 档自动落表 CRUD 提案并唤醒模型；STALE 冲突自动切回 manual 且绝不循环重试', async t => {
   const e = await makeEnv(t);
   const sid = await openBound(e);
-  const setRes = await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'auto' }, e.access);
-  assert.equal(setRes.approvalMode, 'auto');
+  const setRes = await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'data' }, e.access);
+  assert.equal(setRes.approvalMode, 'data');
 
   const st = await tool(e, sid, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
   const good = e.ft.stageProposal(st.taskId, { summary: '正常提案' });
   const stale = e.ft.stageProposal(st.taskId, { summary: '过期提案' });
-  const nonCrud = e.ft.stageProposal(st.taskId, { summary: '异常提案', ops: [{ op: 'remove', table: 'outline' }] });
-  const errProp = e.ft.stageProposal(st.taskId, { summary: '存储异常仍待审提案' });
-  e.ft.errIds.add(errProp);
+  const nonCrud = e.ft.stageProposal(st.taskId, { summary: '后续非CRUD', ops: [{ op: 'remove', table: 'outline' }] });
+  const errProp = e.ft.stageProposal(st.taskId, { summary: '后续异常提案' });
   e.ft.staleIds.add(stale);
+  e.ft.errIds.add(errProp);
 
   await e.manager.pumpTasks(sid);
-  assert.equal(e.ft.getTask(st.taskId).proposals.find(p => p.id === good).status, 'committed');
-  assert.equal(e.ft.getTask(st.taskId).proposals.find(p => p.id === stale).status, 'stale');
-  assert.equal(e.ft.getTask(st.taskId).proposals.find(p => p.id === nonCrud).status, 'pending');
+  const task = e.ft.getTask(st.taskId);
+  assert.equal(task.proposals.find(p => p.id === good).status, 'committed');
+  assert.equal(task.proposals.find(p => p.id === stale).status, 'pending', 'old-base proposal is never sent to kernel at all');
+  assert.equal(task.proposals.find(p => p.id === nonCrud).status, 'pending');
+  assert.equal(task.proposals.find(p => p.id === errProp).status, 'pending');
 
-  const staleAttempts1 = e.ft.calls.taskDecide.filter(c => c.proposalId === stale).length;
-  assert.equal(staleAttempts1, 1);
+  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === stale).length, 0);
+  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === nonCrud).length, 0, 'auto mode stops immediately after first non-committed result');
+  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === errProp).length, 0);
+
+  const wakeCalls1 = e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]'));
+  assert.equal(wakeCalls1.length, 1, 'exactly one consolidated [工作台回执] wake sent for auto task commit batch');
+  assert.ok(wakeCalls1[0].req.content[0].text.includes('自动批准并落表'));
+  assert.equal(typeof wakeCalls1[0].source?.throwIfAborted, 'function', 'wake prompt receives real AbortSignal for host gateway');
+
   for (let i = 0; i < 3; i++) await e.manager.pumpTasks(sid);
-  const staleAttemptsAfter = e.ft.calls.taskDecide.filter(c => c.proposalId === stale).length;
-  assert.equal(staleAttemptsAfter, 1, 'failed/stale proposals never retried in pump loop');
-  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === errProp).length, 1, 'pending proposal whose taskDecide threw error is not retried in pump loop');
-  assert.equal(e.ft.getTask(st.taskId).proposals.find(p => p.id === errProp).status, 'pending', 'errored proposal stays pending for manual handling');
-  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === nonCrud).length, 0, 'non-CRUD proposal never auto-approved');
+  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === stale).length, 0, 'old-base proposal never attempted in repeated pumps');
+  assert.equal(e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]')).length, 1, 'no repeated wake messages on failure');
 
   const snap = e.manager.snapshotForTest(sid);
-  assert.ok(snap.items.some(it => it.role === 'notice' && /自动落表/.test(it.text)), 'drawer has auto-commit receipt notice');
-  assert.ok(snap.items.some(it => it.role === 'notice' && /手动处理/.test(it.text)), 'drawer surfaces proposals needing manual handling');
+  assert.equal(snap.approvalMode, 'manual', 'auto failure/conflict reverts session approval mode to manual');
+  assert.equal(snap.linkageNotice?.isError, true, 'drawer linkageNotice surfaces manual-handling reason');
+  assert.ok(snap.items.some(it => it.role === 'notice' && /自动落表/.test(it.text)));
+  assert.ok(snap.items.some(it => it.role === 'notice' && /手动处理/.test(it.text)));
+  assert.ok(/旧版本/.test(snap.linkageNotice.text));
   assert.equal(snap.lastTaskCommit !== null, true);
 });
 
-test('batch 档仅纳入本批新发起任务，批次终态无待批后自动切回 manual 并通知', async t => {
-  const e = await makeEnv(t, { taskPump: { batchQuietMs: 0, emptyBatchMs: 100000 } });
-  const sid = await openBound(e);
-  await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'batch' }, e.access);
-  const st = await tool(e, sid, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
-  e.ft.stageProposal(st.taskId, { summary: '批次提案' });
+test('非 CRUD 与 taskDecide 抛错的提案在自动档不批/不重试并切回 manual，且不投递模型唤醒', async t => {
+  const e1 = await makeEnv(t);
+  const s1 = await openBound(e1);
+  await e1.manager.run({ action: 'assistantSetApproval', sessionId: s1, mode: 'all' }, e1.access);
+  const st1 = await tool(e1, s1, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
+  const nonCrud = e1.ft.stageProposal(st1.taskId, { summary: '非CRUD', ops: [{ op: 'remove', table: 'outline' }] });
+  await e1.manager.pumpTasks(s1);
+  assert.equal(e1.ft.calls.taskDecide.filter(c => c.proposalId === nonCrud).length, 0);
+  assert.equal(e1.manager.snapshotForTest(s1).approvalMode, 'manual');
+  assert.equal(e1.sc.calls.prompt.length, 0, 'non-CRUD rejection does not wake model to retry');
 
-  await e.manager.pumpTasks(sid);
-  const snap = e.manager.snapshotForTest(sid);
-  assert.equal(snap.approvalMode, 'manual', 'batch reverts to manual after all tasks settle');
-  assert.equal(snap.batch, null);
-  assert.ok(snap.items.some(it => it.role === 'notice' && /本批托管已结束/.test(it.text)));
+  const e2 = await makeEnv(t);
+  const s2 = await openBound(e2);
+  await e2.manager.run({ action: 'assistantSetApproval', sessionId: s2, mode: 'all' }, e2.access);
+  const st2 = await tool(e2, s2, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
+  const bad = e2.ft.stageProposal(st2.taskId, { summary: '存储失败' });
+  e2.ft.errIds.add(bad);
+  await e2.manager.pumpTasks(s2);
+  for (let i = 0; i < 3; i++) await e2.manager.pumpTasks(s2);
+  assert.equal(e2.ft.calls.taskDecide.filter(c => c.proposalId === bad).length, 1, 'errored proposal attempted at most once');
+  assert.equal(e2.manager.snapshotForTest(s2).approvalMode, 'manual');
+  assert.equal(e2.sc.calls.prompt.length, 0);
+
+  const e3 = await makeEnv(t);
+  const s3 = await openBound(e3);
+  await e3.manager.run({ action: 'assistantSetApproval', sessionId: s3, mode: 'all' }, e3.access);
+  const st3 = await tool(e3, s3, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
+  const kp = e3.ft.stageProposal(st3.taskId, { summary: '内核返回stale' });
+  e3.ft.staleIds.add(kp);
+  await e3.manager.pumpTasks(s3);
+  for (let i = 0; i < 3; i++) await e3.manager.pumpTasks(s3);
+  assert.equal(e3.ft.calls.taskDecide.filter(c => c.proposalId === kp).length, 1, 'kernel stale outcome attempted once then stopped');
+  assert.equal(e3.ft.getTask(st3.taskId).proposals.find(p => p.id === kp).status, 'stale');
+  assert.equal(e3.manager.snapshotForTest(s3).approvalMode, 'manual');
+  assert.equal(e3.sc.calls.prompt.length, 0);
 });
 
+test('删行数据卡永不自动批（含 data/all 档）；data 档自动批普通数据卡并唤醒；manual 档全部手点', async t => {
+  const e = await makeEnv(t);
+  const sid = await openBound(e);
+
+  const cManual = await tool(e, sid, 'wb_propose_data_change', { summary: '手动改标题', actions: [{ type: 'edit', table: 'outline', id: 'o1', field: 'title', value: '手动标题' }] });
+  assert.equal(cManual.ok, true, 'cManual failed: ' + JSON.stringify(cManual));
+  await e.manager.pumpTasks(sid);
+  assert.equal(e.manager.snapshotForTest(sid).cards.find(c => c.cardId === cManual.cardId).status, 'pending', 'manual mode leaves data card pending');
+  assert.equal(e.sc.calls.prompt.length, 0);
+
+  // Switch to data mode: existing non-remove card auto-commits immediately via assistantSetApproval pump.
+  const setData = await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'data' }, e.access);
+  assert.equal(setData.approvalMode, 'data');
+  assert.equal(setData.cards.find(c => c.cardId === cManual.cardId).status, 'committed', 'switching to data mode auto-commits pending non-remove data card');
+  assert.ok(setData.linkageNotice && /已自动写入/.test(setData.linkageNotice.text));
+  const wakeAfterFirst = e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]')).length;
+  assert.equal(wakeAfterFirst, 1);
+
+  // Remove card must remain pending even in data mode, and does not block subsequent non-remove card eligibility.
+  const cRemove = await tool(e, sid, 'wb_propose_data_change', { summary: '删除章纲', actions: [{ type: 'remove', table: 'outline', id: 'o1' }] });
+  await e.manager.pumpTasks(sid);
+  const snapRm = e.manager.snapshotForTest(sid);
+  assert.equal(snapRm.cards.find(c => c.cardId === cRemove.cardId).status, 'pending', 'remove data card never auto-approved in data mode');
+  assert.equal(snapRm.approvalMode, 'data', 'pending remove card does not cause error/revert');
+  assert.equal(e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]')).length, wakeAfterFirst, 'no wake for uncommitted remove card');
+
+  // Switch to all mode: still never auto-approves remove card.
+  await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'all' }, e.access);
+  await e.manager.pumpTasks(sid);
+  assert.equal(e.manager.snapshotForTest(sid).cards.find(c => c.cardId === cRemove.cardId).status, 'pending', 'remove data card also stays manual in all mode');
+
+  // Pure eligibility matrix.
+  const rmCard = { kind: 'data', status: 'pending', actions: [{ type: 'remove', table: 'outline' }], previewOps: [{ op: 'remove' }] };
+  const okCard = { kind: 'data', status: 'pending', actions: [{ type: 'edit', table: 'outline' }], previewOps: [{ op: 'edit' }] };
+  const dsCard = { kind: 'design', status: 'pending' };
+  assert.equal(cardHasRemove(rmCard), true);
+  assert.equal(cardAutoEligible('all', rmCard), false);
+  assert.equal(cardAutoEligible('data', rmCard), false);
+  assert.equal(cardAutoEligible('data', okCard), true);
+  assert.equal(cardAutoEligible('all', okCard), true);
+  assert.equal(cardAutoEligible('data', dsCard), false);
+  assert.equal(cardAutoEligible('all', dsCard), true);
+  assert.equal(cardAutoEligible('manual', okCard), false);
+});
 test('assistantStopTasks 只取消本会话发起的活跃任务并切回手动档，不影响外部任务', async t => {
   const e = await makeEnv(t);
   const sid = await openBound(e);
-  await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'auto' }, e.access);
+  await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'all' }, e.access);
   const st = await tool(e, sid, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
   const unrelatedId = e.ft.seedTask(e.board.id, { title: '外部手动任务', status: 'running' });
 
@@ -343,8 +427,10 @@ test('新审批相关 RPC 的 peer 隔离与 wire 参数白名单校验', async 
   assert.throws(() => parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'purge' }));
   assert.throws(() => parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'approve', proposalId: 'bad id with space' }));
   assert.throws(() => parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'approve', hack: true }));
-  const ok = parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'batch' });
-  assert.equal(ok.mode, 'batch');
+  assert.throws(() => parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'batch' }));
+  assert.throws(() => parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'auto' }));
+  const ok = parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'data' });
+  assert.equal(ok.mode, 'data');
   const okDecide = parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'reject', proposalId: 'p_1', feedback: '改得更紧凑' });
   assert.equal(okDecide.feedback, '改得更紧凑');
 
@@ -353,7 +439,7 @@ test('新审批相关 RPC 的 peer 隔离与 wire 参数白名单校验', async 
   const stranger = new AbortController();
   const otherAccess = { peer: stranger.signal, owner: () => true, authorized: () => true };
   for (const req of [
-    { action: 'assistantSetApproval', sessionId: sid, mode: 'auto' },
+    { action: 'assistantSetApproval', sessionId: sid, mode: 'all' },
     { action: 'assistantTaskDecide', sessionId: sid, decision: 'approve', proposalId: 'p_1' },
     { action: 'assistantStopTasks', sessionId: sid },
   ]) {

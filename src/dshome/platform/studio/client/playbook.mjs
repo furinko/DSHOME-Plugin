@@ -1,0 +1,285 @@
+const uid = () => `pb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+
+export function normalizeStageSelected(selected) {
+  const out = {};
+  if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return out;
+  for (const [table, value] of Object.entries(selected)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(table) || ['__proto__', 'constructor', 'prototype'].includes(table)) continue;
+    const ids = Array.isArray(value) ? value : (typeof value === 'string' && value ? [value] : []);
+    const clean = ids.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256).slice(0, 16);
+    if (clean.length) out[table] = clean;
+  }
+  return out;
+}
+
+export function stageStateLabel(state, locale = 'zh') {
+  const zh = { idle: '未开始', needs_input: '缺输入', running: '运行中', needs_review: '待审批', done: '已完成', paused: '已暂停', error: '已停止' };
+  const en = { idle: 'Idle', needs_input: 'Needs input', running: 'Running', needs_review: 'Review', done: 'Done', paused: 'Paused', error: 'Stopped' };
+  return (locale === 'en' ? en : zh)[state] ?? state;
+}
+
+const css = `
+.wsc-pb{display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:var(--ws-paper);border:1px solid var(--ws-line);border-radius:14px}
+.wsc-pb-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wsc-pb-title{font-size:13px;font-weight:680}
+.wsc-pb-tag{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--ws-tint);color:var(--ws-accent);white-space:nowrap}
+.wsc-pb-mode{font-size:11px;color:var(--ws-muted);white-space:nowrap}
+.wsc-pb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:6px}
+.wsc-pb-cell{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper));cursor:pointer;text-align:left;color:inherit;font:inherit;min-width:0;transition:border-color .12s,background .12s}
+.wsc-pb-cell:hover{border-color:var(--ws-accent)}
+.wsc-pb-cell.on{border-color:var(--ws-accent);background:var(--ws-tint)}
+.wsc-pb-cell-top{display:flex;align-items:center;gap:5px;min-width:0}
+.wsc-pb-num{font-size:11px;color:var(--ws-muted);flex:none}
+.wsc-pb-lbl{font-size:12px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.wsc-pb-meta{font-size:11px;color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wsc-pb-cell[data-stage-state=done] .wsc-pb-meta{color:var(--dsw-alias-state-success-primary,var(--ws-accent))}
+.wsc-pb-cell[data-stage-state=running] .wsc-pb-meta{color:var(--ws-accent);font-weight:600}
+.wsc-pb-cell[data-stage-state=needs_review] .wsc-pb-meta{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
+.wsc-pb-cell[data-stage-state=needs_input] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=error] .wsc-pb-meta{color:var(--ws-danger)}
+.wsc-pb-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.wsc-pb-ctrls .wsc-btn{padding:4px 10px;min-height:30px;font-size:12px;white-space:nowrap}
+.wsc-pb-info{font-size:11px;color:var(--ws-muted);overflow-wrap:anywhere}
+.wsc-pb-warn{font-size:12px;color:var(--dsw-alias-state-warn-primary,#b45309);overflow-wrap:anywhere}
+.wsc-pb-err{font-size:12px;color:var(--ws-danger);overflow-wrap:anywhere}
+.wsc-pb-props{display:flex;flex-direction:column;gap:5px;padding:7px 8px;border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
+.wsc-pb-prop{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
+.wsc-pb-prop-sum{flex:1;min-width:160px;overflow-wrap:anywhere}
+.wsc-pb-prop .wsc-btn{padding:2px 8px;min-height:26px;font-size:11px;white-space:nowrap}
+.wsc-pb-batch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;border-top:1px solid var(--ws-line);padding-top:6px}
+.wsc-pb-batch .wsc-btn{padding:4px 10px;min-height:28px;font-size:12px;white-space:nowrap}
+`;
+
+export function createPlaybookPanel(React, ui, options = {}) {
+  const { h, btn } = ui;
+  const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 100 ? options.pollMs : 2500;
+
+  return function PlaybookPanel({ api, board, selected = {}, locale = 'zh', onStageFocusChange, onBoardRevisionChange, runStageRef }) {
+    const t2 = (zh, en) => (locale === 'en' ? en : zh);
+    const [data, setData] = React.useState(null);
+    const [focusKey, setFocusKey] = React.useState(null);
+    const [showAll, setShowAll] = React.useState(false);
+    const [busy, setBusy] = React.useState('');
+    const [errMsg, setErrMsg] = React.useState('');
+    const [actionMsg, setActionMsg] = React.useState('');
+    const prevAutoStageRef = React.useRef(null);
+    const inFlightRef = React.useRef(false);
+    const aliveRef = React.useRef(true);
+    const ctrlRef = React.useRef(null);
+    const busyRef = React.useRef(false);
+    busyRef.current = Boolean(busy);
+
+    const stages = Array.isArray(data?.stages) ? data.stages : [];
+    const effectiveKey = focusKey && stages.some(s => s.key === focusKey)
+      ? focusKey : (data?.activeStageKey && stages.some(s => s.key === data.activeStageKey) ? data.activeStageKey : (stages[0]?.key ?? null));
+    const focusStage = stages.find(s => s.key === effectiveKey) ?? null;
+    const focusRef = React.useRef(effectiveKey);
+    focusRef.current = effectiveKey;
+    const selKey = JSON.stringify(normalizeStageSelected(selected));
+    const selRef = React.useRef(selKey);
+    selRef.current = selKey;
+
+    React.useEffect(() => {
+      aliveRef.current = true;
+      return () => { aliveRef.current = false; try { ctrlRef.current?.abort(); } catch {} };
+    }, []);
+
+    React.useEffect(() => {
+      const ak = data?.activeStageKey;
+      if (ak && prevAutoStageRef.current !== ak) {
+        prevAutoStageRef.current = ak;
+        setFocusKey(ak);
+      }
+    }, [data?.activeStageKey]);
+
+    async function loadStatus() {
+      if (!api?.studio || !board?.id || inFlightRef.current) return;
+      inFlightRef.current = true;
+      try {
+        let sel = {};
+        try { sel = JSON.parse(selRef.current || '{}'); } catch { sel = {}; }
+        const res = await api.studio({
+          action: 'playbookStatus', id: board.id,
+          ...(focusRef.current ? { focusStageKey: focusRef.current } : {}),
+          selected: sel,
+        });
+        if (!aliveRef.current) return;
+        if (res && typeof res.supported === 'boolean') setData(res);
+      } catch (err) {
+        if (aliveRef.current && err?.name !== 'AbortError') setErrMsg(String(err?.message || ''));
+      } finally {
+        inFlightRef.current = false;
+      }
+    }
+    const loadRef = React.useRef(loadStatus);
+    loadRef.current = loadStatus;
+
+    React.useEffect(() => {
+      setData(null);
+      setErrMsg('');
+      setActionMsg('');
+      prevAutoStageRef.current = null;
+      void loadRef.current();
+      const timer = setInterval(() => { void loadRef.current(); }, pollMs);
+      return () => clearInterval(timer);
+    }, [board?.id, pollMs]);
+
+    React.useEffect(() => { void loadRef.current(); }, [board?.revision]);
+
+    const filterKeys = !showAll && focusStage?.views?.length ? focusStage.views : null;
+    const viewsSig = JSON.stringify(focusStage?.views ?? []);
+    React.useEffect(() => {
+      if (!onStageFocusChange) return;
+      if (!data?.supported || !focusStage) { onStageFocusChange(null); return; }
+      const stageRefSnapshot = focusStage;
+      onStageFocusChange({
+        stageKey: stageRefSnapshot.key,
+        keys: filterKeys,
+        label: stageRefSnapshot.label,
+        showAll,
+        emptyActionForView: view => (view && stageRefSnapshot.outputTable && view.table === stageRefSnapshot.outputTable) ? {
+          label: t2('▶ 运行本阶段生成', '▶ Run stage to generate'),
+          disabled: busyRef.current || !stageRefSnapshot.canRun,
+          onClick: () => { void runStageRef?.current?.(stageRefSnapshot.key, 'step'); },
+        } : null,
+      });
+    }, [data?.supported, focusStage?.key, focusStage?.state, focusStage?.canRun, focusStage?.outputTable, showAll, viewsSig, busy, locale]);
+
+    React.useEffect(() => () => { onStageFocusChange?.(null); }, [board?.id]);
+
+    async function invoke(tag, req, boardChanged = true) {
+      if (busyRef.current || !board?.id) return null;
+      busyRef.current = true;
+      setBusy(tag);
+      setErrMsg('');
+      try {
+        const res = await api.studio(req);
+        if (!aliveRef.current) return res;
+        if (res && typeof res.supported === 'boolean') setData(res);
+        const la = res?.lastAction;
+        if (la?.next?.message) setActionMsg(String(la.next.message));
+        else if (la?.message && la.outcome !== 'started') setActionMsg(String(la.message));
+        else setActionMsg('');
+        if (boardChanged) onBoardRevisionChange?.(Number.isSafeInteger(res?.revision) ? res.revision : board.revision);
+        return res;
+      } catch (err) {
+        if (aliveRef.current) setErrMsg(String(err?.publicMessage || err?.message || t2('操作未完成', 'Action failed')));
+        return null;
+      } finally {
+        busyRef.current = false;
+        if (aliveRef.current) setBusy('');
+      }
+    }
+
+    async function triggerRun(stageKey, mode) {
+      if (!board) return;
+      let sel = {};
+      try { sel = JSON.parse(selRef.current || '{}'); } catch { sel = {}; }
+      await invoke('run', {
+        action: 'playbookRun', id: board.id, stageKey, mode, consent: true, requestId: uid(), selected: sel,
+      });
+    }
+    if (runStageRef) runStageRef.current = (stageKey, mode = 'step') => triggerRun(stageKey || focusStage?.key, mode);
+
+    async function decideStage(opts) {
+      if (!focusStage) return;
+      let sel = {};
+      try { sel = JSON.parse(selRef.current || '{}'); } catch { sel = {}; }
+      await invoke('decide', {
+        action: 'playbookDecide', id: board.id, stageKey: focusStage.key, requestId: uid(), selected: sel, ...opts,
+      });
+    }
+
+    async function stopPipeline() {
+      await invoke('stop', { action: 'playbookStop', id: board.id, requestId: uid() });
+    }
+
+    if (!data || data.supported !== true) return null;
+
+    const anyRunning = stages.some(s => s.state === 'running');
+    const busyNow = Boolean(busy);
+    const autoDisabled = busyNow || data.pipelineActive || (!focusStage?.canRun && focusStage?.state !== 'needs_review');
+    const missingLabels = (focusStage?.missingInputs ?? []).map(m => m.label);
+    const reasonText = missingLabels.length
+      ? t2('缺少必填输入：', 'Missing required inputs: ') + missingLabels.join(locale === 'en' ? ', ' : '、')
+      : (focusStage?.state !== 'needs_review' ? focusStage?.runDisabledReason : null);
+    const displayNotice = actionMsg || data.notice;
+
+    return h('section', { className: 'wsc-pb', 'data-playbook-panel': 'true', 'aria-label': t2('阶段流程', 'Stage flow') },
+      h('style', null, css),
+      h('div', { className: 'wsc-pb-top' },
+        h('strong', { className: 'wsc-pb-title' }, t2('阶段流程', 'Stage flow')),
+        h('span', { className: 'wsc-pb-tag' }, data.hasPlaybook ? t2('阶段托管', 'Playbook') : t2('默认阶段', 'Templates')),
+        h('span', { className: 'wsc-pb-mode', 'data-playbook-mode-label': data.pipelineActive ? 'auto-running' : data.mode },
+          data.pipelineActive ? t2('托管推进中…', 'Auto pipeline running…') : data.mode === 'auto' ? t2('托管待命', 'Auto ready') : t2('手动步进', 'Manual step')),
+        h('span', { style: { flex: '1' } }),
+        focusStage && focusStage.views?.length > 0
+          ? btn(showAll ? t2('看本阶段视图', 'Stage views only') : t2('看全部视图', 'All views'), () => setShowAll(v => !v), false, 'plain', {
+              'data-playbook-view-toggle': 'true', 'aria-pressed': showAll,
+              style: { padding: '2px 8px', minHeight: '26px', fontSize: '11px', whiteSpace: 'nowrap' },
+            })
+          : null),
+
+      h('div', { className: 'wsc-pb-grid', 'data-playbook-stages': 'true', role: 'group', 'aria-label': t2('阶段列表', 'Stages') },
+        ...stages.map((s, idx) => h('button', {
+          key: s.key, type: 'button',
+          className: 'wsc-pb-cell' + (focusStage && s.key === focusStage.key ? ' on' : ''),
+          'data-playbook-stage': s.key, 'data-stage-state': s.state,
+          'aria-pressed': focusStage ? s.key === focusStage.key : false,
+          title: s.label + ' · ' + stageStateLabel(s.state, locale),
+          onClick: () => { setFocusKey(s.key); setShowAll(false); },
+        },
+          h('span', { className: 'wsc-pb-cell-top' },
+            h('b', { className: 'wsc-pb-num' }, String(idx + 1)),
+            h('span', { className: 'wsc-pb-lbl' }, s.label)),
+          h('span', { className: 'wsc-pb-meta' },
+            stageStateLabel(s.state, locale)
+            + (s.pendingProposals ? ` ${s.pendingProposals}` : '')
+            + (s.rowCount !== null ? ` · ${s.rowCount}${locale === 'en' ? ' rows' : ' 行'}` : ''))))),
+
+      focusStage ? h('div', { className: 'wsc-pb-ctrls' },
+        btn(t2('▶ 运行本阶段', '▶ Run stage'), () => { void triggerRun(focusStage.key, 'step'); },
+          busyNow || !focusStage.canRun, focusStage.state !== 'needs_review' ? 'primary' : '', {
+            'data-playbook-run-stage': focusStage.key, title: focusStage.runDisabledReason || t2('手动步进：只运行本阶段，提案待你批准', 'Run this stage once; proposals await your approval'),
+          }),
+        btn(t2('⚡ 托管自动推进', '⚡ Auto pipeline'), () => { void triggerRun(focusStage.key, 'auto'); },
+          autoDisabled, '', {
+            'data-playbook-run-auto': focusStage.key,
+            title: t2('自动批准受控任务 CRUD 提案并按阶段接力；版本冲突或失败立即停止并切回手动', 'Auto-approves CRUD task proposals and chains stages; stops on conflict or failure'),
+          }),
+        btn(t2('■ 停止', '■ Stop'), () => { void stopPipeline(); },
+          busyNow || (!data.pipelineActive && !anyRunning), 'danger', { 'data-playbook-stop': 'true' }),
+        focusStage.inputPreview?.length
+          ? h('span', { className: 'wsc-pb-info', 'data-playbook-input-preview': 'true' },
+              t2('自动输入：', 'Inputs: ') + focusStage.inputPreview.map(i => `${i.label}×${i.count}`).join(' · '))
+          : null) : null,
+
+      reasonText && focusStage?.state !== 'running'
+        ? h('div', { className: focusStage?.state === 'needs_input' ? 'wsc-pb-warn' : 'wsc-pb-info', 'data-playbook-reason': 'true' }, reasonText)
+        : null,
+
+      focusStage && (focusStage.state === 'needs_review' || focusStage.pendingItems?.length > 0)
+        ? h('div', { className: 'wsc-pb-props', 'data-playbook-proposals': 'true' },
+            ...(focusStage.pendingItems ?? []).slice(0, 5).map(p => h('div', { key: p.proposalId, className: 'wsc-pb-prop', 'data-playbook-prop': p.proposalId },
+              h('span', { className: 'wsc-pb-prop-sum' }, p.summary || p.proposalId),
+              h('span', { className: 'wsc-pb-info' },
+                t2(`增${p.creates} 改${p.updates}`, `+${p.creates} ~${p.updates}`)),
+              btn(t2('批准', 'Approve'), () => { void decideStage({ proposalId: p.proposalId, decision: 'approve', continueNext: false }); },
+                busyNow, 'primary', { 'data-playbook-prop-approve': p.proposalId }),
+              btn(t2('驳回', 'Reject'), () => { void decideStage({ proposalId: p.proposalId, decision: 'reject', continueNext: false }); },
+                busyNow, 'plain', { 'data-playbook-prop-reject': p.proposalId }))),
+            h('div', { className: 'wsc-pb-batch' },
+              btn(t2('仅批准落表', 'Approve only'), () => { void decideStage({ decision: 'approve', continueNext: false }); },
+                busyNow || focusStage.state !== 'needs_review', '', { 'data-playbook-approve-only': 'true' }),
+              btn(focusStage.nextKey ? t2('批准并继续下一阶段', 'Approve & next stage') : t2('批准并完成', 'Approve & finish'),
+                () => { void decideStage({ decision: 'approve', continueNext: true }); },
+                busyNow || focusStage.state !== 'needs_review', 'primary', { 'data-playbook-approve-next': 'true' })))
+        : null,
+
+      errMsg ? h('div', { className: 'wsc-pb-err', role: 'alert', 'data-playbook-error': 'true' }, errMsg) : null,
+      data.error?.message ? h('div', { className: 'wsc-pb-warn', role: 'status', 'data-playbook-runner-error': 'true' }, data.error.message) : null,
+      !errMsg && displayNotice ? h('div', { className: 'wsc-pb-info', 'data-playbook-notice': 'true' }, displayNotice) : null,
+      data.isFallback ? h('div', { className: 'wsc-pb-info' },
+        t2('当前阶段由任务模板自动生成；在定义中配置 playbook 可定制阶段名、聚焦视图与空表参考输入。',
+          'Stages derived from task templates. Configure playbook in the definition to customize labels, focus views and empty reference inputs.')) : null);
+  };
+}

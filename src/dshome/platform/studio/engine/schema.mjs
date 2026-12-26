@@ -107,7 +107,7 @@ function operationOutputs(operation, table, column, path) {
 
 export function build(input) {
   const definition = snapshot(input,'definition');
-  shape(definition,['version','name','tables','views','actions','layout','extensions','operations','triggers','execution'],'definition');
+  shape(definition,['version','name','tables','views','actions','layout','extensions','operations','triggers','execution','playbook'],'definition');
   ensure(definition.version === 3,'version','仅接受 version:3');
   line(definition.name,'name');
   const tables = indexed(definition.tables,'tables',L.tables);
@@ -142,6 +142,58 @@ export function build(input) {
   if (own(definition,'execution')) {
     ensure(extensions.has('execution'),'definition.execution','含 execution 的定义必须声明 {"key":"execution","version":1}','EXTENSION');
     execution = validateExecutionDefinition(definition, tables);
+  }
+  let playbook = null;
+  if (own(definition,'playbook')) {
+    ensure(extensions.has('playbook'),'definition.playbook','含 playbook 的定义必须声明 {"key":"playbook","version":1}','EXTENSION');
+    ensure(execution,'definition.playbook','playbook 阶段流程需要同时声明 execution@1 受控任务','EXTENSION');
+    const pb = definition.playbook;
+    shape(pb,['stages'],'playbook');
+    const rawStages = list(pb.stages,'playbook.stages',12,1);
+    const stageKeys = new Set(), stages = [];
+    for (const [i,st] of rawStages.entries()) {
+      const at = `playbook.stages[${i}]`;
+      shape(st,['key','label','taskKey','views','allowEmptyInputs','outputTable','next'],at);
+      key(st.key,`${at}.key`);
+      ensure(!stageKeys.has(st.key),at,`重复阶段键 ${st.key}`,'DUPLICATE');
+      stageKeys.add(st.key);
+      line(st.label,`${at}.label`);
+      const task = typeof st.taskKey === 'string' ? execution.tasks.get(st.taskKey) : null;
+      ensure(task,`${at}.taskKey`,'阶段 taskKey 必须引用 execution.tasks 已声明的任务模板','REFERENCE');
+      let stageViews;
+      if (own(st,'views')) {
+        const vk = list(st.views,`${at}.views`,6,1);
+        vk.forEach(v => ensure(typeof v === 'string' && views.has(v),`${at}.views`,'阶段视图必须引用已声明的视图 key','REFERENCE'));
+        unique(vk,`${at}.views`);
+        stageViews = Object.freeze([...vk]);
+      }
+      let allowEmptyInputs;
+      if (own(st,'allowEmptyInputs')) {
+        const ak = list(st.allowEmptyInputs,`${at}.allowEmptyInputs`,64,0);
+        const inputKeys = new Set(task.inputs.map(input => input.key));
+        ak.forEach(k => ensure(typeof k === 'string' && inputKeys.has(k),`${at}.allowEmptyInputs`,'allowEmptyInputs 只能引用该阶段任务模板已声明的输入 key','REFERENCE'));
+        unique(ak,`${at}.allowEmptyInputs`);
+        allowEmptyInputs = Object.freeze([...ak]);
+      }
+      let outputTable;
+      if (own(st,'outputTable')) {
+        ensure(typeof st.outputTable === 'string' && tables.has(st.outputTable) && !tables.get(st.outputTable).scan,
+          `${at}.outputTable`,'阶段 outputTable 必须引用已声明的非扫描表','REFERENCE');
+        outputTable = st.outputTable;
+      }
+      if (own(st,'next')) ensure(typeof st.next === 'string' && st.next !== st.key,`${at}.next`,'next 不能指向阶段自身');
+      stages.push(Object.freeze({
+        key:st.key,label:st.label,taskKey:task.key,
+        ...(stageViews ? {views:stageViews} : {}),
+        ...(allowEmptyInputs ? {allowEmptyInputs} : {}),
+        ...(outputTable ? {outputTable} : {}),
+        ...(own(st,'next') ? {next:st.next} : {}),
+      }));
+    }
+    for (const st of stages) if (own(st,'next')) {
+      ensure(stageKeys.has(st.next),`playbook.stages.${st.key}.next`,'next 必须引用已声明的阶段 key','REFERENCE');
+    }
+    playbook = Object.freeze({ stages:Object.freeze(stages) });
   }
   const column = (table,field,path) => {
     const item = columns.get(`${key(table,path)}.${key(field,path)}`);
@@ -328,5 +380,5 @@ export function build(input) {
     }
   }
   return {definition,tables,views,columns,order,scans,units,commands,operations:operationPlan,triggers:triggerPlan,visibility,primaryViews,
-    ...(execution ? {execution} : {})};
+    ...(execution ? {execution} : {}),...(playbook ? {playbook} : {})};
 }

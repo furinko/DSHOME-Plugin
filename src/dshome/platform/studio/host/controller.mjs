@@ -4,6 +4,8 @@ import { parse, check, bytes, failure } from './requests.mjs';
 import { validated } from './drafts.mjs';
 import { createPreflight } from './preflight.mjs';
 import { createAssistantManager } from './assistant.mjs';
+import { createPlaybookRunner } from './playbook.mjs';
+import { catalog } from '../../ai/llm.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../store/resolve.mjs';
 import { createModelBudget } from '../engine/budget.mjs';
 
@@ -37,6 +39,23 @@ export function createController(ports, options) {
     workspaceBaseDir: options?.assistant?.workspaceBaseDir,
     workspaceFs: options?.assistant?.workspaceFs,
   });
+  const playbook = ports.playbook ?? createPlaybookRunner({
+    store, tasks, lifeSignal: life.signal,
+    ...(options?.playbook?.now ? { now: options.playbook.now } : {}),
+    ...(options?.playbook?.idFactory ? { idFactory: options.playbook.idFactory } : {}),
+    resolveCatalogRoute: async () => {
+      try {
+        const llm = ports.getLlm ? ports.getLlm() : null;
+        if (!llm) return null;
+        const models = await catalog(llm);
+        return models.length ? { provider: models[0].provider, model: models[0].model } : null;
+      } catch { return null; }
+    },
+  }, {
+    ...(options?.playbook?.pollMs !== undefined ? { pollMs: options.playbook.pollMs } : {}),
+    ...(options?.playbook?.pumpThrottleMs !== undefined ? { pumpThrottleMs: options.playbook.pumpThrottleMs } : {}),
+    ...(options?.playbook?.timer !== undefined ? { timer: options.playbook.timer } : {}),
+  });
   async function dispatch(r, access) {
     const {authorized} = access;
     switch (r.action) {
@@ -52,6 +71,7 @@ export function createController(ports, options) {
       }
       case 'archive': {
         check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
+        if (r.value === true) playbook.dropBoard(r.id);
         try {
           if (tasks && r.value === true) await tasks.stopBoard(r.id, 'archive');
           const outcome = await store.run(r, authorized);
@@ -61,6 +81,7 @@ export function createController(ports, options) {
       }
       case 'purge': {
         check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
+        playbook.dropBoard(r.id);
         try {
           if (tasks) await tasks.stopBoard(r.id, 'purge');
           const outcome = await store.run(r, authorized);
@@ -83,6 +104,7 @@ export function createController(ports, options) {
       }
       default:
         if (r.action.startsWith('assistant')) return assistant.run(r, access);
+        if (r.action.startsWith('playbook')) return playbook.run(r, access);
         if (tasks && tasks.actions.includes(r.action)) return tasks.run(r, access);
         return ops.actions.includes(r.action) ? ops.run(r, access) : jobs.run(r, access);
     }
@@ -117,13 +139,14 @@ export function createController(ports, options) {
   function dispose() {
     if (!shutdown) {
       const stopTasks = tasks ? tasks.dispose() : Promise.resolve();
+      playbook.dispose();
       life.abort();
       ops.dispose();
       shutdown = Promise.all([jobs.dispose(), store.close(), stopTasks, assistant.dispose()]).then(() => { budget.dispose(); });
     }
     return shutdown;
   }
-  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); ops.revoke(peer); tasks?.revoke(peer); assistant.revoke(peer); }
+  function revoke(peer) { probe.revoke(peer); jobs.revoke(peer); ops.revoke(peer); tasks?.revoke(peer); assistant.revoke(peer); playbook.revoke(peer); }
   function cancelLegacy(ids) {
     try { jobs.cancelLegacy(ids); } catch { /* best-effort memory cleanup only */ }
   }

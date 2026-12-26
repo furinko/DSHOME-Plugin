@@ -1,0 +1,869 @@
+import { randomUUID } from 'node:crypto';
+import { isCrudTaskProposal } from './assistant-tasks.mjs';
+
+const ACTIVE_TASK = new Set(['queued', 'running']);
+const TITLE_TAG = '[阶段:';
+const MAX_STAGES_FALLBACK = 16;
+const MAX_DETAIL_FETCH = 12;
+
+function fail(code, message) {
+  throw Object.assign(new Error(message), { code, publicMessage: message });
+}
+
+function own(obj, key) { return Object.hasOwn(obj, key); }
+
+function cleanToken(raw) {
+  return String(raw ?? '').replace(/[^A-Za-z0-9_.:-]/g, '').replace(/^[^A-Za-z0-9_-]+/, '');
+}
+
+function reqToken(prefix, raw) {
+  const body = cleanToken(raw) || 'x';
+  return `${prefix}${body}`.slice(0, 120).replace(/^[^A-Za-z0-9_-]+/, 'r');
+}
+
+export function stageTaskTitle(stage) {
+  return `${TITLE_TAG}${stage.key}] ${stage.label}`.slice(0, 160);
+}
+
+function stageKeyFromTitle(title) {
+  if (typeof title !== 'string' || !title.startsWith(TITLE_TAG)) return null;
+  const end = title.indexOf(']');
+  if (end <= TITLE_TAG.length) return null;
+  return title.slice(TITLE_TAG.length, end);
+}
+
+export function nextStageKey(stages, stage) {
+  if (!stage || !Array.isArray(stages)) return null;
+  if (stage.next) return stages.some(s => s.key === stage.next) ? stage.next : null;
+  const i = stages.findIndex(s => s.key === stage.key);
+  return i >= 0 && i + 1 < stages.length ? stages[i + 1].key : null;
+}
+
+export function resolveStageInputs({ board, template, stage, selected = {} }) {
+  const tableLabels = new Map((board?.definition?.tables ?? []).map(t => [t.key, t.label]));
+  const allowEmpty = new Set(Array.isArray(stage?.allowEmptyInputs) ? stage.allowEmptyInputs : []);
+  const declared = Array.isArray(template?.inputs) ? template.inputs : [];
+  const inputs = [], skipped = [], missing = [];
+  for (const inp of declared) {
+    const rows = Array.isArray(board?.data?.[inp.table]) ? board.data[inp.table] : [];
+    const ids = [];
+    const seenId = new Set();
+    for (const r of rows) {
+      const id = r?._id;
+      if (typeof id === 'string' && id && !seenId.has(id)) { seenId.add(id); ids.push(id); }
+    }
+    const idSet = new Set(ids);
+    const selRaw = selected && typeof selected === 'object' && Array.isArray(selected[inp.table]) ? selected[inp.table] : [];
+    const sel = [];
+    const seenSel = new Set();
+    for (const id of selRaw) {
+      if (typeof id === 'string' && idSet.has(id) && !seenSel.has(id)) { seenSel.add(id); sel.push(id); }
+    }
+    const pool = sel.length ? sel : ids;
+    const picked = inp.multiple === true ? pool.slice(0, 8) : pool.slice(0, 1);
+    if (picked.length) {
+      inputs.push({ key: inp.key, rowIds: picked });
+    } else if (inp.required === false) {
+      skipped.push({ key: inp.key, label: inp.label, optional: true });
+    } else if (allowEmpty.has(inp.key)) {
+      skipped.push({ key: inp.key, label: inp.label, optional: false });
+    } else {
+      missing.push({ key: inp.key, label: inp.label, table: inp.table, tableLabel: tableLabels.get(inp.table) ?? inp.table });
+    }
+  }
+  const message = missing.length
+    ? `阶段「${stage.label}」缺少必填输入：${missing.map(m => `${m.label}（「${m.tableLabel}」表当前无记录）`).join('、')}。请先补齐对应表数据或调整该阶段输入配置。`
+    : null;
+  return { ok: missing.length === 0, inputs, skipped, missing, message };
+}
+
+function inferOutputTable(task, roles) {
+  const role = roles.get(task?.role);
+  const create = role?.grants?.propose?.create;
+  return Array.isArray(create) && create.length && typeof create[0]?.table === 'string' ? create[0].table : undefined;
+}
+
+export function stageDefinitionsFor(board) {
+  const def = board?.definition ?? {};
+  const taskList = Array.isArray(def.execution?.tasks) ? def.execution.tasks : [];
+  const templates = new Map(taskList.map(t => [t.key, t]));
+  if (Array.isArray(def.playbook?.stages) && def.playbook.stages.length) {
+    return { hasPlaybook: true, isFallback: false, stages: def.playbook.stages, templates };
+  }
+  if (taskList.length) {
+    const roles = new Map((Array.isArray(def.execution?.roles) ? def.execution.roles : []).map(r => [r.key, r]));
+    const stages = taskList.slice(0, MAX_STAGES_FALLBACK).map(t => {
+      const outputTable = inferOutputTable(t, roles);
+      return { key: t.key, label: t.label, taskKey: t.key, ...(outputTable ? { outputTable } : {}) };
+    });
+    return { hasPlaybook: false, isFallback: true, stages, templates };
+  }
+  return { hasPlaybook: false, isFallback: false, stages: [], templates };
+}
+
+function stageFocusViews(stage, board) {
+  const viewKeys = new Set((board?.definition?.views ?? []).map(v => v.key));
+  if (Array.isArray(stage.views) && stage.views.length) return stage.views.filter(v => viewKeys.has(v)).slice(0, 6);
+  if (stage.outputTable) {
+    const bound = (board?.definition?.views ?? []).filter(v => v.table === stage.outputTable).map(v => v.key).slice(0, 6);
+    if (bound.length) return bound;
+  }
+  return [];
+}
+
+function briefProposal(p) {
+  let creates = 0, updates = 0;
+  for (const op of Array.isArray(p?.operations) ? p.operations : []) {
+    if (op?.op === 'create') creates += 1;
+    else if (op?.op === 'update') updates += 1;
+  }
+  return {
+    proposalId: String(p?.id ?? ''), summary: String(p?.summary ?? '').slice(0, 240),
+    creates, updates, baseRevision: p?.baseRevision ?? 0, status: String(p?.status ?? ''),
+  };
+}
+
+function stageSignature(stages) {
+  return stages.map(s => `${s.key}:${s.taskKey}`).join('|');
+}
+
+export function createPlaybookRunner(deps, options = {}) {
+  const { store, tasks } = deps;
+  const lifeSignal = deps.lifeSignal ?? null;
+  const now = typeof deps.now === 'function' ? deps.now : Date.now;
+  const idFactory = typeof deps.idFactory === 'function' ? deps.idFactory : randomUUID;
+  const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 100 ? options.pollMs : 2500;
+  const pumpThrottleMs = Number.isFinite(options.pumpThrottleMs) && options.pumpThrottleMs >= 0 ? options.pumpThrottleMs : 700;
+  const useTimer = options.timer !== false;
+
+  const boards = new Map();
+  let disposed = false;
+  let timer = null;
+
+  function available() {
+    return Boolean(tasks && Array.isArray(tasks.actions) && tasks.actions.includes('taskStart') && tasks.actions.includes('taskDecide'));
+  }
+
+  function ensureState(boardId) {
+    let st = boards.get(boardId);
+    if (!st) {
+      st = {
+        boardId, mode: 'step', pipelineActive: false, activeStageKey: null, route: null,
+        recs: new Map(), stepsThisRun: 0, maxStepsThisRun: 24, runEpoch: 0, stageSignature: null,
+        lastNotice: null, lastError: null, runAbort: new AbortController(),
+        ticking: null, lastTickAt: 0, peer: null, owner: null, stableSignal: null, updatedAt: now(),
+      };
+      boards.set(boardId, st);
+    }
+    return st;
+  }
+
+  function recFor(st, key) {
+    let rec = st.recs.get(key);
+    if (!rec) {
+      rec = { taskId: null, taskStatus: null, startedAt: 0, updatedAt: 0, committed: 0, error: null, autoDecided: new Set() };
+      st.recs.set(key, rec);
+    }
+    return rec;
+  }
+
+  function ownerAlive(st) {
+    if (disposed || lifeSignal?.aborted) return false;
+    try {
+      if (st.peer?.aborted || st.stableSignal?.aborted) return false;
+      return typeof st.owner !== 'function' || st.owner() === true;
+    } catch { return false; }
+  }
+
+  function bgAccess(st) {
+    const sigs = [lifeSignal, st.runAbort.signal].filter(Boolean);
+    return {
+      signal: sigs.length > 1 ? AbortSignal.any(sigs) : (sigs[0] ?? undefined),
+      stable: st.stableSignal ?? lifeSignal ?? undefined,
+      ...(st.peer ? { peer: st.peer } : {}),
+      owner: st.owner ?? (() => true),
+      authorized: () => !st.runAbort.signal.aborted && ownerAlive(st),
+    };
+  }
+
+  function callStartAccess(st, access) {
+    return {
+      signal: access?.signal ?? st.runAbort.signal,
+      stable: access?.stable ?? st.stableSignal ?? lifeSignal ?? undefined,
+      ...(access?.peer ? { peer: access.peer } : {}),
+      owner: access?.owner ?? st.owner ?? (() => true),
+      authorized: () => !disposed && (typeof access?.authorized === 'function' ? access.authorized() : true),
+    };
+  }
+
+  function bindCaller(st, access) {
+    if (access?.stable) st.stableSignal = access.stable;
+    else if (access?.peer) st.stableSignal = access.peer;
+    if (access?.peer) st.peer = access.peer;
+    if (typeof access?.owner === 'function') st.owner = access.owner;
+  }
+
+  function syncTimer() {
+    if (!useTimer) return;
+    const needed = !disposed && [...boards.values()].some(s => s.pipelineActive && s.mode === 'auto');
+    if (needed && !timer) {
+      timer = setInterval(() => {
+        for (const st of boards.values()) {
+          if (st.pipelineActive && st.mode === 'auto') void tick(st.boardId).catch(() => {});
+        }
+      }, pollMs);
+      timer.unref?.();
+    } else if (!needed && timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  function haltPipeline(st, message, code = 'STOPPED', extra = {}) {
+    st.pipelineActive = false;
+    st.mode = 'step';
+    st.lastNotice = String(message).slice(0, 500);
+    st.lastError = { code, message: st.lastNotice, ...extra, at: now() };
+    st.updatedAt = now();
+    syncTimer();
+  }
+
+  async function readBoard(boardId, authorized) {
+    const board = await store.run({ action: 'get', id: boardId }, authorized);
+    return board;
+  }
+
+  async function resolveRoute(st, board, stage, opts, summaries) {
+    if (typeof opts.provider === 'string' && opts.provider && typeof opts.model === 'string' && opts.model) {
+      st.route = { provider: opts.provider, model: opts.model };
+      return st.route;
+    }
+    if (st.route?.provider && st.route?.model) return st.route;
+    const list = Array.isArray(summaries) ? summaries : [];
+    const sameTpl = list.filter(s => s.templateKey === stage.taskKey && s.provider && s.model)
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    const anyTask = list.filter(s => s.provider && s.model).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    const pick = sameTpl[0] ?? anyTask[0];
+    if (pick) {
+      st.route = { provider: pick.provider, model: pick.model };
+      return st.route;
+    }
+    if (typeof deps.resolveCatalogRoute === 'function') {
+      const cat = await deps.resolveCatalogRoute(board).catch(() => null);
+      if (cat?.provider && cat?.model) {
+        st.route = { provider: cat.provider, model: cat.model };
+        return st.route;
+      }
+    }
+    fail('NO_MODEL', '没有可用模型路线，请先确认模型可用或在发起时指定 provider 与 model。');
+  }
+
+  function findStageTaskSummary(summaries, stage, rec) {
+    if (rec?.taskId) {
+      const exact = summaries.find(s => s.id === rec.taskId);
+      if (exact) return exact;
+    }
+    const tag = `${TITLE_TAG}${stage.key}]`;
+    const matches = summaries.filter(s => typeof s.title === 'string' && s.title.startsWith(tag))
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    return matches[0] ?? null;
+  }
+
+  async function startStageRun(st, stage, opts, ka, summaries, accessForStart) {
+    const freshBoard = await readBoard(st.boardId, accessForStart.authorized);
+    if (freshBoard.archived === true) return { outcome: 'failed', message: '工作台已归档只读，不能发起阶段任务。' };
+    const defInfo = stageDefinitionsFor(freshBoard);
+    const template = defInfo.templates.get(stage.taskKey);
+    if (!template) return { outcome: 'failed', message: `阶段「${stage.label}」引用的任务模板 ${stage.taskKey} 已不存在。` };
+
+    const list = Array.isArray(summaries) ? summaries : [];
+    const existing = findStageTaskSummary(list, stage, recFor(st, stage.key));
+    if (existing && ACTIVE_TASK.has(existing.status)) {
+      const rec = recFor(st, stage.key);
+      rec.taskId = existing.id;
+      rec.taskStatus = existing.status;
+      return { outcome: 'already_running', taskId: existing.id, message: `阶段「${stage.label}」已有正在运行的任务，继续跟踪该任务而不重复发起。` };
+    }
+    if (existing && (existing.pendingProposals ?? 0) > 0) {
+      const rec = recFor(st, stage.key);
+      rec.taskId = existing.id;
+      rec.taskStatus = existing.status;
+      return { outcome: 'needs_review', taskId: existing.id, message: `阶段「${stage.label}」还有 ${existing.pendingProposals} 项待审提案未处理，请先批准或处理后再重新发起。` };
+    }
+
+    const resolved = resolveStageInputs({ board: freshBoard, template, stage, selected: opts.selected });
+    if (!resolved.ok) {
+      const rec = recFor(st, stage.key);
+      rec.updatedAt = now();
+      return { outcome: 'needs_input', message: resolved.message, missing: resolved.missing };
+    }
+
+    const route = await resolveRoute(st, freshBoard, stage, opts, list);
+    const rawId = opts.deterministicId ? `auto_${st.runEpoch}_${st.stepsThisRun}_${stage.key}` : (opts.requestId || idFactory());
+    const req = {
+      action: 'taskStart', id: freshBoard.id, expectedRevision: freshBoard.revision,
+      requestId: reqToken('pbs_', rawId), templateKey: template.key,
+      provider: route.provider, model: route.model, consent: true,
+      title: stageTaskTitle(stage),
+      ...(resolved.inputs.length ? { inputs: resolved.inputs } : {}),
+      ...(resolved.skipped.length ? { allowMissingInputs: resolved.skipped.map(s => s.key) } : {}),
+      ...(opts.root && template.allowRoot === true ? { root: opts.root } : {}),
+    };
+    const res = await tasks.run(req, ka);
+    const task = res?.task;
+    if (!task?.id) return { outcome: 'failed', message: '任务内核未返回任务实例。' };
+    const rec = recFor(st, stage.key);
+    rec.taskId = task.id;
+    rec.taskStatus = task.status ?? 'queued';
+    rec.startedAt = now();
+    rec.updatedAt = now();
+    rec.committed = 0;
+    rec.error = null;
+    rec.autoDecided = new Set();
+    st.activeStageKey = stage.key;
+    st.lastError = null;
+    st.lastNotice = `已发起阶段「${stage.label}」任务，自动装配 ${resolved.inputs.length} 项输入。`;
+    st.updatedAt = now();
+    return { outcome: 'started', taskId: task.id, message: st.lastNotice };
+  }
+
+  async function tick(boardId, { force = false } = {}) {
+    const st = boards.get(boardId);
+    if (!st || disposed || !st.pipelineActive || st.mode !== 'auto' || !available()) {
+      return { pipelineActive: false };
+    }
+    if (st.ticking) return st.ticking;
+    if (!force && now() - st.lastTickAt < pumpThrottleMs) return { pipelineActive: st.pipelineActive, throttled: true };
+    st.lastTickAt = now();
+    st.ticking = (async () => {
+      const ka = bgAccess(st);
+      outer: for (let iter = 0; iter < 16; iter++) {
+        if (disposed || !st.pipelineActive || st.mode !== 'auto') break;
+        if (!ownerAlive(st)) {
+          haltPipeline(st, '连接或授权已失效，自动推进已停止。', 'DENIED');
+          break;
+        }
+        let board;
+        try { board = await readBoard(boardId, () => ownerAlive(st)); }
+        catch (err) { haltPipeline(st, `读取工作台失败（${err?.code || 'FAILED'}），已切回手动。`, err?.code || 'FAILED'); break; }
+        if (board.archived === true) { haltPipeline(st, '工作台已归档，自动推进已停止。', 'INVALID'); break; }
+        const defInfo = stageDefinitionsFor(board);
+        const stages = defInfo.stages;
+        if (!stages.length) { haltPipeline(st, '工作台没有可执行的任务模板阶段，已切回手动。', 'UNSUPPORTED'); break; }
+        if (st.stageSignature && st.stageSignature !== stageSignature(stages)) {
+          haltPipeline(st, '阶段流程定义在运行中发生变更，已停止自动推进并切回手动，请确认后继续。', 'STALE');
+          break;
+        }
+        st.stageSignature = stageSignature(stages);
+        let stage = stages.find(s => s.key === st.activeStageKey) ?? stages[0];
+        st.activeStageKey = stage.key;
+        const template = defInfo.templates.get(stage.taskKey);
+        if (!template) { haltPipeline(st, `阶段「${stage.label}」的任务模板已不存在，已切回手动。`, 'REFERENCE'); break; }
+        const rec = recFor(st, stage.key);
+
+        if (!rec.taskId) {
+          let listRes;
+          try { listRes = await tasks.run({ action: 'taskList', id: boardId }, ka); }
+          catch (err) { haltPipeline(st, `读取任务台账失败（${err?.code || 'FAILED'}），已切回手动。`, err?.code || 'FAILED'); break; }
+          const summaries = listRes.tasks ?? [];
+          const inflight = summaries.filter(s => {
+            const tag = `${TITLE_TAG}${stage.key}]`;
+            return typeof s.title === 'string' && s.title.startsWith(tag)
+              && (ACTIVE_TASK.has(s.status) || (s.pendingProposals ?? 0) > 0);
+          }).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
+          if (inflight) {
+            rec.taskId = inflight.id;
+            rec.taskStatus = inflight.status;
+          } else {
+            let started;
+            try {
+              started = await startStageRun(st, stage, { deterministicId: true, selected: st.lastSelected, root: st.lastRoot }, ka, summaries, {
+                authorized: ka.authorized,
+              });
+            } catch (err) {
+              if (err?.code === 'STALE') {
+                try {
+                  started = await startStageRun(st, stage, { deterministicId: true, selected: st.lastSelected, root: st.lastRoot }, ka, summaries, {
+                    authorized: ka.authorized,
+                  });
+                } catch (err2) { haltPipeline(st, `发起阶段任务失败（${err2?.code || 'FAILED'}），已切回手动。`, err2?.code || 'FAILED'); break outer; }
+              } else {
+                haltPipeline(st, `发起阶段「${stage.label}」任务失败（${err?.code || 'FAILED'}）：${String(err?.publicMessage || err?.message || '').slice(0, 160)}`, err?.code || 'FAILED');
+                break outer;
+              }
+            }
+            if (started.outcome === 'started') break;
+            if (started.outcome === 'already_running' && started.taskId) { rec.taskId = started.taskId; continue; }
+            haltPipeline(st, started.message || `阶段「${stage.label}」暂不能发起，已切回手动。`, started.outcome === 'needs_input' ? 'NEEDS_INPUT' : 'NEEDS_REVIEW', { stageKey: stage.key });
+            break outer;
+          }
+        }
+
+        let detail;
+        try { detail = await tasks.run({ action: 'taskGet', id: boardId, taskId: rec.taskId }, ka); }
+        catch (err) {
+          if (err?.code === 'NOT_FOUND') { rec.taskId = null; continue; }
+          haltPipeline(st, `读取阶段任务失败（${err?.code || 'FAILED'}），已切回手动。`, err?.code || 'FAILED');
+          break outer;
+        }
+        const task = detail?.task;
+        if (!task) { rec.taskId = null; continue; }
+        rec.taskStatus = task.status;
+        rec.updatedAt = now();
+        const boardRev = detail.boardRevision ?? board.revision;
+
+        if (ACTIVE_TASK.has(task.status)) break;
+        if (task.status === 'failed') {
+          const runErr = (task.runs ?? []).at(-1)?.error;
+          const code = runErr?.code || 'FAILED';
+          rec.error = code;
+          haltPipeline(st, `阶段「${stage.label}」任务未完成（${code}），已停止自动推进并切回手动，请查看后手动处理。`, code, { stageKey: stage.key });
+          break outer;
+        }
+        if (task.status === 'cancelled') {
+          haltPipeline(st, `阶段「${stage.label}」任务已取消，自动推进已切回手动。`, 'CANCELLED', { stageKey: stage.key });
+          break outer;
+        }
+        const openOrUncertain = (task.proposals ?? []).filter(p => ['committing', 'uncertain'].includes(p.status));
+        if (openOrUncertain.length) {
+          haltPipeline(st, `阶段「${stage.label}」有提案处于提交中或结果待对账状态，已切回手动，请核对后再继续。`, 'UNCERTAIN', { stageKey: stage.key });
+          break outer;
+        }
+        const pending = (task.proposals ?? []).filter(p => p.status === 'pending');
+        if (pending.length) {
+          const committable = pending.filter(p => p.baseRevision === boardRev).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+          if (!committable.length) {
+            haltPipeline(st, `阶段「${stage.label}」剩余 ${pending.length} 项待审提案基于旧版本（v${pending[0].baseRevision}，当前 v${boardRev}），无法直接落表；已切回手动，请重新运行本阶段生成新提案。`, 'STALE', { stageKey: stage.key });
+            break outer;
+          }
+          const target = committable[0];
+          if (!isCrudTaskProposal(target)) {
+            haltPipeline(st, `阶段「${stage.label}」提案包含非标准增改操作，已切回手动交由你核对。`, 'NON_CRUD', { stageKey: stage.key });
+            break outer;
+          }
+          if (rec.autoDecided.has(target.id)) {
+            haltPipeline(st, `阶段「${stage.label}」提案自动落表未成功，已切回手动且不会自动重试，请人工处理。`, 'DECIDE_FAILED', { stageKey: stage.key });
+            break outer;
+          }
+          rec.autoDecided.add(target.id);
+          let out;
+          try {
+            out = await tasks.run({
+              action: 'taskDecide', id: boardId, expectedRevision: target.baseRevision,
+              requestId: reqToken('pbt_', `${target.id}_${target.baseRevision}`), proposalId: target.id, decision: 'approve',
+            }, ka);
+          } catch (err) {
+            haltPipeline(st, `阶段「${stage.label}」提案自动批准失败（${err?.code || 'FAILED'}），已切回手动且不会自动重试。`, err?.code || 'FAILED', { stageKey: stage.key });
+            break outer;
+          }
+          const committed = out?.outcome === 'committed' || out?.proposal?.status === 'committed';
+          if (!committed) {
+            haltPipeline(st, `阶段「${stage.label}」提案落表结果为 ${out?.outcome || '未写入'}，已切回手动。`, out?.outcome === 'stale' ? 'STALE' : 'DECIDE_FAILED', { stageKey: stage.key });
+            break outer;
+          }
+          rec.committed += 1;
+          if (out.task) rec.taskStatus = out.task.status;
+          st.lastNotice = `已自动批准落表「${stage.label}」1 项提案${out.resultRevision ? `（当前 v${out.resultRevision}）` : ''}。`;
+          st.lastError = null;
+          continue;
+        }
+
+        if (task.status === 'completed') {
+          const nextKey = nextStageKey(stages, stage);
+          if (!nextKey) {
+            st.pipelineActive = false;
+            st.lastNotice = `阶段「${stage.label}」已完成，全部阶段流程已走完。`;
+            st.lastError = null;
+            st.updatedAt = now();
+            break outer;
+          }
+          if (st.stepsThisRun >= st.maxStepsThisRun) {
+            haltPipeline(st, `单轮托管推进已达阶段步数上限（${st.maxStepsThisRun}），已自动暂停防循环并切回手动，如需继续请再次启动。`, 'LOOP_GUARD');
+            break outer;
+          }
+          st.stepsThisRun += 1;
+          st.activeStageKey = nextKey;
+          recFor(st, nextKey).taskId = null;
+          st.lastNotice = `阶段「${stage.label}」已完成，自动进入下一阶段。`;
+          continue;
+        }
+
+        if (task.status === 'paused') {
+          haltPipeline(st, `阶段「${stage.label}」任务已暂停（无待批提案），已切回手动，请核对后手动继续。`, 'PAUSED', { stageKey: stage.key });
+          break outer;
+        }
+        break;
+      }
+      return { pipelineActive: st.pipelineActive, activeStageKey: st.activeStageKey, notice: st.lastNotice };
+    })().finally(() => {
+      st.ticking = null;
+      st.updatedAt = now();
+      syncTimer();
+    });
+    return st.ticking;
+  }
+
+  async function buildStatus(st, board, ka, { focusStageKey = null, selected = st?.lastSelected ?? {} } = {}) {
+    const defInfo = stageDefinitionsFor(board);
+    const stages = defInfo.stages;
+    if (!available() || !stages.length) {
+      return {
+        ok: true, supported: false, hasPlaybook: defInfo.hasPlaybook, isFallback: defInfo.isFallback,
+        mode: st?.mode ?? 'step', pipelineActive: false, activeStageKey: null, stages: [],
+        notice: st?.lastNotice ?? null, error: st?.lastError ?? null, revision: board.revision,
+        reason: stages.length ? '当前环境未启用受控任务内核。' : '该工作台未声明 execution.tasks 受控任务模板，可先用「更多操作 → 交给助手修改」补齐任务模板与阶段流程。',
+      };
+    }
+    const listRes = await tasks.run({ action: 'taskList', id: board.id }, ka);
+    const summaries = listRes.tasks ?? [];
+    const sumById = new Map(summaries.map(s => [s.id, s]));
+    const byTagKey = new Map();
+    for (const sum of summaries) {
+      const k = stageKeyFromTitle(sum.title);
+      if (!k) continue;
+      const prev = byTagKey.get(k);
+      if (!prev || (sum.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) byTagKey.set(k, sum);
+    }
+
+    const detailWanted = new Set();
+    const prio = [];
+    for (const s of stages) {
+      const rec = st?.recs.get(s.key);
+      const sum = (rec?.taskId ? sumById.get(rec.taskId) : null) ?? byTagKey.get(s.key) ?? null;
+      const weight = (s.key === (focusStageKey ?? st?.activeStageKey) ? 4 : 0) + ((sum?.pendingProposals ?? 0) > 0 ? 2 : 0) + (rec?.taskId ? 1 : 0);
+      prio.push({ key: s.key, sum, weight });
+    }
+    prio.sort((a, b) => b.weight - a.weight);
+    for (const item of prio) {
+      if (item.sum && (item.weight >= 3 || item.weight >= 2 && detailWanted.size < MAX_DETAIL_FETCH || item.sum.pendingProposals > 0 && detailWanted.size < MAX_DETAIL_FETCH)) {
+        detailWanted.add(item.sum.id);
+      }
+    }
+
+    const details = new Map();
+    for (const taskId of detailWanted) {
+      try {
+        const d = await tasks.run({ action: 'taskGet', id: board.id, taskId }, ka);
+        if (d?.task) details.set(taskId, d.task);
+      } catch { /* task may have been trimmed */ }
+    }
+
+    const outStages = stages.map(s => {
+      const template = defInfo.templates.get(s.taskKey);
+      const rec = st?.recs.get(s.key);
+      const sum = (rec?.taskId ? sumById.get(rec.taskId) : null) ?? byTagKey.get(s.key) ?? null;
+      const detailTask = sum ? details.get(sum.id) : null;
+      const taskStatus = detailTask?.status ?? sum?.status ?? rec?.taskStatus ?? null;
+      const pendingProps = detailTask
+        ? (detailTask.proposals ?? []).filter(p => p.status === 'pending')
+        : [];
+      const pendingCount = detailTask ? pendingProps.length : (sum?.pendingProposals ?? 0);
+      const resolved = template
+        ? resolveStageInputs({ board, template, stage: s, selected })
+        : { ok: false, message: '阶段任务模板不存在。', missing: [] };
+
+      let state = 'idle';
+      if (ACTIVE_TASK.has(taskStatus)) state = 'running';
+      else if (pendingCount > 0) state = 'needs_review';
+      else if (!resolved.ok) state = 'needs_input';
+      else if (taskStatus === 'failed' || (st?.lastError?.stageKey === s.key && !st?.pipelineActive && st.lastError.code !== 'NEEDS_INPUT')) state = 'error';
+      else if (taskStatus === 'completed') state = 'done';
+      else if (taskStatus === 'paused') state = 'paused';
+
+      const rowCount = s.outputTable ? (Array.isArray(board.data?.[s.outputTable]) ? board.data[s.outputTable].length : 0) : null;
+      const activeOrReview = state === 'running' || state === 'needs_review';
+      const canRun = Boolean(template) && resolved.ok && !activeOrReview && board.archived !== true;
+      const runDisabledReason = !template ? '阶段任务模板不存在'
+        : state === 'running' ? '本阶段任务正在运行中'
+          : state === 'needs_review' ? '请先批准或处理本阶段待审提案'
+            : !resolved.ok ? resolved.message
+              : board.archived === true ? '工作台已归档只读' : null;
+
+      return {
+        key: s.key, label: s.label, taskKey: s.taskKey,
+        nextKey: nextStageKey(stages, s),
+        views: stageFocusViews(s, board),
+        outputTable: s.outputTable ?? null, rowCount,
+        state, taskId: sum?.id ?? null, taskStatus,
+        pendingProposals: pendingCount,
+        pendingItems: pendingProps.slice(0, 5).map(briefProposal),
+        canRun, runDisabledReason,
+        missingInputs: resolved.missing ?? [],
+        inputPreview: (resolved.inputs ?? []).map(inp => {
+          const decl = (template?.inputs ?? []).find(i => i.key === inp.key);
+          return { key: inp.key, label: decl?.label ?? inp.key, count: inp.rowIds.length };
+        }),
+        committedCount: rec?.committed ?? 0,
+      };
+    });
+
+    const activeStageKey = st?.activeStageKey && stages.some(s => s.key === st.activeStageKey)
+      ? st.activeStageKey : (outStages.find(s => s.state === 'running' || s.state === 'needs_review')?.key ?? outStages[0]?.key ?? null);
+    return {
+      ok: true, supported: true, hasPlaybook: defInfo.hasPlaybook, isFallback: defInfo.isFallback,
+      mode: st?.mode ?? 'step', pipelineActive: Boolean(st?.pipelineActive && st?.mode === 'auto'),
+      activeStageKey, stages: outStages,
+      notice: st?.lastNotice ?? null, error: st?.lastError ?? null, revision: board.revision,
+    };
+  }
+
+  async function run(r, access) {
+    if (disposed || !access || typeof access.authorized !== 'function' || access.authorized() !== true) fail('DENIED', '当前连接没有本次操作的授权。');
+    const boardId = r.id;
+    if (r.action === 'playbookStatus') {
+      let st = boards.get(boardId);
+      if (st?.pipelineActive && st.mode === 'auto') {
+        try { await tick(boardId, { force: false }); } catch { /* surfaced via status */ }
+      }
+      st = st ?? boards.get(boardId) ?? null;
+      const ka = { signal: access.signal, authorized: access.authorized };
+      return buildStatus(st, await readBoard(boardId, access.authorized), ka, { focusStageKey: r.focusStageKey ?? null, selected: r.selected ?? st?.lastSelected ?? {} });
+    }
+
+    bindCaller(stGuard(boardId), access);
+    const st = boards.get(boardId);
+
+    if (r.action === 'playbookStop') {
+      st.pipelineActive = false;
+      st.mode = 'step';
+      st.runEpoch += 1;
+      try { st.runAbort.abort(); } catch {}
+      st.runAbort = new AbortController();
+      const stoppedTasks = [];
+      const ka = bgAccess(st);
+      try {
+        const listRes = await tasks.run({ action: 'taskList', id: boardId }, { signal: access.signal, authorized: access.authorized });
+        const activeIds = new Set();
+        for (const rec of st.recs.values()) {
+          if (rec.taskId) {
+            const sum = (listRes.tasks ?? []).find(s => s.id === rec.taskId);
+            if (sum && ACTIVE_TASK.has(sum.status)) activeIds.add(sum.id);
+          }
+        }
+        for (const sum of (listRes.tasks ?? [])) {
+          if (stageKeyFromTitle(sum.title) && ACTIVE_TASK.has(sum.status)) activeIds.add(sum.id);
+        }
+        for (const taskId of [...activeIds].slice(0, 12)) {
+          try {
+            await tasks.run({ action: 'taskCancel', id: boardId, taskId, requestId: reqToken('pbc_', `${cleanToken(r.requestId)}_${taskId}`) },
+              { signal: access.signal, authorized: access.authorized });
+            stoppedTasks.push(taskId);
+          } catch { /* already settled */ }
+        }
+      } catch { /* best-effort cancel; mode is already manual */ }
+      st.lastNotice = `已停止自动推进并切回手动步进${stoppedTasks.length ? `，取消了 ${stoppedTasks.length} 个运行中的阶段任务` : ''}。`;
+      st.lastError = null;
+      st.updatedAt = now();
+      syncTimer();
+      const board = await readBoard(boardId, access.authorized);
+      return { ...(await buildStatus(st, board, { signal: access.signal, authorized: access.authorized }, {})), lastAction: { outcome: 'stopped', stoppedTasks: stoppedTasks.length } };
+    }
+
+    if (!available()) fail('UNSUPPORTED', '当前环境未启用受控任务内核。');
+    const board = await readBoard(boardId, access.authorized);
+    if (Number.isSafeInteger(r.expectedRevision) && board.revision !== r.expectedRevision) fail('STALE', '工作台版本已变化，请刷新后再运行阶段。');
+    if (board.archived === true) fail('INVALID', '工作台已归档只读。');
+
+    const defInfo = stageDefinitionsFor(board);
+    if (!defInfo.stages.length) fail('UNSUPPORTED', '该工作台未声明任务模板或阶段流程。');
+    const stages = defInfo.stages;
+    const stage = r.stageKey
+      ? stages.find(s => s.key === r.stageKey)
+      : (stages.find(s => s.key === st.activeStageKey) ?? stages[0]);
+    if (!stage) fail('INVALID', `未找到阶段「${r.stageKey}」。`);
+
+    if (r.action === 'playbookRun') {
+      if (r.mode) st.mode = r.mode;
+      st.lastSelected = r.selected ?? st.lastSelected ?? {};
+      st.lastRoot = typeof r.root === 'string' ? r.root : undefined;
+      if (r.provider && r.model) st.route = { provider: r.provider, model: r.model };
+      st.lastNotice = null;
+      if (r.mode === 'step') st.pipelineActive = false;
+      st.lastError = null;
+      st.activeStageKey = stage.key;
+      st.updatedAt = now();
+
+      let lastAction;
+      if (st.mode === 'auto') {
+        st.pipelineActive = true;
+        st.stepsThisRun = 0;
+        st.maxStepsThisRun = stages.length * 2;
+        st.stageSignature = stageSignature(stages);
+        st.runEpoch += 1;
+        st.runAbort = new AbortController();
+        recFor(st, stage.key).taskId = null;
+        syncTimer();
+        await tick(st.boardId, { force: true });
+        lastAction = st.lastError ? { outcome: 'halted', message: st.lastError.message } : { outcome: st.pipelineActive ? 'running' : 'settled', message: st.lastNotice };
+      } else {
+        const kaList = { signal: access.signal, authorized: access.authorized };
+        const listRes = await tasks.run({ action: 'taskList', id: boardId }, kaList);
+        const kaStart = callStartAccess(st, access);
+        try {
+          lastAction = await startStageRun(st, stage, { ...r, deterministicId: false }, kaStart, listRes.tasks ?? [], { authorized: kaStart.authorized });
+        } catch (err) {
+          st.lastError = { code: err?.code || 'FAILED', message: String(err?.publicMessage || err?.message || '发起失败'), stageKey: stage.key, at: now() };
+          st.lastNotice = st.lastError.message;
+          lastAction = { outcome: 'failed', code: st.lastError.code, message: st.lastError.message };
+        }
+      }
+      const freshBoard = await readBoard(boardId, access.authorized);
+      const snap = await buildStatus(st, freshBoard, { signal: access.signal, authorized: access.authorized }, { focusStageKey: stage.key, selected: st.lastSelected });
+      return { ...snap, lastAction };
+    }
+
+    if (r.action === 'playbookDecide') {
+      st.lastError = null;
+      const stageKey = stage.key;
+      const rec = recFor(st, stageKey);
+      const ka = { signal: access.signal, authorized: access.authorized };
+      let taskId = rec.taskId;
+      if (!taskId) {
+        const listRes = await tasks.run({ action: 'taskList', id: boardId }, ka);
+        const sum = findStageTaskSummary(listRes.tasks ?? [], stage, rec);
+        taskId = sum?.id ?? null;
+        if (taskId) rec.taskId = taskId;
+      }
+      if (!taskId) {
+        const snap = await buildStatus(st, board, ka, { focusStageKey: stage.key });
+        return { ...snap, lastAction: { outcome: 'no_task', message: '本阶段还没有可审批的任务实例。' } };
+      }
+
+      const results = [], skipped = [];
+      let curDetail = await tasks.run({ action: 'taskGet', id: boardId, taskId }, ka);
+      let curTask = curDetail.task;
+      let curRev = curDetail.boardRevision ?? board.revision;
+      const initialPending = (curTask.proposals ?? []).filter(p => p.status === 'pending');
+      const wanted = r.proposalId ? initialPending.filter(p => p.id === r.proposalId) : initialPending;
+      if (r.proposalId && !wanted.length) {
+        const snap = await buildStatus(st, board, ka, { focusStageKey: stage.key });
+        return { ...snap, lastAction: { outcome: 'not_pending', message: '该提案已不在待审状态，可能已被处理。' } };
+      }
+
+      let approvedCount = 0;
+      for (let i = 0; i < wanted.length && i < 16; i++) {
+        const item = wanted[i];
+        if (r.decision === 'approve' && item.baseRevision !== curRev) {
+          skipped.push({ proposalId: item.id, reason: `提案基于 v${item.baseRevision}，当前工作台已是 v${curRev}，请重新运行阶段生成新提案` });
+          continue;
+        }
+        try {
+          const out = await tasks.run({
+            action: 'taskDecide', id: boardId, expectedRevision: item.baseRevision,
+            requestId: reqToken('pbd_', `${cleanToken(r.requestId)}_${item.id}_${i}`), proposalId: item.id,
+            decision: r.decision,
+            ...(r.decision === 'reject' && typeof r.feedback === 'string' && r.feedback.trim() ? { feedback: r.feedback.trim() } : {}),
+          }, ka);
+          const outcome = out?.outcome ?? (out?.proposal?.status === 'committed' ? 'committed' : 'unknown');
+          const ok = r.decision === 'approve' ? (outcome === 'committed' || out?.proposal?.status === 'committed') : outcome === 'rejected';
+          results.push({ proposalId: item.id, ok, outcome, resultRevision: out?.resultRevision ?? null });
+          if (out?.task) curTask = out.task;
+          if (Number.isSafeInteger(out?.resultRevision)) curRev = out.resultRevision;
+          if (outcome === 'committed') approvedCount += 1;
+          if (!ok) break;
+        } catch (err) {
+          results.push({ proposalId: item.id, ok: false, outcome: String(err?.code || 'FAILED'), code: String(err?.code || 'FAILED') });
+          break;
+        }
+      }
+
+      let afterDetail;
+      try { afterDetail = await tasks.run({ action: 'taskGet', id: boardId, taskId }, ka); } catch { afterDetail = curDetail; }
+      const afterTask = afterDetail.task ?? curTask;
+      const remainPending = (afterTask.proposals ?? []).filter(p => p.status === 'pending');
+      const failedCount = results.filter(x => !x.ok).length;
+      st.lastNotice = r.decision === 'approve'
+        ? `已批准落表 ${approvedCount} 项阶段提案${failedCount ? `，${failedCount} 项未完成已停下` : ''}${skipped.length ? `，${skipped.length} 项旧版本提案已跳过` : ''}。`
+        : `已驳回提案（未写入正式表）。${r.feedback ? ` 意见：${r.feedback.slice(0, 80)}` : ''}`;
+
+      let nextAction = null;
+      const stageClean = afterTask.status === 'completed' && remainPending.length === 0 && !failedCount;
+      if (r.decision === 'approve' && r.continueNext === true) {
+        if (!stageClean) {
+          nextAction = { outcome: 'paused_review', message: afterTask.status === 'running' || afterTask.status === 'queued' ? '提案已处理，但当前阶段任务模型仍在运行，待任务完成后再继续下一阶段（或开启自动推进自动接力）。' : '仍有未处理完成或非完成态的提案，未自动进入下一阶段。' };
+        } else {
+          const nextKey = nextStageKey(stages, stage);
+          if (!nextKey) {
+            st.lastNotice += ' 当前已是最后一个阶段，流程完成。';
+          } else {
+            const nextStage = stages.find(s => s.key === nextKey);
+            st.activeStageKey = nextKey;
+            recFor(st, nextKey).taskId = null;
+            st.lastSelected = r.selected ?? st.lastSelected ?? {};
+            if (st.mode === 'auto') {
+              st.pipelineActive = true;
+              st.stepsThisRun = 0;
+              st.maxStepsThisRun = stages.length * 2;
+              st.stageSignature = stageSignature(stages);
+              st.runEpoch += 1;
+              st.runAbort = new AbortController();
+              syncTimer();
+              await tick(boardId, { force: true });
+              nextAction = { outcome: st.pipelineActive ? 'auto_started' : 'settled', stageKey: nextKey, message: st.lastNotice };
+            } else {
+              const listRes = await tasks.run({ action: 'taskList', id: boardId }, ka);
+              const kaStart = callStartAccess(st, access);
+              try {
+                const ns = await startStageRun(st, nextStage, { ...r, selected: st.lastSelected, deterministicId: false }, kaStart, listRes.tasks ?? [], { authorized: kaStart.authorized });
+                nextAction = { ...ns, stageKey: nextKey };
+              } catch (err) {
+                nextAction = { outcome: 'failed', code: err?.code || 'FAILED', stageKey: nextKey, message: String(err?.publicMessage || err?.message || '下一阶段发起失败') };
+              }
+            }
+          }
+        }
+      }
+      st.updatedAt = now();
+      const freshBoard = await readBoard(boardId, access.authorized);
+      const snap = await buildStatus(st, freshBoard, ka, { focusStageKey: nextAction?.stageKey ?? stage.key, selected: st.lastSelected });
+      return { ...snap, lastAction: { outcome: r.decision, approvedCount, results, skipped, ...(nextAction ? { next: nextAction } : {}) } };
+    }
+
+    fail('INVALID', '未知的阶段流程操作。');
+  }
+
+  function stGuard(boardId) {
+    if (!boardId) fail('INVALID', '缺少工作台 id。');
+    return ensureState(boardId);
+  }
+
+  function dropBoard(boardId) {
+    const st = boards.get(boardId);
+    if (!st) return;
+    st.pipelineActive = false;
+    st.mode = 'step';
+    try { st.runAbort.abort(); } catch {}
+    boards.delete(boardId);
+    syncTimer();
+  }
+
+  function revoke(peer) {
+    for (const st of boards.values()) {
+      if (st.peer && st.peer === peer) {
+        st.pipelineActive = false;
+        st.mode = 'step';
+        st.lastNotice = '连接已撤销，自动推进已停止并切回手动。';
+        try { st.runAbort.abort(); } catch {}
+        st.runAbort = new AbortController();
+      }
+    }
+    syncTimer();
+  }
+
+  return {
+    run,
+    tick,
+    dropBoard,
+    revoke,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const st of boards.values()) {
+        st.pipelineActive = false;
+        try { st.runAbort.abort(); } catch {}
+      }
+      boards.clear();
+      if (timer) { clearInterval(timer); timer = null; }
+    },
+  };
+}

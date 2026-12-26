@@ -248,11 +248,11 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       note: { type: 'string' },
     }, ['changes']),
     toolSpec('wb_validate_definition', '校验当前改台草案：在保留现有行数据的投影规则(revisionOf)下做真实数据兼容校验并试算公式。新增 required 字段若老数据缺失且无 default 会在此报错，可补 default 或改为非必填。通过后才能发确认卡。', { ...readOnlyBoardProps }),
-    toolSpec('wb_stage_design_card', '把已通过 wb_validate_definition 的当前改台草案生成一张「改台确认卡」发给用户（同板旧待确认卡自动作废）。只有用户在界面点击「确认应用」才会真正写回工作台。生成后在文字回复里简要总结改动并请用户点确认。', {
+    toolSpec('wb_stage_design_card', '把已通过 wb_validate_definition 的当前改台草案生成一张「改台确认卡」发给用户（同板旧待确认卡自动作废）。manual/data 档需用户点击「确认应用」，all 档由系统自动应用并投递回执。生成后用简短文字说明改动要点。', {
       ...readOnlyBoardProps, summary: { type: 'string' },
     }),
     toolSpec('wb_reset_design_draft', '放弃某工作台当前未应用的会话内改台草案并使对应待确认设计卡作废（不影响线上工作台数据）。遇到 STALE 提示时先调用它再重新 patch。', { ...readOnlyBoardProps }),
-    toolSpec('wb_propose_data_change', '提出正式表数据修改确认卡（不立即写表，用户点击确认后才单次原子写入）：actions 每项为 {type:"add",table,id?,values}、{type:"edit",table,id,field,value}、{type:"transition",table,id,field,value} 或 {type:"remove",table,id}。规则：带 transitions 的状态字段必须用 transition（值须在合法迁移边内），普通原始可写字段用 edit；公式/readonly/主键不可 edit；add 的 values 须含主键与全部无默认值的 required 字段且避开公式/readonly；若目标表本身含非公式 readonly 字段则引擎禁止对该表 add。长文本（正文等超 8192 字）先用 wb_write_draft 写草稿，再把 value/values 字段写为 {"draftId":"...","revision":最新修订号}。同一工作台未确认的多次数据修改会累积进同一张确认卡一起生效。', {
+    toolSpec('wb_propose_data_change', '提出正式表数据修改确认卡（确认后单次原子写入：manual 档用户手点，data/all 档不含删行的卡自动落表，含 remove 删行的卡任何档位都需用户亲手点）：actions 每项为 {type:"add",table,id?,values}、{type:"edit",table,id,field,value}、{type:"transition",table,id,field,value} 或 {type:"remove",table,id}。规则：带 transitions 的状态字段必须用 transition（值须在合法迁移边内），普通原始可写字段用 edit；公式/readonly/主键不可 edit；add 的 values 须含主键与全部无默认值的 required 字段且避开公式/readonly；若目标表本身含非公式 readonly 字段则引擎禁止对该表 add。长文本（正文等超 8192 字）先用 wb_write_draft 写草稿，再把 value/values 字段写为 {"draftId":"...","revision":最新修订号}。同一工作台未确认的多次数据修改会累积进同一张确认卡一起生效。', {
       ...readOnlyBoardProps, summary: { type: 'string' },
       actions: {
         type: 'array', minItems: 1, maxItems: 64,
@@ -277,7 +277,7 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
     toolSpec('wb_task_detail', '只读查看某个受控任务实例的最新进度、当前运行状态与提案列表（含新增行数、修改字段数和预览摘要）。用于跟踪 wb_start_task 发起的任务，避免无间隔空转轮询。', {
       ...readOnlyBoardProps, taskId: { type: 'string' },
     }, ['taskId']),
-    toolSpec('wb_decide_proposals', '批准或驳回任务提案（走内核版本校验与原子写入）。仅在非手动审批档（batch/auto）可用；手动审批档（manual）下调用会被拒绝，提案必须由用户亲手点批。decision=reject 时可附 feedback 修改意见供下次继续参考。', {
+    toolSpec('wb_decide_proposals', '批准或驳回任务提案（走内核版本校验与原子写入）。仅在非手动审批档（data/all）可用；手动审批档（manual）下调用会被拒绝，提案必须由用户亲手点批。decision=reject 时可附 feedback 修改意见供下次继续参考。', {
       ...readOnlyBoardProps,
       proposalIds: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string' } },
       decision: { type: 'string', enum: ['approve', 'reject'] }, feedback: { type: 'string' },
@@ -303,7 +303,9 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       return {
         ok: true, boardId: board.id, name: board.name, revision: board.revision, archived: board.archived === true,
         approvalMode: session.taskLink?.approvalMode ?? 'manual',
-        extensions: def.extensions ?? [], tables,
+        extensions: def.extensions ?? [],
+        playbook: def.playbook ? { stages: (def.playbook.stages ?? []).map(s => ({ key: s.key, label: s.label, taskKey: s.taskKey, views: s.views ?? [], allowEmptyInputs: s.allowEmptyInputs ?? [], ...(s.outputTable ? { outputTable: s.outputTable } : {}), ...(s.next ? { next: s.next } : {}) })) } : null,
+        tables,
         views: def.views.map(v => ({ key: v.key, title: v.title, kind: v.kind, table: v.table, ...(v.group ? { group: v.group } : {}), ...(v.link ? { link: v.link } : {}), ...(v.actions ? { actions: v.actions } : {}) })),
         actions: (def.actions ?? []).map(a => ({ key: a.key, label: a.label, table: a.table, ...(a.when ? { when: a.when } : {}) })),
         operations: (def.operations ?? []).map(o => ({ key: o.key, label: o.label, table: o.table })),
@@ -521,7 +523,9 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       pushCardItem(card);
       return {
         ok: true, cardId: card.cardId, status: 'pending',
-        hint: '确认卡已出现在用户界面。只有用户点击「确认应用」后才会真正写入工作台；请用简短文字总结改动并提醒用户审阅确认卡，不要声称已经修改完成。',
+        hint: session.taskLink?.approvalMode === 'all'
+          ? '当前为全托管（all）档，该改台确认卡将由系统自动应用并向你投递 [工作台回执]；若自动应用失败会切回手动并提示用户。请简短说明改动要点，不要声称尚未完成的修改已生效。'
+          : '确认卡已出现在用户界面。当前档位下改台卡需用户点击「确认应用」才会写入工作台；请用简短文字总结改动并提醒用户审阅确认卡，收到 [工作台回执] 或看到 committed 前不要声称已经修改完成。',
       };
     },
 
@@ -645,9 +649,13 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
         draft.cardId = card.cardId;
         pushCardItem(card);
       }
+      const autoData = (session.taskLink?.approvalMode === 'data' || session.taskLink?.approvalMode === 'all')
+        && !built.previewOps.some(op => op.op === 'remove') && !draft.actions.some(a => a.type === 'remove');
       return {
         ok: true, cardId: draft.cardId, status: 'pending', opCount: draft.actions.length,
-        hint: '数据修改确认卡已展示给用户。只有用户在界面点击「确认写入」后才会真正写入正式表；请在回复中告知用户核对卡片并点击确认，不要声称数据已修改。',
+        hint: autoData
+          ? '当前审批档会自动处理这张不含删行的数据卡：系统落表后会向你投递 [工作台回执]，现在只需简短告知用户你提交了什么修改，收到回执后再继续下一步。'
+          : '数据修改确认卡已展示给用户。当前修改需用户亲手点击「确认写入」才会落表（含删行操作在任何档位都需手点，或当前为手动审批档）；请简短说明改动并请用户核对确认，收到回执前不要声称数据已写入。',
       };
     },
 

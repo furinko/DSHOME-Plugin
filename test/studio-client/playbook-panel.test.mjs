@@ -1,0 +1,256 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPlaybookPanel } from '../../src/dshome/platform/studio/client/playbook.mjs';
+import { preview } from '../../src/dshome/platform/studio/client/preview.mjs';
+import { createAssistantDrawer } from '../../src/dshome/platform/studio/client/assistant.mjs';
+import { controls } from '../../src/dshome/platform/studio/client/ui.mjs';
+import { studioZh } from '../../src/dshome/platform/studio/client/locale.mjs';
+import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
+import { createRuntime, wait } from '../studio-tasks/runtime.mjs';
+
+async function settleUntil(runtime, predicate, label = 'condition', timeout = 2500) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    await runtime.settle(3);
+    runtime.flush();
+    if (predicate()) return;
+    await wait(10);
+  }
+  runtime.flush();
+  if (!predicate()) throw new Error('timeout waiting for ' + label);
+}
+
+function fakeStorage() {
+  const m = new Map();
+  return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
+}
+
+function makeBridge(runtime) {
+  function Provider(props) { return props.children ?? null; }
+  return {
+    SessionProvider: Provider,
+    renderSlot: name => runtime.h('div', { 'data-slot': name }),
+    sessions: {
+      retain: sid => ({ sessionId: sid, ready: Promise.resolve(), release() {} }),
+      list: { getSnapshot: () => ({ ids: [], byId: {} }), subscribe: () => () => {} },
+    },
+    workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }), subscribe: () => () => {} } },
+    openSession() { return null; },
+  };
+}
+
+function basePbState() {
+  return {
+    ok: true, supported: true, hasPlaybook: true, isFallback: false, mode: 'step', pipelineActive: false,
+    activeStageKey: 's1', revision: 3, notice: null, error: null,
+    stages: [
+      { key: 's1', label: '立项规划', taskKey: 't1', nextKey: 's2', views: ['v1', 'v2'], outputTable: 'outputs', rowCount: 0, state: 'idle', taskId: null, taskStatus: null, pendingProposals: 0, pendingItems: [], canRun: true, runDisabledReason: null, missingInputs: [], inputPreview: [{ key: 'a', label: '参考资料', count: 2 }] },
+      { key: 's2', label: '撰写正文', taskKey: 't2', nextKey: 's3', views: ['v3'], outputTable: 'outputs', rowCount: 2, state: 'needs_review', taskId: 'task-2', taskStatus: 'awaiting_review', pendingProposals: 1, pendingItems: [{ proposalId: 'p_s2', summary: '第二章正文提案', creates: 1, updates: 0 }], canRun: false, runDisabledReason: '请先批准或处理本阶段待审提案', missingInputs: [], inputPreview: [] },
+      { key: 's3', label: '审校定稿', taskKey: 't3', nextKey: null, views: ['v4'], outputTable: 'outputs', rowCount: 2, state: 'done', taskId: 'task-3', taskStatus: 'completed', pendingProposals: 0, pendingItems: [], canRun: true, runDisabledReason: null, missingInputs: [], inputPreview: [] },
+    ],
+  };
+}
+
+test('PlaybookPanel 阶段网格点击、聚焦视图回调、全部视图切换、运行/托管/审批继续/停止 RPC', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  let pb = basePbState();
+  const calls = [];
+  const focusEvents = [];
+  const api = {
+    t: (_k, fb) => fb,
+    async studio(req) {
+      calls.push(structuredClone(req));
+      if (req.action === 'playbookStatus') return structuredClone(pb);
+      if (req.action === 'playbookRun') return { ...structuredClone(pb), lastAction: { outcome: 'started', message: '已发起' }, notice: '已发起任务' };
+      if (req.action === 'playbookDecide') return { ...structuredClone(pb), lastAction: { outcome: 'approve', approvedCount: 1 } };
+      if (req.action === 'playbookStop') { pb = { ...pb, pipelineActive: false, mode: 'step' }; return { ...structuredClone(pb), lastAction: { outcome: 'stopped' } }; }
+      throw new Error('unexpected ' + req.action);
+    },
+  };
+  const runStageRef = { current: null };
+  const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
+  runtime.mount(runtime.h(Panel, {
+    api, board: { id: 'b-pb', revision: 3 }, selected: { contracts: ['c1'] }, locale: 'zh',
+    onStageFocusChange: v => focusEvents.push(v), runStageRef,
+  }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-panel'] === 'true')), 'panel mounted');
+
+  assert.equal(runtime.all(n => typeof n.props?.['data-playbook-stage'] === 'string').length, 3);
+  assert.ok(focusEvents.at(-1)?.keys && JSON.stringify(focusEvents.at(-1).keys) === JSON.stringify(['v1', 'v2']), 'initial focus reports stage views filter');
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-stage'] === 's2'));
+  await settleUntil(runtime, () => focusEvents.at(-1)?.stageKey === 's2', 'click stage s2 focuses s2');
+  assert.deepEqual(focusEvents.at(-1).keys, ['v3']);
+
+  // Approve & next stage button on needs_review stage s2.
+  runtime.click(runtime.find(n => n.props?.['data-playbook-approve-next'] === 'true'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookDecide' && c.stageKey === 's2' && c.continueNext === true && c.decision === 'approve'), 'approve-next RPC sent');
+
+  // Switch back to s1 (canRun true) for run/auto buttons.
+  runtime.click(runtime.find(n => n.props?.['data-playbook-stage'] === 's1'));
+  await settleUntil(runtime, () => runtime.find(n => n.props?.['data-playbook-run-stage'] === 's1') && !runtime.find(n => n.props?.['data-playbook-run-stage'] === 's1').props.disabled, 's1 run button enabled');
+  runtime.click(runtime.find(n => n.props?.['data-playbook-run-stage'] === 's1'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's1' && c.mode === 'step' && c.consent === true && c.selected?.contracts?.[0] === 'c1'), 'manual step run RPC sent');
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-run-auto'] === 's1'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's1' && c.mode === 'auto' && c.consent === true), 'auto run RPC sent');
+
+  // Toggle all views filter to null.
+  runtime.click(runtime.find(n => n.props?.['data-playbook-view-toggle'] === 'true'));
+  await settleUntil(runtime, () => focusEvents.at(-1)?.showAll === true && focusEvents.at(-1)?.keys === null, 'view toggle clears filter keys');
+
+  // Empty view filter on stage switch while showAll remains until cell click resets showAll=false.
+  runtime.click(runtime.find(n => n.props?.['data-playbook-stage'] === 's1'));
+  await settleUntil(runtime, () => focusEvents.at(-1)?.showAll === false, 'stage cell click resets showAll');
+
+  // runStageRef bridges to empty-state action.
+  assert.equal(typeof runStageRef.current, 'function');
+  runStageRef.current('s1', 'step');
+  await settleUntil(runtime, () => calls.filter(c => c.action === 'playbookRun').length >= 3, 'runStageRef triggers playbookRun');
+
+  assert.equal(runtime.inputs().length, 0, 'stage panel uses buttons only, zero input/select/textarea');
+});
+
+test('Desk 首屏：阶段面板在画布前渲染、默认只显示本阶段核心视图、空表卡片一键运行、可切全部视图', async t => {
+  const def = validateDefinition({
+    version: 3, name: '首屏阶段台',
+    tables: [
+      { key: 'items', label: '目标', primary: 'code', fields: [{ key: 'code', label: '编号', type: 'text' }, { key: 'title', label: '标题', type: 'text' }] },
+      { key: 'refs', label: '参考', primary: 'code', fields: [{ key: 'code', label: '编号', type: 'text' }] },
+      { key: 'outputs', label: '产物', primary: 'code', fields: [{ key: 'code', label: '编号', type: 'text' }, { key: 'body', label: '正文', type: 'text' }] },
+    ],
+    views: [
+      { key: 'v_items', title: '目标视图', kind: 'table', table: 'items' },
+      { key: 'v_refs', title: '参考视图', kind: 'table', table: 'refs' },
+      { key: 'v_out', title: '产物视图', kind: 'table', table: 'outputs' },
+      { key: 'v_items2', title: '目标卡片', kind: 'list', table: 'items' },
+    ],
+    layout: { columns: 12, items: [{ view: 'v_items', span: 6 }, { view: 'v_refs', span: 6 }, { view: 'v_out', span: 6 }, { view: 'v_items2', span: 6 }] },
+    extensions: [{ key: 'execution', version: 1 }, { key: 'playbook', version: 1 }],
+    execution: {
+      roles: [{ key: 'r1', label: '角色', instructions: '执行', grants: { read: [{ table: 'items', fields: ['code', 'title'] }], propose: { create: [{ table: 'outputs', fields: ['code', 'body'] }] } } }],
+      tasks: [{ key: 't_a', label: '执行任务', role: 'r1', goal: '生成产物' }],
+    },
+    playbook: { stages: [{ key: 'st1', label: '第一步', taskKey: 't_a', views: ['v_items', 'v_refs'], outputTable: 'items' }] },
+  });
+  const board = {
+    id: 'desk-pb-1', name: '首屏阶段台', revision: 1, project: '', archived: false, base: {},
+    definition: def, data: { items: [], refs: [{ _id: 'r1', code: 'R1' }], outputs: [] }, bindings: {}, evidence: [],
+  };
+  const calls = [];
+  const api = {
+    t: (k, fb) => studioZh['studio' + k] ?? fb ?? k,
+    async studio(req) {
+      calls.push(structuredClone(req));
+      if (req.action === 'playbookStatus' || req.action === 'playbookRun') {
+        return {
+          ok: true, supported: true, hasPlaybook: true, isFallback: false, mode: 'step', pipelineActive: false,
+          activeStageKey: 'st1', revision: 1, notice: null, error: null,
+          stages: [
+            { key: 'st1', label: '第一步', taskKey: 't_a', nextKey: null, views: ['v_items', 'v_refs'], outputTable: 'items', rowCount: 0, state: 'idle', taskId: null, taskStatus: null, pendingProposals: 0, pendingItems: [], canRun: true, runDisabledReason: null, missingInputs: [], inputPreview: [] },
+            { key: 'st2', label: '第二步', taskKey: 't_a', nextKey: null, views: ['v_out'], outputTable: 'outputs', rowCount: 0, state: 'idle', taskId: null, taskStatus: null, pendingProposals: 0, pendingItems: [], canRun: true, runDisabledReason: null, missingInputs: [], inputPreview: [] },
+          ],
+        };
+      }
+      if (req.action === 'scenarios') return { scenarios: [] };
+      return { ok: true };
+    },
+  };
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const tr = key => studioZh['studio' + key] ?? key;
+  const { Desk } = preview(runtime.React, controls(runtime.React), { playbookPollMs: 60000 });
+  const s = { board, data: board.data, busy: '', stale: false, valid: true, changes: [], ui: { selected: {} }, scenario: null, instance: 1 };
+  const tab = { read: () => s, set() {}, load() {}, action() {}, scenario() {}, applyScenario() {}, begin() {} };
+  const x = { t: tr, tab, s, locale: 'zh', api, session: { open() {}, checkLifecycle: () => true, restore: async () => {} }, validity() {}, ask() {}, askLifecycle() {} };
+
+  runtime.mount(runtime.h(Desk, { x }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-panel'] === 'true')), 'playbook panel on Desk');
+
+  const els = runtime.elements();
+  const pIdx = els.findIndex(n => n.props?.['data-playbook-panel'] === 'true');
+  const cIdx = els.findIndex(n => n.props && 'data-desk-canvas' in n.props);
+  const mIdx = els.findIndex(n => n.props && 'data-desk-meta' in n.props);
+  assert.ok(pIdx > 0 && cIdx > pIdx && mIdx > cIdx, 'PlaybookPanel renders before business canvas and meta panels');
+
+  const cards = () => runtime.all(n => n.props?.className === 'wsv-card');
+  assert.equal(cards().length, 2, 'only focused stage views rendered by default, not all 4 views');
+  assert.ok(cards().every(n => n.props['data-view'] === 'v_items' || n.props['data-view'] === 'v_refs'));
+  assert.ok(runtime.find(n => n.props?.['data-stage-view-bar'] === 'true'), 'stage view bar shown instead of 35-item group nav');
+  assert.equal(runtime.find(n => n.props?.['data-view-nav'] === 'true'), undefined, 'old table-group nav hidden during stage focus');
+
+  const emptyBtn = runtime.find(n => n.props?.['data-empty-stage-run'] === 'v_items');
+  assert.ok(emptyBtn, 'empty table view in focused stage shows run-stage button');
+  assert.equal(emptyBtn.props.disabled, false);
+  runtime.click(emptyBtn);
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 'st1' && c.mode === 'step'), 'empty state action starts stage task');
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-view-toggle'] === 'true'));
+  await settleUntil(runtime, () => cards().length === 4, 'toggle to All views shows all 4 cards');
+  assert.ok(runtime.find(n => n.props?.['data-view-nav'] === 'true'), 'original group nav restored in All views mode');
+});
+
+test('抽屉 UI 收敛：两行顶栏（切换+新对话同行）、三审批按钮、合并待办面板、自动批横幅与零 input 红线', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const storage = fakeStorage();
+  const bridge = makeBridge(runtime);
+  const snap = {
+    sessionId: 'hs-ui-1', hostSession: true, status: 'bound', seq: 1, boardId: 'b-ui',
+    cards: [
+      { cardId: 'c-pend', kind: 'data', boardId: 'b-ui', baseRevision: 1, title: '待确认数据卡', summary: '改标题', status: 'pending', createdAt: 2, ops: [], hasRemove: false },
+    ],
+    approvalMode: 'data', linkageNotice: { text: '已自动写入 1 张确认卡', isError: false, at: 1 },
+    trackedTasks: [
+      { taskId: 'wt1', boardId: 'b-ui', templateKey: 't1', title: '助手任务1', status: 'awaiting_review', pendingProposals: 1, pendingItems: [{ proposalId: 'pr1', status: 'pending', summary: '任务提案1', baseRevision: 1, creates: 1, updates: 0, tables: ['t'], previews: [] }] },
+    ],
+    lastTaskCommit: null, context: { selected: {} },
+  };
+  const api = {
+    t: (_k, fb) => fb,
+    async studio(req) {
+      if (req.action === 'assistantOpen' || req.action === 'assistantGet') return { ...structuredClone(snap), sessionId: req.sessionId ?? 'hs-ui-1' };
+      return { ...structuredClone(snap), sessionId: req.sessionId };
+    },
+  };
+  const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 60000, storage });
+  runtime.mount(runtime.h(Drawer, {
+    api, board: { ...basePbStateBoard(), id: 'b-ui' }, selected: {}, locale: 'zh', open: true,
+    onOpenChange() {}, onBoardCommitted() {}, hostBridge: bridge,
+  }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-todo-panel'] === 'true')), 'merged todo panel rendered');
+
+  const modes = runtime.all(n => typeof n.props?.['data-assistant-approval-mode'] === 'string').map(n => n.props['data-assistant-approval-mode']);
+  assert.deepEqual(modes, ['manual', 'data', 'all']);
+  assert.equal(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'data').props['aria-pressed'], true);
+
+  const head = runtime.all(n => n.props?.className === 'wsc-asst-head')[0];
+  assert.ok(head, 'head row present');
+  assert.ok(head.children.some(ch => ch?.props?.['data-assistant-session-switcher-toggle'] === 'true'), 'switcher toggle in row 1');
+  assert.ok(head.children.some(ch => ch?.props?.['data-assistant-new-chat'] === 'true'), 'New Chat button in same row 1');
+
+  assert.equal(runtime.all(n => n.props?.['data-assistant-todo-panel'] === 'true').length, 1);
+  assert.equal(runtime.all(n => n.props?.className === 'wsc-asst-cardsbox').length, 0, 'no separate tall cards box');
+  assert.ok(runtime.find(n => n.props?.['data-assistant-cards'] === 'true'), 'cards inside merged todo panel');
+  assert.ok(runtime.find(n => n.props?.['data-assistant-tasks'] === 'true'), 'tasks inside merged todo panel');
+  assert.ok(String(runtime.textOf(runtime.find(n => n.props?.['data-assistant-linkage-notice'] === 'true'))).includes('已自动写入'));
+
+  runtime.click(runtime.find(n => n.props?.['data-assistant-session-switcher-toggle'] === 'true'));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-session-switcher'] === 'true')), 'dropdown opens over content');
+  assert.equal(runtime.inputs().length, 0, 'dropdown open still zero input/select/textarea');
+
+  runtime.click(runtime.find(n => n.props?.['data-assistant-session-switcher-toggle'] === 'true'));
+  runtime.click(runtime.find(n => n.props?.['data-todo-box-toggle'] === 'true'));
+  await settleUntil(runtime, () => runtime.find(n => n.props?.['data-assistant-tasks'] === 'true') === undefined, 'todo collapse hides inner tasks/cards');
+  assert.ok(runtime.find(n => n.props?.['data-assistant-todo-panel'] === 'true'), 'merged panel shell remains for quick reopen');
+  assert.equal(runtime.inputs().length, 0);
+});
+
+function basePbStateBoard() {
+  const definition = validateDefinition({
+    version: 3, name: '台', tables: [{ key: 't', label: 'T', primary: 'k', fields: [{ key: 'k', label: 'K', type: 'text' }] }],
+    views: [{ key: 'v', title: 'V', kind: 'table', table: 't' }],
+  });
+  return { id: 'b-ui', name: '台', project: '', revision: 1, archived: false, definition, data: { t: [] }, bindings: {}, evidence: [] };
+}
