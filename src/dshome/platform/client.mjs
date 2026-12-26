@@ -78,7 +78,10 @@ export function registerPlatform(ctx, React, api, version, Studio) {
     const hostBridge = {
       renderSlot: undefined, SessionProvider: undefined,
       sessions: safeService('sessions'),
-      openSession: id => { try { ctx.uiWorkspace?.openSession?.(id); } catch {} },
+      openSession: id => {
+        try { ctx.uiWorkspace?.openSession?.(id); } catch {}
+        try { navigation?.leave?.(); } catch {}
+      },
     };
     const Main = (props = {}) => {
       hostBridge.renderSlot = props.renderSlot;
