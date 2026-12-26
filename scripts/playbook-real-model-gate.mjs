@@ -115,9 +115,11 @@ async function getTask(client, boardId, taskId) {
 
 async function snapshotBoards(client) {
   const list = await studioRpc(client, { action: 'list' });
+  if (!Array.isArray(list?.boards)) throw new Error('Missing Studio board list');
   const map = new Map();
-  for (const s of list?.boards ?? []) {
+  for (const s of list.boards) {
     const b = await studioRpc(client, { action: 'get', id: s.id });
+    if (!s.id || b.id !== s.id || map.has(s.id)) throw new Error('Invalid Studio board snapshot');
     map.set(b.id, { revision: b.revision, dataSha: sha(JSON.stringify(b.data)), defSha: sha(JSON.stringify(b.definition)) });
   }
   return map;
@@ -130,6 +132,16 @@ const desk = createDesktopController({ desktopExe, workDir, tasksFile });
 const bundle = createBundleSwitch(desk);
 const result = { pass: false, scenario: scenarioName, checks: {}, cleanup: {}, errors: [] };
 let originalSpec, target, baselineBoards;
+
+async function checkBoards(client) {
+  const after = await snapshotBoards(client);
+  const changed = new Set(result.cleanup.changedBoardDiffs);
+  for (const id of new Set([...baselineBoards.keys(), ...after.keys()])) {
+    if (JSON.stringify(baselineBoards.get(id)) !== JSON.stringify(after.get(id))) changed.add(id);
+  }
+  result.cleanup.changedBoardDiffs = [...changed];
+  result.cleanup.preexistingBoardsUnchanged = changed.size === 0;
+}
 
 async function findMakerReadyJob(client, job) {
   let cur = job, questions = 0;
@@ -389,19 +401,18 @@ try {
   console.error('[gate] ERROR:', result.errors[0]);
 } finally {
   if (baselineBoards && !desk.state.blocked) {
-    try {
-      const after = await snapshotBoards(await desk.currentClient());
-      const ids = new Set([...baselineBoards.keys(), ...after.keys()]);
-      const diffs = [...ids].filter(id => JSON.stringify(baselineBoards.get(id)) !== JSON.stringify(after.get(id)));
-      result.cleanup.changedBoardDiffs = diffs;
-      result.cleanup.preexistingBoardsUnchanged = diffs.length === 0;
-    } catch (err) { result.errors.push('Board verification: ' + err.message); }
+    try { await checkBoards(await desk.currentClient()); }
+    catch (err) { result.errors.push('Board verification: ' + err.message); }
   }
   if (desk.state.lastVerified || desk.state.blocked) {
     const restored = await restoreDesktop(desk, originalSpec, async spec => {
       const client = await desk.currentClient();
       await bundle.replace(client, target, spec, reqId('inst'));
-      return await bundle.current(client) === spec;
+      // An active plugin may still reject the manifest written by the candidate.
+      const original = await desk.openDebug('restored');
+      if (await bundle.current(original) !== spec) return false;
+      await checkBoards(original);
+      return true;
     });
     Object.assign(result.cleanup, restored);
   }

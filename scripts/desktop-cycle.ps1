@@ -14,16 +14,10 @@ $result = [ordered]@{
   mainWindowHandle = 0; debugArgCount = 0; dshProcCount = 0
 }
 
-function Get-DshProcesses {
-  $filter = "Name='DeepSeek Harness.exe' AND SessionId=$sessionId"
-  $rows = @(Get-CimInstance Win32_Process -Filter $filter)
-  # CIM can see an exiting child after its path and command line are gone.
-  # Discard the whole snapshot once. Never ignore an unidentified process.
-  if ($rows | Where-Object { -not $_.ExecutablePath -or -not $_.CommandLine }) {
-    Start-Sleep -Milliseconds 200
-    $rows = @(Get-CimInstance Win32_Process -Filter $filter)
+function Get-DshProcesses([datetime]$Until = [DateTime]::UtcNow.AddSeconds(3)) {
+  Read-DshProcesses $ExePath $sessionId $Until {
+    Get-CimInstance Win32_Process -Filter "Name='DeepSeek Harness.exe' AND SessionId=$sessionId"
   }
-  Select-DshProcesses $rows $ExePath $sessionId
 }
 
 function Get-DshMain($Rows) {
@@ -65,7 +59,7 @@ try {
         throw 'CLOSE_REFUSED'
       }
       $deadline = [DateTime]::UtcNow.AddSeconds(18)
-      while (@(Get-DshProcesses).Count) {
+      while (@(Get-DshProcesses $deadline).Count) {
         if ([DateTime]::UtcNow -ge $deadline) { throw 'CLOSE_TIMEOUT' }
         Start-Sleep -Milliseconds 400
       }
@@ -86,7 +80,7 @@ try {
   $result.start = $main.StartTime.ToUniversalTime().Ticks.ToString()
   $deadline = [DateTime]::UtcNow.AddSeconds(80)
   do {
-    $rows = @(Get-DshProcesses)
+    $rows = @(Get-DshProcesses $deadline)
     $main = Get-DshMain $rows
     $result.dshProcCount = $rows.Count
     $result.mainWindowHandle = $main.MainWindowHandle.ToInt64()

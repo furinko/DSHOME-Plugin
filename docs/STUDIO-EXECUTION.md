@@ -40,7 +40,7 @@
 
 - `dshome_tasks` v1：`{name:'dshome_tasks', version:1, layout:'single', tables:{ ledgers:{ valueSchema: BoardLedgerSchema }}}`，表键 = `boardId`；仅保存治理台账，不保存 Board 正式数据副本、模型完整 transcript 或项目文件原文。
 - `dshome_task_drafts` v1 按 `sha256(content)` 保存不可变草稿。先写正文，再记录台账引用。彻底删除及其补偿会调用 `garbageCollectDrafts`，核对所有剩余台账的草稿修订和开放提案引用，删除后复查孤立正文是否消失。任务裁剪、重开归一化和归档本身不触发这项回收。
-- 工作台清单仍为 v1，删除墓碑可选 `tasksPending`。存储句柄按队列打开与关闭，损坏或版本未知返回 `UNAVAILABLE`，无法确认写入时返回 `UNCERTAIN`。详见 [Store 契约](../src/dshome/platform/studio/store/CONTRACT.md)。
+- 工作台清单仍为 v1。删除回执在任务待清理时保留 `tasksPending:true`，清理完成后移除该字段，兼容旧版的严格校验。存储句柄按队列打开与关闭，损坏或版本未知返回 `UNAVAILABLE`，无法确认写入时返回 `UNCERTAIN`。详见 [Store 契约](../src/dshome/platform/studio/store/CONTRACT.md)。
 
 ### 内核（`execution/kernel.mjs`）
 
@@ -156,12 +156,12 @@
 
 `npm run test:playbook-real-model` 调用 `scripts/playbook-real-model-gate.mjs`，会重启桌面并消耗模型额度。须显式设置 `ALLOW_REAL_MODEL_SMOKE=1`，否则以退出码 2 拒绝。结果输出到 `SMOKE_GATE_RESULT`，还可用 `SMOKE_OUT_JSON` 指定结果文件。
 
-- **桌面范围**　`scripts/desktop-cycle.ps1` 和 `scripts/lib/desktop-process.ps1` 只处理当前 Windows 会话、指定安装路径下可确认的单一 DSH 桌面进程树。独立的 `--profile headless` 命令行进程树按同一安装目录的完整 CLI 入口识别并排除。无法识别的第二个根进程仍会阻止重启。可用 `SMOKE_DESKTOP_EXE` 覆盖默认的 `D:\DeepSeekharness\DeepSeek Harness.exe`。再次操作前核对主进程 PID 和启动时间。关窗会使 DSH 隐藏到托盘。脚本向 Windows 重启管理器单独登记主进程，再核对受影响的应用只有该实例才请求正常退出。拒绝退出或请求返回后 18 秒内仍有目标进程即停止，不强杀。调试端口必须由该进程树在回环地址监听。失联只尝试重新连接已核实的实例。
+- **桌面范围**　`scripts/desktop-cycle.ps1` 和 `scripts/lib/desktop-process.ps1` 只处理当前 Windows 会话、指定安装路径下可确认的单一 DSH 桌面进程树。独立的 `--profile headless` 命令行进程树按同一安装目录的完整 CLI 入口识别并排除。无法识别的第二个根进程仍会阻止重启。可用 `SMOKE_DESKTOP_EXE` 覆盖默认的 `D:\DeepSeekharness\DeepSeek Harness.exe`。再次操作前核对主进程 PID 和启动时间。进程启动或退出时如遇路径缺失，则在当前步骤的期限内重新抓取完整快照。信息仍不全时拒绝继续。关窗会使 DSH 隐藏到托盘。脚本向 Windows 重启管理器单独登记主进程，再核对受影响的应用只有该实例才请求正常退出。拒绝退出或请求返回后 18 秒内仍有目标进程即停止，不强杀。调试端口必须由该进程树在回环地址监听。失联只尝试重新连接已核实的实例。
 - **活动检查与临时安装**　切换插件、重启和恢复前检查 `DSH_HOME` 下的 `storages/dshome_tasks.json`。存在 `queued/running/committing` 或台账不可读时停止操作。记录原工作台的修订、数据和定义摘要。不传 `SMOKE_INSTALL_SPEC` 时测试当前插件。指定临时构建目录时，先确认唯一的原插件本地链接并将 `originalSpec` 写入恢复文件，卸载前核对两端的规范路径和包名，安装前复核目标，再核实已安装目录。
 - **模型与制作**　默认使用制作区模型目录首项，也可成对指定 `SMOKE_PROVIDER` 和 `SMOKE_MODEL`。制作与执行共用经目录校验和预检的路线。模型通过 `start`、`poll`、`confirm` 创建独立测试台，最多代答 2 次。`SMOKE_MAKER_TIMEOUT_MS` 默认 600000，`SMOKE_MAKER_MAX_TOKENS` 默认 1500000。
 - **场景**　`SMOKE_SCENARIO` 默认为 `loop`，也可选 `linear` 或 `both`。模型生成表、视图、角色、模板及流程。脚本校验结构与分支，再按任务摘要 `stage.key` 逐项核对执行顺序。回环需依次完成起草、审核、返修、再审、定稿，产生两条审核记录并得 100 分。线性需完成起草、审核、归档，产生一条审核记录并得 88 分。两者都须只有一条定稿样稿。
 - **运行与重启**　从首阶段发起 `mode:'auto'`。脚本每 3 秒读取状态，等待流程自然结束且无在途任务和待审提案。`SMOKE_TIMEOUT_MS` 默认 900000，`SMOKE_MAX_TASKS` 默认 16。重启后核对数据未变、托管与自动批准均已关闭。再显式开启本台自动批准，以 `step` 单跑 `review`，不调用 `playbookDecide`。应只增加一个任务和一条审核记录，回环得分 140，线性得分 89。`SMOKE_RESTART_TIMEOUT_MS` 默认 300000。
-- **退出核验**　停止未完成的测试制作任务和测试台流程，按最新版本删除测试台。核对原请求的 `cleanup:'done'`、列表中无测试台、30 秒内磁盘台账消失，且基线工作台无变化。临时安装时先装回原插件并校验路径，再恢复普通桌面，核实主窗口存在、目标进程树无调试参数、临时调试端口均无监听。
+- **退出核验**　停止未完成的测试制作任务和测试台流程，按最新版本删除测试台。核对原请求的 `cleanup:'done'`、列表中无测试台、30 秒内磁盘台账消失，且基线工作台无变化。临时安装时先装回原插件，冷启动后校验路径、重新读取原工作台并比对摘要。最后恢复普通桌面，核实主窗口存在、目标进程树无调试参数、临时调试端口均无监听。
 
 ### 恢复被拦截时
 

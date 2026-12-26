@@ -134,7 +134,7 @@ export function createController(ports, options) {
           await tasks?.stopBoard(r.id);
         };
         try {
-          const outcome = await store.run(r, authorized, { beforeWrite, trackTasks: !!tasks });
+          const outcome = await store.run(r, authorized, { beforeWrite, hasTaskLedger: tasks?.hasLedger });
           if (outcome.purged) jobs.dropTarget(r.id);
           if (outcome.purged || wasPublished(outcome)) ops.dropTarget(r.id);
           return outcome;

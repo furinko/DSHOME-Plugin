@@ -1,3 +1,17 @@
+# Children appear and exit during startup. Retry an incomplete CIM snapshot
+# as a whole, within the caller's deadline. Never omit an unidentified row.
+function Read-DshProcesses([string]$ExePath, [int]$SessionId, [datetime]$Until, [scriptblock]$Query) {
+  while ($true) {
+    $rows = @(& $Query)
+    try { return @(Select-DshProcesses $rows $ExePath $SessionId) }
+    catch {
+      if ($_.Exception.Message -notin @('UNKNOWN_EXECUTABLE', 'UNKNOWN_PROCESS') -or
+          [DateTime]::UtcNow -ge $Until) { throw }
+      Start-Sleep -Milliseconds 250
+    }
+  }
+}
+
 # These checks operate on a snapshot. They never signal a process.
 function Select-DshProcesses($Rows, [string]$ExePath, [int]$SessionId) {
   $byId = @{}

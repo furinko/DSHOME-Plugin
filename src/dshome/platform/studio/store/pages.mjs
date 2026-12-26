@@ -305,9 +305,13 @@ export async function transaction(facility, authorized, run, options = {}) {
         await putVerified(target, key, value);
       },
       purges: () => head.purges ?? [],
-      async markTasks(ids, tasksPending) {
-        const purges = session.purges().map(tomb => ids.has(tomb.id) && tomb.tasksPending !== tasksPending
-          ? { ...tomb, tasksPending } : tomb);
+      async markTasks(ids, pending) {
+        const purges = session.purges().map(tomb => {
+          if (!ids.has(tomb.id) || tomb.tasksPending === (pending || undefined)) return tomb;
+          // A settled v1 receipt must omit this key. Older readers are strict.
+          const { tasksPending, ...receipt } = tomb;
+          return pending ? { ...receipt, tasksPending: true } : receipt;
+        });
         if (purges.every((tomb, i) => tomb === head.purges[i])) return;
         const next = { ...head, purges };
         guardJson(next, 8 * MIB);

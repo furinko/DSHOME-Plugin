@@ -54,7 +54,16 @@ foreach ($unknown in @($cli.CommandLine.Replace('headless', 'desktop'), $cli.Com
   $other.CommandLine = $unknown
   Assert-Refused AMBIGUOUS_TREE { Find-DshRoot @(Select-DshProcesses @($root, $other) $exe 7) }
 }
-Assert-Refused UNKNOWN_EXECUTABLE { Select-DshProcesses @((New-DshFixture 14 1 7 $null)) $exe 7 }
+$incomplete = New-DshFixture 14 1 7 $null
+Assert-Refused UNKNOWN_EXECUTABLE { Read-DshProcesses $exe 7 ([DateTime]::MinValue) { $root; $incomplete } }
+$snapshots = [Collections.Queue]::new()
+$snapshots.Enqueue(@($root, $incomplete))
+$snapshots.Enqueue(@($incomplete))
+$snapshots.Enqueue(@($root, $child))
+$stable = @(Read-DshProcesses $exe 7 ([DateTime]::UtcNow.AddSeconds(5)) { $snapshots.Dequeue() })
+if ($snapshots.Count -or $stable.Count -ne 2 -or (Find-DshRoot $stable).ProcessId -ne 10) {
+  throw 'Incomplete snapshots must be discarded in full'
+}
 Assert-Refused AMBIGUOUS_TREE { Find-DshRoot @($root, (New-DshFixture 14 1)) }
 Assert-Refused INVALID_ANCESTRY { Select-DshProcesses @($root, (New-DshFixture 8 10)) $exe 7 }
 Assert-Refused INVALID_ANCESTRY { Select-DshProcesses @($root, (New-DshFixture 14 15), (New-DshFixture 15 14)) $exe 7 }

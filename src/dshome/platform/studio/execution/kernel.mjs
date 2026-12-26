@@ -1431,8 +1431,8 @@ export function createTaskKernel(deps = {}) {
       'taskList', 'taskGet', 'taskDraft', 'taskStart', 'taskResume', 'taskPause', 'taskCancel',
       'taskStopAll', 'taskEnable', 'taskDecide',
     ]),
-    run, revoke, dispose, stopBoard, purgeBoard,
-    releaseBoard,
+    run, revoke, dispose, stopBoard, purgeBoard, releaseBoard,
+    hasLedger: id => exclusive(async () => !!(await storage.readLedger(id))),
     onBoardStop(handler) {
       scheduler.stopHandlers.add(handler);
       return () => scheduler.stopHandlers.delete(handler);

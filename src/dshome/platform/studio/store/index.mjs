@@ -51,8 +51,8 @@ async function dispatch(request, entries, load, publish, session, { prepare, tra
       const purged = { id: tomb.id, revision: tomb.revision, updatedAt: tomb.updatedAt };
       if (action === 'receipt') return { board: null, purged,
         cleanup: tomb.tasksPending || session.cleanupPending(tomb.id) ? 'pending' : 'done' };
-      // Explicit replay upgrades a pre-journal purge without scanning old ledgers on startup.
-      if (trackTasks && !prepare && tomb.tasksPending === undefined) await session.markTasks(new Set([tomb.id]), true);
+      // Only a verified cleanup may clear a pending marker.
+      if (!prepare && !tomb.tasksPending) await session.markTasks(new Set([tomb.id]), trackTasks);
       return { purged };
     }
     if (action === 'receipt') return null;
@@ -134,7 +134,7 @@ export function createStore(facility) {
   }
   return {
     signal: life.signal,
-    async run(input, authorized = () => true, { beforeWrite, trackTasks } = {}) {
+    async run(input, authorized = () => true, { beforeWrite, hasTaskLedger } = {}) {
       const active = guard(authorized);
       check(active(), '操作已取消或授权失效。', 'DENIED');
       check(facility && typeof facility.open === 'function', '当前环境缺少工作台存储服务。', 'UNAVAILABLE');
@@ -145,7 +145,7 @@ export function createStore(facility) {
       if (!queues.has(facility)) queues.set(facility, { tail, lifecycle: new Map() });
       const { lifecycle } = queues.get(facility);
       const claim = {};
-      function attempt(prepare) {
+      function attempt(prepare, trackTasks = false) {
         return enqueue(active, isWrite && !prepare, async (entries, load, publish, session) => {
           // A draining task can read this board or try to commit. Reject a
           // competing write immediately so it can finish without a lock cycle.
@@ -167,7 +167,10 @@ export function createStore(facility) {
         const replay = await attempt(true);
         if (replay && request.action === 'archive') return replay;
         if (!replay) await beforeWrite();
-        return attempt(false);
+        // Settled v1 and pre-journal receipts share a shape. Probe only on
+        // replay, outside the Store queue. Only a confirmed absence skips cleanup.
+        const trackTasks = hasTaskLedger && (!replay || await hasTaskLedger(request.id).catch(() => true));
+        return attempt(false, trackTasks);
       }
       const task = commit();
       const release = () => lifecycle.delete(request.id);

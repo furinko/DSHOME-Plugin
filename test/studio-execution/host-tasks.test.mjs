@@ -336,7 +336,29 @@ test('stale or conflicting purge requests leave live work alone and a failed pub
   assert.notEqual(restarted.task.id, task.id);
 });
 
-test('explicit replay upgrades a legacy purge receipt and journals failed task cleanup', async t => {
+test('settled purges preserve the strict v1 receipt shape and replay without writes', async t => {
+  const { run, board, facility } = await createHostHarness(t);
+  const command = { action: 'purge', id: board.id, expectedRevision: 1, requestId: 'v1', confirm: true };
+  const result = await run(command);
+  const tomb = () => facility.domains.get('dshome_studio').get('owner').purges[0];
+  const expected = ['digest', 'id', 'requestId', 'revision', 'updatedAt'];
+  assert.deepEqual(Object.keys(tomb()).sort(), expected);
+  const settled = facility.log.length;
+  assert.deepEqual(await run(command), result);
+  assert.equal(facility.log.length, settled);
+
+  // A preview build kept a false marker. Only replay of the matching
+  // command may normalize this receipt, never a read or a conflicting ID.
+  tomb().tasksPending = false;
+  assert.equal((await run({ action: 'receipt', requestId: 'v1' })).cleanup, 'done');
+  await assert.rejects(run({ ...command, expectedRevision: 2 }), { code: 'STALE' });
+  assert.equal(facility.log.length, settled);
+  assert.deepEqual(await run(command), result);
+  assert.deepEqual(Object.keys(tomb()).sort(), expected);
+  assert.equal(facility.log.length, settled + 1);
+});
+
+for (const fault of ['open', 'delete']) test(`legacy purge replay journals task cleanup on ${fault} failure`, async t => {
   const { run, board, facility } = await createHostHarness(t, { runTask: draftOnlyRunner() });
   const { task } = await run(startRequest(board.id, 1));
   await waitTask({ run }, board.id, task.id, item => item.status === 'completed');
@@ -347,9 +369,16 @@ test('explicit replay upgrades a legacy purge receipt and journals failed task c
   await legacy.close();
   await run({ action: 'list' });
   assert.ok(await readLedger(facility, board.id), 'legacy tombstones are not scanned for tasks');
-  facility.hooks.beforeDelete = name => { if (name === 'dshome_tasks') throw Error('offline'); };
+  const open = facility.open;
+  if (fault === 'open') {
+    facility.open = spec => {
+      if (spec.name === 'dshome_tasks') throw Error('offline');
+      return open(spec);
+    };
+  } else facility.hooks.beforeDelete = name => { if (name === 'dshome_tasks') throw Error('offline'); };
   await assert.rejects(run(command), { code: 'UNCERTAIN' });
   assert.equal((await run(receipt)).cleanup, 'pending');
+  facility.open = open;
   delete facility.hooks.beforeDelete;
   await run({ action: 'list' });
   assert.equal((await run(receipt)).cleanup, 'done');
@@ -382,8 +411,8 @@ for (const [step, hook, hit] of [
   ['page acknowledgement', 'beforePut', (name, head) => name === 'dshome_studio' && !head.garbage && head.purges[0].tasksPending],
   ['ledger', 'beforeDelete', name => name === 'dshome_tasks'],
   ['draft', 'beforeDelete', name => name === 'dshome_task_drafts'],
-  ['task acknowledgement', 'beforePut', (name, head) => name === 'dshome_studio' && head.purges[0].tasksPending === false],
-  ['lost final reply', 'afterPut', (name, head) => name === 'dshome_studio' && head.purges[0].tasksPending === false],
+  ['task acknowledgement', 'beforePut', (name, head) => name === 'dshome_studio' && !Object.hasOwn(head.purges[0], 'tasksPending')],
+  ['lost final reply', 'afterPut', (name, head) => name === 'dshome_studio' && !Object.hasOwn(head.purges[0], 'tasksPending')],
 ]) test(`purge recovery after interruption at ${step} retains cross-board drafts after restart`, async t => {
   const { host, board, facility, run } = await createHostHarness(t, { runTask: draftOnlyRunner() });
   const seed = createStore(facility);
