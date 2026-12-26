@@ -102,17 +102,13 @@ test('drawer pure helpers normalize selections, sort cards pending-first and per
 });
 
 test('host slot helpers compute embedded phase per official rules and render embedded conversation.content factory with fixed chat view', () => {
-  assert.equal(computeWhaleEmbeddedPhase({ blank: true, openState: 'loading' }, { activeTargets: new Set() }, undefined).phase, 'settling');
-  assert.equal(computeWhaleEmbeddedPhase({ blank: false, openState: 'open' }, { activeTargets: new Set() }).phase, 'active');
-  assert.equal(computeWhaleEmbeddedPhase({ blank: true, openState: 'open' }, { activeTargets: new Set() }, true).phase, 'hero');
+  assert.deepEqual(computeWhaleEmbeddedPhase(), { phase: 'active', hero: false });
+  assert.deepEqual(computeWhaleEmbeddedPhase({ blank: true, openState: 'open' }, { activeTargets: new Set() }, true), { phase: 'active', hero: false }, 'embedded never uses hero landing that disables composer');
 
   const comps = createWhaleHostSlotComponents();
   const factoryCalls = [];
   const tree = comps.WhaleConversationSlotPanel({
     sessionId: 's1',
-    useSession: sel => sel({ blank: false, openState: 'open' }),
-    useConversation: sel => sel({ activeTargets: new Set() }),
-    useSessions: sel => sel({ byId: { s1: { blank: false } } }),
     renderFactorySlot: (...args) => { factoryCalls.push(args); return { kind: 'factory' }; },
     onWorkspaceSelected: () => {},
   });
@@ -121,6 +117,7 @@ test('host slot helpers compute embedded phase per official rules and render emb
   assert.equal(factoryCalls[0][0], 'conversation.content');
   assert.equal(factoryCalls[0][1].variant, 'embedded');
   assert.equal(factoryCalls[0][1].phase, 'active');
+  assert.equal(factoryCalls[0][1].hero, false);
   const localSlots = factoryCalls[0][2].slots;
   assert.equal(localSlots.views, comps.FixedChatConversationView);
 

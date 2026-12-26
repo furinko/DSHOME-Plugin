@@ -1,4 +1,4 @@
-# 鲸鱼助手（宿主完整会话版：右侧并排抽屉 + 官方会话界面内嵌）
+（固定使用活跃对话相位与 docked 输入条，不走主会话 hero 落地页/选工作区行，避免空白新会话输入框被官方  规则禁用）# 鲸鱼助手（宿主完整会话版：右侧并排抽屉 + 官方会话界面内嵌）
 
 适用版本：DSH `0.3.0-rc.5` 起（`main` 最新架构）。本文说明宿主真会话架构下的鲸鱼助手能力边界、权限与安全模型、工作台布局与视图导航约定、构建位置与验证状态。鲸鱼助手是跨工作台的通用协作入口，不依赖特定领域或特定表结构。
 
@@ -10,7 +10,7 @@
 - 界面内嵌：抽屉内不重画聊天气泡，而是复用宿主官方会话组件：
   - 客户端在 `'main'` 槽位注册声明专属子槽位 `whale.assistant.session`（`scope:'session'`），把 `SessionProvider`、`renderSlot`、`ctx.sessions` 与 `uiWorkspace.openSession` 经 `hostBridge` 透传给抽屉。
   - 抽屉用 `ctx.sessions.retain(sessionId, { source:'gateway' })` 取得 `SessionReference`，以 `<SessionProvider session={ref}>` 包裹 `renderSlot('whale.assistant.session')`。
-  - 子槽位组件（`studio/client/assistant-host.mjs`）照宿主 `ui-subagent` 的官方嵌入范式调用 `renderFactorySlot('conversation.content', { variant:'embedded', phase, hero, onWorkspaceSelected }, { slots:{ views: FixedChatConversationView } })`；`FixedChatConversationView` 固定渲染 `conversation.session` 的 `chat` 视图。
+  - 子槽位组件（`studio/client/assistant-host.mjs`）照宿主 `ui-subagent` 的官方嵌入范式调用 `renderFactorySlot('conversation.content', { variant:'embedded', phase:'active', hero:false, onWorkspaceSelected }, { slots:{ views: FixedChatConversationView } })`（固定用活跃对话相位与底部 docked 输入条，不走主会话 hero 落地页/选工作区行，避免空白新会话触发官方 `hero && chipTitle === undefined` 的 inert 输入框规则）；`FixedChatConversationView` 固定渲染 `conversation.session` 的 `chat` 视图。
   - 因此聊天流、工具调用卡、Markdown/diff 渲染、自动滚动与回到底部按钮全部由宿主官方组件负责；输入区由官方 `conversation.composer` 链与 `conversation.composer.bar` 负责——模型选择器、权限档选择器、计划模式开关、停止/排队/插话、附件以及**审批卡/提问卡接管输入框**均原生生效，不走自写瀑布监听，无审批竞态。
 
 ## 2. 能力范围与安全边界
