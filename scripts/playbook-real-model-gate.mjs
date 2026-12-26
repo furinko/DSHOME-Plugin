@@ -482,7 +482,7 @@ try {
   const items1 = boardAfter1.data.items ?? [];
   const reviews1 = boardAfter1.data.reviews ?? [];
   Object.assign(checkpoints, {
-    phase1CleanStopNoError: st1.error === null && st1.pipelineActive === false && st1.loopPause === null && st1.mode === 'step',
+    phase1CleanStopNoError: st1.error === null && st1.pipelineActive === false && st1.loopPause === null && st1.mode === 'auto',
     phase1OneItemWritten: items1.length === 1,
     phase1RevisedBodyAndVerdict: items1.length === 1 && String(items1[0].body).includes('返修') && items1[0].verdict === '已返修',
     phase1BranchToFinishScore: items1.length === 1 && Number(items1[0].score) >= 85 && items1[0].status === '定稿',
