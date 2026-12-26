@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
 import { createAssistantManager, buildAssistantSystemPrompt, buildBoardDigest, defaultSessionTarget } from '../../src/dshome/platform/studio/host/assistant.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
@@ -423,18 +426,15 @@ test('defaultSessionTarget prefers explicit cwd, then host first workspaceId, th
   assert.deepEqual(wsSc.calls.create[1], { agentPreset: 'standard', cwd: 'D:/custom-dir' });
 });
 
-test('whale assistant creates and reuses its own dedicated workspace instead of joining unrelated first workspace', async t => {
+test('whale assistant creates and reuses its own dedicated workspace on real disk without fs sandbox dependency', async t => {
+  const tmpBase = await mkdtemp(join(tmpdir(), 'whale-ws-unit-'));
   const registry = new Map();
-  const creates = [], writes = [];
-  const envFs = {
-    resolve: async p => ({ path: p }),
-    writeText: async (target, content) => { writes.push({ path: target.path, content }); return { version: 1 }; },
-  };
+  const creates = [];
   const wsRegistry = {
     list: () => [{ id: 'ws-other-project', path: 'D:/unrelated-code-repo' }],
     resolveByPath: async p => registry.get(p) ?? null,
     create: async (p, title) => {
-      const ws = { id: 'ws-whale-dedicated-1', path: p.replace(/\//g, '/'), title };
+      const ws = { id: 'ws-whale-dedicated-1', path: p, title };
       creates.push({ p, title });
       registry.set(p, ws);
       return ws;
@@ -448,46 +448,81 @@ test('whale assistant creates and reuses its own dedicated workspace instead of 
   const board = await seedBoard(store, novelDef(), seedData());
   const hostCtx = {
     get: name => {
-      if (name === 'fs') return envFs;
+      if (name === 'fs') return { resolve: async () => { throw new Error('fs sandbox must not be called'); }, writeText: async () => { throw new Error('FS_SANDBOX_DENIED'); } };
       if (name === 'workspaceRegistry') return wsRegistry;
       return null;
     },
   };
-  const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null });
+  const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null, workspaceBaseDir: tmpBase });
   const peer = new AbortController().signal;
   const access = { peer, owner: () => true, authorized: () => !peer.aborted };
-  t.after(async () => { await manager.dispose(); await store.close(); });
+  t.after(async () => { await manager.dispose(); await store.close(); await rm(tmpBase, { recursive: true, force: true }); });
 
   const o1 = await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
   const o2 = await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
   assert.notEqual(o1.sessionId, o2.sessionId);
-  assert.equal(creates.length, 1, 'dedicated workspace created once and reused for subsequent sessions');
+  assert.equal(creates.length, 1, 'dedicated workspace resolved once and reused via resolveByPath');
   assert.equal(creates[0].title, '鲸鱼助手工作区');
-  assert.ok(creates[0].p.endsWith('/whale-assistant-workspace'));
+  assert.ok(creates[0].p.replace(/\\/g, '/').endsWith('/whale-assistant-workspace'));
+  assert.equal(o1.workspaceTitle, '鲸鱼助手工作区');
+  assert.equal(o1.workspaceCwd, creates[0].p);
+  assert.equal('workspaceSetupError' in o1, false);
+  assert.equal(o1.boardDigest.name, board.name);
   assert.equal(sc.calls.create.length, 2);
-  for (const c of sc.calls.create) assert.deepEqual(c, { agentPreset: 'standard', workspaceId: 'ws-whale-dedicated-1' }, 'whale sessions never join unrelated first project workspace');
-  assert.equal(writes.length >= 1, true);
-  assert.ok(writes[0].path.endsWith('/whale-assistant-workspace/README.md'));
+  for (const c of sc.calls.create) assert.deepEqual(c, { agentPreset: 'standard', workspaceId: 'ws-whale-dedicated-1' }, 'whale sessions join dedicated workspaceId, never unrelated first project workspace');
+
+  const readmePath = join(creates[0].p, 'README.md');
+  const readmeText = await readFile(readmePath, 'utf8');
+  assert.ok(readmeText.includes('鲸鱼助手工作区'));
+  await writeFile(readmePath, 'USER CUSTOM README - DO NOT OVERWRITE', 'utf8');
+  await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
+  assert.equal(await readFile(readmePath, 'utf8'), 'USER CUSTOM README - DO NOT OVERWRITE', 'README written with wx flag never clobbers existing file');
+  assert.deepEqual(sc.calls.create[2], { agentPreset: 'standard', workspaceId: 'ws-whale-dedicated-1' });
 });
 
-test('dedicated workspace write failure degrades gracefully to cwd fallback without blocking session creation', async t => {
+test('dedicated workspace mkdir failure degrades gracefully to cwd fallback with workspaceSetupError surfaced', async t => {
+  const tmpBase = await mkdtemp(join(tmpdir(), 'whale-ws-fail-'));
   const sc = fakeSessionController();
   const store = createStore(taskMemory());
-  const hostCtx = {
-    get: name => {
-      if (name === 'fs') return { resolve: async p => ({ path: p }), writeText: async () => { throw new Error('simulated fs failure'); } };
-      if (name === 'workspaceRegistry') return { list: () => [{ id: 'ws-other', path: 'D:/other' }], create: async () => { throw new Error('unused'); } };
-      return null;
-    },
+  const wsRegistry = { list: () => [{ id: 'ws-other', path: 'D:/other' }], create: async () => { throw new Error('must not create ws when mkdir failed'); } };
+  const hostCtx = { get: name => (name === 'workspaceRegistry' ? wsRegistry : null) };
+  const workspaceFs = {
+    mkdir: async () => { throw Object.assign(new Error('simulated mkdir denied'), { code: 'EACCES' }); },
+    writeFile: async () => { throw new Error('unreachable'); },
   };
-  const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null });
+  const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null, workspaceBaseDir: tmpBase, workspaceFs });
   const peer = new AbortController().signal;
   const access = { peer, owner: () => true, authorized: () => !peer.aborted };
-  t.after(async () => { await manager.dispose(); await store.close(); });
+  t.after(async () => { await manager.dispose(); await store.close(); await rm(tmpBase, { recursive: true, force: true }); });
   const opened = await manager.run({ action: 'assistantOpen', boardId: '' }, access);
   assert.equal(opened.hostSession, true);
+  assert.equal(opened.workspaceTitle, null);
+  assert.equal(typeof opened.workspaceSetupError, 'string');
+  assert.ok(opened.workspaceSetupError.includes('EACCES') && opened.workspaceSetupError.includes('simulated mkdir denied'), opened.workspaceSetupError);
   assert.equal(sc.calls.create.length, 1);
   assert.equal(sc.calls.create[0].agentPreset, 'standard');
+  assert.equal(typeof sc.calls.create[0].cwd, 'string');
+  assert.equal('workspaceId' in sc.calls.create[0], false);
+});
+
+test('dedicated workspace registry failure also degrades to cwd fallback with error surfaced', async t => {
+  const tmpBase = await mkdtemp(join(tmpdir(), 'whale-ws-regfail-'));
+  const sc = fakeSessionController();
+  const store = createStore(taskMemory());
+  const wsRegistry = {
+    resolveByPath: async () => { throw new Error('resolveByPath boom'); },
+    create: async () => { throw new Error('registry create boom'); },
+  };
+  const hostCtx = { get: name => (name === 'workspaceRegistry' ? wsRegistry : null) };
+  const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null, workspaceBaseDir: tmpBase });
+  const peer = new AbortController().signal;
+  const access = { peer, owner: () => true, authorized: () => !peer.aborted };
+  t.after(async () => { await manager.dispose(); await store.close(); await rm(tmpBase, { recursive: true, force: true }); });
+  const opened = await manager.run({ action: 'assistantOpen', boardId: '' }, access);
+  assert.equal(opened.hostSession, true);
+  assert.equal(opened.workspaceTitle, null);
+  assert.ok(String(opened.workspaceSetupError).includes('registry create boom'));
+  assert.equal('workspaceId' in sc.calls.create[0], false);
 });
 
 test('assistantGet refreshes live boardDigest so prompt section reflects external edits and row counts; collaboration cognition present', async t => {

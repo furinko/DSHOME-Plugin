@@ -117,6 +117,11 @@ const illicit = await mutant('illicit', {
   'src/dshome/platform/studio/maker/index.mjs': "import 'node:child_process';\n",
 });
 await assert.rejects(assemble(illicit), /未授权的 Studio 外部依赖：node:child_process/);
+const hostFsNonAssistant = await mutant('hostfs-non-assistant', {
+  'src/dshome/entry/host.mjs': "import '../platform/studio/host/preflight.mjs';\n",
+  'src/dshome/platform/studio/host/preflight.mjs': "import 'node:fs/promises';\n",
+});
+await assert.rejects(assemble(hostFsNonAssistant), /未授权的 Studio 外部依赖：node:fs/);
 const stages = await mutant('stages', {
   'src/dshome/entry/host.mjs': "import '../platform/studio/agent/stages.mjs';\n",
   'src/dshome/platform/studio/agent/stages.mjs': "import 'node:crypto';\n",

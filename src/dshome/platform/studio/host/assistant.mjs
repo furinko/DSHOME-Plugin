@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { domainError, safeMessage, concealPaths, DOMAIN_CODES } from './assistant-core.mjs';
 import { buildAssistantTools, publicCard } from './assistant-tools.mjs';
 
@@ -93,6 +95,7 @@ export function buildAssistantSystemPrompt(session) {
     recentConfirmCards: recentCards,
     knownBoards: (session.knownBoards ?? []).slice(0, 20),
     workspaceCwd: session.sessionCwd ?? null,
+    workspaceTitle: session.workspaceTitle ?? null,
   });
   const notes = (session.systemNotes ?? []).slice(-6);
   return [
@@ -179,6 +182,9 @@ export function createAssistantManager(deps, options = {}) {
       context: { selected: { ...(s.context?.selected ?? {}) } },
       lastKnownBoard: s.lastKnownBoard ? { ...s.lastKnownBoard } : null,
       boardDigest: s.boardDigest ?? null,
+      workspaceTitle: s.workspaceTitle ?? null,
+      workspaceCwd: s.sessionCwd ?? null,
+      ...(s.workspaceSetupError ? { workspaceSetupError: s.workspaceSetupError } : {}),
       createdAt: s.createdAt, updatedAt: s.updatedAt,
       ...extra,
     };
@@ -422,49 +428,71 @@ export function createAssistantManager(deps, options = {}) {
       peer: peer ?? null, owner: owner ?? (() => true), context: sanitizeContext(context),
       status: 'idle', closed: false, seq: 0,
       items: [], cards: new Map(), drafts: new Map(), designDrafts: new Map(), dataDrafts: new Map(),
-      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, toolMap: null,
+      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, workspaceSetupError: null, toolMap: null,
       removePromptSection: null, sectionAgentCtx: null, removePeerListener: null,
       createdAt: now(), updatedAt: now(),
       trimItems() { if (this.items.length > 100) this.items.splice(0, this.items.length - 100); },
     };
   }
 
-  async function createDedicatedWorkspace() {
-    const fsSvc = safeGetService(hostCtx, 'fs');
-    const wsRegistry = safeGetService(hostCtx, 'workspaceRegistry');
-    if (!fsSvc || typeof fsSvc.resolve !== 'function' || typeof fsSvc.writeText !== 'function'
-      || !wsRegistry || typeof wsRegistry.create !== 'function') return null;
+  function dedicatedWorkspaceDir() {
+    if (typeof options.workspaceBaseDir === 'string' && options.workspaceBaseDir.trim()) {
+      return join(options.workspaceBaseDir.trim(), 'whale-assistant-workspace');
+    }
     const env = globalThis.process?.env ?? {};
     const baseHome = (typeof env.DSH_HOME === 'string' && env.DSH_HOME.trim())
-      || (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim() ? env.USERPROFILE.trim() + '/.dsh' : '')
-      || (typeof env.HOME === 'string' && env.HOME.trim() ? env.HOME.trim() + '/.dsh' : '');
+      || (typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim() ? join(env.USERPROFILE.trim(), '.dsh') : '')
+      || (typeof env.HOME === 'string' && env.HOME.trim() ? join(env.HOME.trim(), '.dsh') : '');
     if (!baseHome) return null;
-    const dirPath = baseHome.replace(/[\\/]+$/, '') + '/whale-assistant-workspace';
-    await fsSvc.writeText(
-      await fsSvc.resolve(dirPath + '/README.md'),
-      '# 鲸鱼助手工作区\n\n本目录由鲸鱼工作台插件创建，作为「鲸鱼助手」宿主会话的专属默认工作目录与独立工作区分组。中间笔记、拆书提炼与脚本默认按主题放在此目录的子文件夹中。\n',
-    );
-    let ws = null;
-    if (typeof wsRegistry.resolveByPath === 'function') {
-      try { ws = await wsRegistry.resolveByPath(dirPath); } catch { ws = null; }
+    return join(baseHome, 'whale-assistant-workspace');
+  }
+
+  async function createDedicatedWorkspace() {
+    const wsRegistry = safeGetService(hostCtx, 'workspaceRegistry');
+    if (!wsRegistry || typeof wsRegistry.create !== 'function') {
+      return { error: '宿主 workspaceRegistry 服务不可用。' };
     }
-    if (!ws) ws = await wsRegistry.create(dirPath, WHALE_WORKSPACE_TITLE);
-    if (!ws || !ws.id) return null;
-    return { workspaceId: ws.id, cwd: typeof ws.path === 'string' && ws.path ? ws.path : dirPath, workspaceTitle: WHALE_WORKSPACE_TITLE };
+    const dirPath = dedicatedWorkspaceDir();
+    if (!dirPath) return { error: '无法解析专属工作区父目录（DSH_HOME/用户目录未设置）。' };
+    const fsOps = options.workspaceFs ?? { mkdir, writeFile };
+    try {
+      await fsOps.mkdir(dirPath, { recursive: true });
+      try {
+        await fsOps.writeFile(join(dirPath, 'README.md'),
+          '# 鲸鱼助手工作区\n\n本目录由鲸鱼工作台插件创建，作为「鲸鱼助手」宿主会话的专属默认工作目录与独立工作区分组。中间笔记、拆书提炼与脚本默认按主题放在此目录的子文件夹中。\n',
+          { flag: 'wx', encoding: 'utf8' });
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+      }
+      let ws = null;
+      if (typeof wsRegistry.resolveByPath === 'function') {
+        try { ws = await wsRegistry.resolveByPath(dirPath); } catch { ws = null; }
+      }
+      if (!ws) ws = await wsRegistry.create(dirPath, WHALE_WORKSPACE_TITLE);
+      if (!ws || !ws.id) return { error: 'workspaceRegistry 未返回有效工作区 id。' };
+      return {
+        workspaceId: ws.id,
+        cwd: typeof ws.path === 'string' && ws.path ? ws.path : dirPath,
+        workspaceTitle: typeof ws.title === 'string' && ws.title ? ws.title : WHALE_WORKSPACE_TITLE,
+      };
+    } catch (err) {
+      const code = typeof err?.code === 'string' && err.code ? err.code + ': ' : '';
+      return { error: concealPaths(code + String(err?.message || err || '未知错误'), 240) };
+    }
   }
 
   async function createHostSession(r) {
     const sc = getSessionController();
     if (sc && typeof sc.create === 'function') {
-      let target = null, meta = { cwd: null, workspaceTitle: null };
+      let target = null, meta = { cwd: null, workspaceTitle: null, workspaceSetupError: null };
       if (!(typeof r.cwd === 'string' && r.cwd.trim())) {
-        try {
-          const dedicated = await createDedicatedWorkspace();
-          if (dedicated) {
-            target = { workspaceId: dedicated.workspaceId };
-            meta = { cwd: dedicated.cwd, workspaceTitle: dedicated.workspaceTitle };
-          }
-        } catch { target = null; }
+        const dedicated = await createDedicatedWorkspace();
+        if (dedicated?.workspaceId) {
+          target = { workspaceId: dedicated.workspaceId };
+          meta = { cwd: dedicated.cwd, workspaceTitle: dedicated.workspaceTitle, workspaceSetupError: null };
+        } else {
+          meta.workspaceSetupError = dedicated?.error ?? '专属工作区不可用。';
+        }
       }
       if (!target) {
         if (typeof r.cwd === 'string' && r.cwd.trim()) meta.cwd = r.cwd.trim();
@@ -473,19 +501,27 @@ export function createAssistantManager(deps, options = {}) {
       try {
         const out = await sc.create({ agentPreset: 'standard', ...target });
         if (out?.sessionId && typeof out.sessionId === 'string') return { sessionId: out.sessionId, ...meta };
-      } catch {}
+      } catch (err) {
+        if (!meta.workspaceSetupError) {
+          meta.workspaceSetupError = concealPaths(String(err?.message || err || '按工作区创建会话失败'), 240);
+        }
+      }
       try {
         const fallbackCwd = target.cwd || meta.cwd || procCwdSafe();
         const out = await sc.create({ agentPreset: 'standard', ...(fallbackCwd ? { cwd: fallbackCwd } : {}) });
-        if (out?.sessionId && typeof out.sessionId === 'string') return { sessionId: out.sessionId, cwd: fallbackCwd ?? meta.cwd, workspaceTitle: meta.workspaceTitle };
+        if (out?.sessionId && typeof out.sessionId === 'string') {
+          return { sessionId: out.sessionId, cwd: fallbackCwd ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError ?? '宿主未接受按专属工作区创建会话，已回退到目录模式。' };
+        }
       } catch {}
       try {
         const out = await sc.create(defaultSessionTarget({}, [], procCwdSafe()));
-        if (out?.sessionId && typeof out.sessionId === 'string') return { sessionId: out.sessionId, cwd: meta.cwd, workspaceTitle: meta.workspaceTitle };
+        if (out?.sessionId && typeof out.sessionId === 'string') {
+          return { sessionId: out.sessionId, cwd: procCwdSafe() ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError ?? '宿主未接受专属工作区会话，已回退到进程目录。' };
+        }
       } catch {}
       throw domainError('UNAVAILABLE', '宿主会话创建失败，请检查默认 Agent 预设与模型服务配置。');
     }
-    return { sessionId: `whale-local-${String(idFactory()).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)}`, cwd: null, workspaceTitle: null };
+    return { sessionId: 'whale-local-' + String(idFactory()).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32), cwd: null, workspaceTitle: null, workspaceSetupError: null };
   }
 
   async function refreshBoardCache(s, access) {
@@ -533,6 +569,7 @@ export function createAssistantManager(deps, options = {}) {
         });
         s.sessionCwd = createdHost.cwd ?? null;
         s.workspaceTitle = createdHost.workspaceTitle ?? null;
+        s.workspaceSetupError = createdHost.workspaceSetupError ?? null;
         sessions.set(s.sessionId, s);
       }
       if (!s.removePeerListener && s.peer && typeof s.peer.addEventListener === 'function') {

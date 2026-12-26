@@ -62,7 +62,8 @@ async function bundle(source, face, pluginVersion) {
       const allowed = client ? ['client', 'views', 'editor', 'canvas', 'scenarios'] : ['host', 'agent', 'maker', 'sources', 'store', 'execution'];
       if (!shared && !allowed.includes(area) && !(area === 'binding' && file === face)) throw Error(`未授权的 ${face} 输入：${input}`);
       const builtins = client || shared || area === 'binding' ? [] : area === 'sources' ?
-        ['node:crypto', 'node:fs', 'node:fs/promises', 'node:path', 'node:zlib'] : ['node:crypto'];
+        ['node:crypto', 'node:fs', 'node:fs/promises', 'node:path', 'node:zlib'] :
+        (area === 'host' && file === 'assistant') ? ['node:crypto', 'node:fs/promises', 'node:path'] : ['node:crypto'];
       for (const edge of result.metafile.inputs[input].imports) {
         if (edge.external && !builtins.includes(edge.path)) {
           throw Error(`未授权的 Studio 外部依赖：${edge.path}`);
