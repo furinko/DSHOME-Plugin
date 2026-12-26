@@ -420,3 +420,54 @@ test('PlaybookPanel dirty 锁定：未保存时禁运行/托管/批准（含 run
   await settleUntil(runtime, () => calls.some(c => c.action === 'playbookDecide' && c.decision === 'reject'), 'reject decide allowed while dirty');
   assert.equal(runtime.inputs().length, 0);
 });
+
+test('PlaybookPanel 自动批准开关与 stale_closed 解决框：开关 RPC、aria-pressed 状态、失效关闭提示与一键重跑/关闭', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const pb = basePbState();
+  pb.autoApprove = false;
+  pb.stages[0] = { ...pb.stages[0], state: 'done', taskStatus: 'completed', canRun: true, pendingItems: [], pendingProposals: 0 };
+  const calls = [];
+  const api = {
+    t: (_k, fb) => fb,
+    async studio(req) {
+      calls.push(structuredClone(req));
+      if (req.action === 'playbookStatus') return structuredClone(pb);
+      if (req.action === 'playbookAutoApprove') {
+        pb.autoApprove = req.enabled === true;
+        return { ...structuredClone(pb), lastAction: { outcome: pb.autoApprove ? 'auto_approve_on' : 'auto_approve_off', message: 'ok' } };
+      }
+      if (req.action === 'playbookDecide') {
+        return { ...structuredClone(pb), stages: pb.stages.map(s => s.key === 's2' ? { ...s, canRun: true } : s), lastAction: { outcome: 'stale_closed', approvedCount: 0, staleClosedCount: 1, message: '所选提案基于旧版本已无法直接落表，已关闭 1 项失效提案。本阶段已解锁，请点击「按最新版本重新生成本阶段」。' } };
+      }
+      if (req.action === 'playbookRun') return { ...structuredClone(pb), lastAction: { outcome: 'started', message: '已发起' } };
+      return structuredClone(pb);
+    },
+  };
+  const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
+  runtime.mount(runtime.h(Panel, { api, board: { id: 'b-aa', revision: 3 }, selected: {}, locale: 'zh' }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-auto-approve'] === 'true')), 'autoApprove toggle rendered');
+  const tg0 = runtime.find(n => n.props?.['data-playbook-auto-approve'] === 'true');
+  assert.equal(tg0.props['aria-pressed'], false);
+  assert.match(runtime.text(), /自动批准提案：关/);
+
+  runtime.click(tg0);
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookAutoApprove' && c.enabled === true) && runtime.find(n => n.props?.['data-playbook-auto-approve'])?.props['aria-pressed'] === true, 'autoApprove toggled on');
+
+  // Trigger stale_closed via decideStage path (use needs_review state on s2 then click approve only).
+  runtime.click(runtime.find(n => n.props?.['data-playbook-stage'] === 's2'));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-approve-only'])), 's2 proposals shown');
+  runtime.click(runtime.find(n => n.props?.['data-playbook-approve-only']));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-stale-closed'] === 'true')), 'stale_closed action box rendered');
+  assert.match(runtime.text(), /本阶段已解锁/);
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-stale-dismiss'] === 'true'));
+  await settleUntil(runtime, () => !runtime.find(n => n.props?.['data-playbook-stale-closed'] === 'true'), 'stale box dismissed locally');
+
+  // Trigger again and use rerun button.
+  runtime.click(runtime.find(n => n.props?.['data-playbook-approve-only']));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-stale-closed'] === 'true')), 'stale box rendered again');
+  runtime.click(runtime.find(n => n.props?.['data-playbook-stale-rerun'] === 'true'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's2' && c.mode === 'step'), 'stale rerun button sends step run for stage');
+  assert.equal(runtime.inputs().length, 0);
+});

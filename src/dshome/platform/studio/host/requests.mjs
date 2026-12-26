@@ -39,6 +39,7 @@ const allowed = {
   playbookRun: 'id expectedRevision? stageKey? mode? provider? model? root? selected? consent requestId',
   playbookDecide: 'id expectedRevision? stageKey? proposalId? decision feedback? continueNext? requestId selected?',
   playbookStop: 'id requestId',
+  playbookAutoApprove: 'id enabled requestId',
   assistantOpen: 'boardId sessionId? provider? model? context? cwd?',
   assistantSend: 'sessionId text provider? model? context? requestId?',
   assistantGet: 'sessionId',
@@ -219,6 +220,7 @@ export function parse(input) {
     if ('continueNext' in r) check(typeof r.continueNext === 'boolean');
     if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && !r.feedback.includes('\0'));
   }
+  if (r.action === 'playbookAutoApprove') { check(typeof r.enabled === 'boolean'); line(r.requestId, 160); }
   if (r.action === 'operationConfirm') {
     check(('runId' in r) !== ('runIds' in r), 'INVALID', '请提供 runId 或 runIds 之一。');
     if ('runIds' in r) {

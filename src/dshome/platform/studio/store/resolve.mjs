@@ -8,7 +8,7 @@ export const STUDIO_WRITE_ACTIONS = Object.freeze([
   'confirm', 'edit', 'restore', 'saveScenario', 'deleteScenario',
   'operationConfirm',
   'taskStart', 'taskResume', 'taskPause', 'taskCancel', 'taskStopAll', 'taskEnable', 'taskDecide',
-  'playbookRun', 'playbookDecide', 'playbookStop',
+  'playbookRun', 'playbookDecide', 'playbookStop', 'playbookAutoApprove',
   ...STUDIO_LIFECYCLE_ACTIONS,
 ]);
 export function resolveRefresh({ data, conflicts, base }, resolutions = {}) {

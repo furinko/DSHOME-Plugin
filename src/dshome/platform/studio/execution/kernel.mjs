@@ -693,7 +693,7 @@ export function createTaskKernel(deps = {}) {
       `输入选择（rowIds 为行 _id，可用 board_query 的 where field "_id" 或主键字段筛选）：${JSON.stringify(task.inputs)}`,
       `已有草稿（用 draft_read 读取）：${JSON.stringify(drafts)}`,
       '工具契约要点：board_describe 返回主键 primary、枚举 options、迁移 transitions、required/default/min/max；proposal_stage 的 update 每项只改一个 field（value 为目标值，状态迁移也用 update），create 每项用 fields 且须含主键与必填字段；value 可写 {draftId, revision} 引用本任务草稿正文；sources 仅填本次 project_read 的 receipt，未读文件或无 project_read 时省略 sources。工具返回 {ok:false, code, path?, error} 时按 path 与 error 修正对应字段，不要原样重试，也不要自称已提交未成功的提案。',
-      '提案合并原则：同一轮尽量把全部新增与修改合并为一次 proposal_stage（operations 数组装下全部 create/update），不要拆成多份同 baseRevision 的零散提案；前一份提案批准落表后工作台版本前进，其余同基线提案会失效。',
+      '提案合并原则：本次运行全程只允许调用一次 proposal_stage，把全部新增与修改合并进同一个 operations 数组提交；同一运行多次调用 proposal_stage 会产生多份并存的待审提案而不是相互替换，前一份落表后工作台版本前进，其余同基线提案全部失效作废，自动/批量处理只取最后一次提交的提案并关闭先前提案。',
       previous ? `上一次运行：${previous.status}${previous.error ? ` (${previous.error.code})` : ''}${previous.finalText ? `；摘要：${truncate(previous.finalText, 1000)}` : ''}` : '',
       rejection?.feedback ? `最近一次驳回反馈：${truncate(rejection.feedback, 2000)}` : '',
       rejected?.reason ? `最近一次被驳回提案的说明：${truncate(rejected.reason, 2000)}` : '',

@@ -162,6 +162,14 @@ export function resolvePlaybookTransition({ board, stages, stage, template = nul
   return { nextKey: fallback, matchedBranch: null };
 }
 
+export function pickBatchProposals(pending = [], boardRev) {
+  const list = Array.isArray(pending) ? pending.filter(p => p && p.status === 'pending') : [];
+  const stale = list.filter(p => p.baseRevision !== boardRev).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+  const committable = list.filter(p => p.baseRevision === boardRev)
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return { stale, superseded: committable.slice(1), chosen: committable[0] ?? null };
+}
+
 function inferOutputTable(task, roles) {
   const role = roles.get(task?.role);
   const create = role?.grants?.propose?.create;
@@ -241,6 +249,7 @@ export function createPlaybookRunner(deps, options = {}) {
         recs: new Map(), stepsThisRun: 0, maxStepsThisRun: 24, runEpoch: 0, stageSignature: null,
         chainId: idFactory(),
         pins: Object.create(null), loopVisits: Object.create(null), loopPause: null, zeroCommitStreak: 0,
+        autoApprove: false, autoApprovePump: null, lastAutoPumpAt: 0, autoApproveFailed: new Set(),
         lastNotice: null, lastError: null, runAbort: new AbortController(),
         ticking: null, lastTickAt: 0, peer: null, owner: null, stableSignal: null, updatedAt: now(),
       };
@@ -338,11 +347,12 @@ export function createPlaybookRunner(deps, options = {}) {
 
   function syncTimer() {
     if (!useTimer) return;
-    const needed = !disposed && [...boards.values()].some(s => s.pipelineActive && s.mode === 'auto');
+    const needed = !disposed && [...boards.values()].some(s => (s.pipelineActive && s.mode === 'auto') || (s.autoApprove && ownerAlive(s)));
     if (needed && !timer) {
       timer = setInterval(() => {
         for (const st of boards.values()) {
           if (st.pipelineActive && st.mode === 'auto') void tick(st.boardId).catch(() => {});
+          else if (st.autoApprove) void pumpAutoApprove(st.boardId).catch(() => {});
         }
       }, pollMs);
       timer.unref?.();
@@ -464,6 +474,99 @@ export function createPlaybookRunner(deps, options = {}) {
     return { outcome: 'started', taskId: task.id, message: st.lastNotice };
   }
 
+  async function pumpAutoApprove(boardId, kaOverride = null, opts = {}) {
+    const st = boards.get(boardId);
+    if (!st || !st.autoApprove || disposed || !available()) return { skipped: true };
+    if (st.pipelineActive && st.mode === 'auto') return { skipped: true };
+    if (st.autoApprovePump) return st.autoApprovePump;
+    if (!opts.force && now() - (st.lastAutoPumpAt ?? 0) < Math.max(500, pumpThrottleMs)) return { skipped: true };
+    if (!kaOverride && !ownerAlive(st)) return { skipped: true };
+    st.lastAutoPumpAt = now();
+    st.autoApprovePump = (async () => {
+      const ka = kaOverride ?? bgAccess(st);
+      const out = { approved: 0, closedStale: 0, closedSuperseded: 0, skippedNonCrud: 0 };
+      let taskListRes;
+      try { taskListRes = await tasks.run({ action: 'taskList', id: boardId }, ka); }
+      catch { return out; }
+      const summaries = (taskListRes.tasks ?? []).filter(s => s.pendingProposals > 0 && !ACTIVE_TASK.has(s.status)
+        && (s.status === 'awaiting_review' || s.status === 'completed' || s.status === 'paused')
+        && (stageKeyFromTitle(s.title) || [...st.recs.values()].some(rc => rc.taskId === s.id)));
+      summaries.sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
+      let decisions = 0;
+      for (const sum of summaries.slice(0, 6)) {
+        if (decisions >= 12 || st.pipelineActive || !st.autoApprove || disposed) break;
+        let task = null;
+        try { const d = await tasks.run({ action: 'taskGet', id: boardId, taskId: sum.id }, ka); task = d?.task ?? null; } catch { continue; }
+        if (!task || ACTIVE_TASK.has(task.status) || task.status === 'failed' || task.status === 'cancelled') continue;
+        if ((task.proposals ?? []).some(p => ['committing', 'uncertain'].includes(p.status))) continue;
+        const pending = (task.proposals ?? []).filter(p => p.status === 'pending');
+        if (!pending.length) continue;
+        let boardNow;
+        try { boardNow = await readBoard(boardId, ka.authorized); } catch { continue; }
+        const boardRev = boardNow.revision;
+        const batch = pickBatchProposals(pending, boardRev);
+        const rec = [...st.recs.values()].find(rc => rc.taskId === task.id) ?? (stageKeyFromTitle(task.title) ? recFor(st, stageKeyFromTitle(task.title)) : null);
+        for (const p of batch.stale.slice(0, 8)) {
+          if (decisions >= 12) break;
+          decisions += 1;
+          try {
+            await tasks.run({
+              action: 'taskDecide', id: boardId, expectedRevision: p.baseRevision,
+              requestId: reqToken('pbr_', `${st.chainId}_${p.id}`), proposalId: p.id,
+              decision: 'reject', feedback: `自动批准清理：提案基于旧版本 v${p.baseRevision} 已失效（当前 v${boardRev}），未写入数据`,
+            }, ka);
+            out.closedStale += 1;
+          } catch {}
+        }
+        for (const p of batch.superseded.slice(0, 8)) {
+          if (decisions >= 12) break;
+          decisions += 1;
+          try {
+            await tasks.run({
+              action: 'taskDecide', id: boardId, expectedRevision: p.baseRevision,
+              requestId: reqToken('pbr_', `${st.chainId}_sup_${p.id}`), proposalId: p.id,
+              decision: 'reject', feedback: '自动批准去重：被同一任务最后提交的完整提案覆盖',
+            }, ka);
+            out.closedSuperseded += 1;
+          } catch {}
+        }
+        if (!batch.chosen || decisions >= 12) continue;
+        const chosen = batch.chosen;
+        if (!isCrudTaskProposal(chosen)) { out.skippedNonCrud += 1; continue; }
+        if (st.autoApproveFailed.has(chosen.id)) continue;
+        decisions += 1;
+        let outDec = null, decErr = null;
+        try {
+          outDec = await tasks.run({
+            action: 'taskDecide', id: boardId, expectedRevision: chosen.baseRevision,
+            requestId: reqToken('pba_', `${st.chainId}_${chosen.id}`), proposalId: chosen.id, decision: 'approve',
+          }, ka);
+        } catch (err) { decErr = err; }
+        const committed = outDec?.outcome === 'committed' || outDec?.proposal?.status === 'committed';
+        if (committed) {
+          out.approved += 1;
+          if (rec) {
+            rec.committed += 1;
+            if (outDec.task) applyCommittedPins(st, rec, outDec.task);
+          }
+          st.lastError = null;
+          st.lastNotice = `已按「自动批准提案」自动批准落表 1 项提案（当前 v${outDec.resultRevision ?? '最新'}）${out.closedStale + out.closedSuperseded ? `，并清理 ${out.closedStale + out.closedSuperseded} 项旧版本/被覆盖提案` : ''}。`;
+        } else if (decErr?.code === 'STALE' || outDec?.outcome === 'stale') {
+          out.closedStale += 1;
+        } else {
+          st.autoApproveFailed.add(chosen.id);
+          st.lastNotice = `自动批准有 1 项提案未成功落表（${decErr?.code || outDec?.outcome || 'FAILED'}），已保留待人工核对，不会自动反复重试。`;
+        }
+      }
+      if (!out.approved && (out.closedStale || out.closedSuperseded)) {
+        st.lastNotice = `已自动清理 ${out.closedStale + out.closedSuperseded} 项旧版本失效/被覆盖提案，相关阶段已解锁，可重新运行生成新提案。`;
+      }
+      st.updatedAt = now();
+      return out;
+    })().finally(() => { st.autoApprovePump = null; });
+    return st.autoApprovePump;
+  }
+
   async function tick(boardId, { force = false } = {}) {
     const st = boards.get(boardId);
     if (!st || disposed || !st.pipelineActive || st.mode !== 'auto' || !available()) {
@@ -474,7 +577,7 @@ export function createPlaybookRunner(deps, options = {}) {
     st.lastTickAt = now();
     st.ticking = (async () => {
       const ka = bgAccess(st);
-      outer: for (let iter = 0; iter < 16; iter++) {
+      outer: for (let iter = 0; iter < 32; iter++) {
         if (disposed || !st.pipelineActive || st.mode !== 'auto') break;
         if (!ownerAlive(st)) {
           haltPipeline(st, '连接或授权已失效，自动推进已停止。', 'DENIED');
@@ -569,12 +672,29 @@ export function createPlaybookRunner(deps, options = {}) {
         }
         const pending = (task.proposals ?? []).filter(p => p.status === 'pending');
         if (pending.length) {
-          const committable = pending.filter(p => p.baseRevision === boardRev).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-          if (!committable.length) {
+          const batch = pickBatchProposals(pending, boardRev);
+          const committedOnTaskNow = (task.proposals ?? []).filter(p => p.status === 'committed').length;
+          if (!batch.chosen && committedOnTaskNow === 0) {
             haltPipeline(st, `阶段「${stage.label}」剩余 ${pending.length} 项待审提案基于旧版本（v${pending[0].baseRevision}，当前 v${boardRev}），无法直接落表；已切回手动，请重新运行本阶段生成新提案。`, 'STALE', { stageKey: stage.key });
             break outer;
           }
-          const target = committable[0];
+          const toClose = [...batch.stale.map(p => ({ p, why: `基于旧版本 v${p.baseRevision} 已失效（当前 v${boardRev}）` })), ...batch.superseded.map(p => ({ p, why: '同批多次提交，已被最后提交的完整提案覆盖' }))];
+          if (toClose.length) {
+            for (const item of toClose.slice(0, 12)) {
+              try {
+                await tasks.run({
+                  action: 'taskDecide', id: boardId, expectedRevision: item.p.baseRevision,
+                  requestId: reqToken('pbr_', `${st.chainId}_${item.p.id}`), proposalId: item.p.id,
+                  decision: 'reject', feedback: `自动推进清理：${item.why}（未重复写入数据）`,
+                }, ka);
+              } catch { /* already closed concurrently */ }
+            }
+            st.lastNotice = `已自动清理 ${toClose.length} 项旧版本失效/被覆盖提案，继续处理本阶段剩余提案。`;
+            st.lastError = null;
+            st.updatedAt = now();
+            continue;
+          }
+          const target = batch.chosen;
           if (!isCrudTaskProposal(target)) {
             haltPipeline(st, `阶段「${stage.label}」提案包含非标准增改操作，已切回手动交由你核对。`, 'NON_CRUD', { stageKey: stage.key });
             break outer;
@@ -588,26 +708,29 @@ export function createPlaybookRunner(deps, options = {}) {
           try {
             out = await tasks.run({
               action: 'taskDecide', id: boardId, expectedRevision: target.baseRevision,
-              requestId: reqToken('pbt_', `${target.id}_${target.baseRevision}`), proposalId: target.id, decision: 'approve',
+              requestId: reqToken('pbt_', `${st.chainId}_${target.id}_${target.baseRevision}`), proposalId: target.id, decision: 'approve',
             }, ka);
           } catch (err) {
+            if (err?.code === 'STALE') continue;
             haltPipeline(st, `阶段「${stage.label}」提案自动批准失败（${err?.code || 'FAILED'}），已切回手动且不会自动重试。`, err?.code || 'FAILED', { stageKey: stage.key });
             break outer;
           }
           const committed = out?.outcome === 'committed' || out?.proposal?.status === 'committed';
           if (!committed) {
-            haltPipeline(st, `阶段「${stage.label}」提案落表结果为 ${out?.outcome || '未写入'}，已切回手动。`, out?.outcome === 'stale' ? 'STALE' : 'DECIDE_FAILED', { stageKey: stage.key });
+            if (out?.outcome === 'stale') continue;
+            haltPipeline(st, `阶段「${stage.label}」提案落表结果为 ${out?.outcome || '未写入'}，已切回手动。`, 'DECIDE_FAILED', { stageKey: stage.key });
             break outer;
           }
           rec.committed += 1;
-          if (out.task) rec.taskStatus = out.task.status;
+          st.zeroCommitStreak = 0;
+          if (out.task) { rec.taskStatus = out.task.status; applyCommittedPins(st, rec, out.task); }
           st.lastNotice = `已自动批准落表「${stage.label}」1 项提案${out.resultRevision ? `（当前 v${out.resultRevision}）` : ''}。`;
           st.lastError = null;
           continue;
         }
 
-        if (task.status === 'completed') {
-          const committedInTask = (task.proposals ?? []).filter(p => p.status === 'committed').length;
+        const committedInTask = (task.proposals ?? []).filter(p => p.status === 'committed').length;
+        if (task.status === 'completed' || (task.status === 'paused' && committedInTask > 0)) {
           let noOpSkip = false;
           if (committedInTask === 0) {
             noOpSkip = true;
@@ -694,7 +817,7 @@ export function createPlaybookRunner(deps, options = {}) {
     if (!available() || !stages.length) {
       return {
         ok: true, supported: false, hasPlaybook: defInfo.hasPlaybook, isFallback: defInfo.isFallback,
-        mode: st?.mode ?? 'step', pipelineActive: false, activeStageKey: null, stages: [],
+        mode: st?.mode ?? 'step', pipelineActive: false, activeStageKey: null, autoApprove: Boolean(st?.autoApprove), stages: [],
         notice: st?.lastNotice ?? null, error: st?.lastError ?? null, revision: board.revision,
         reason: stages.length ? '当前环境未启用受控任务内核。' : '该工作台未声明 execution.tasks 受控任务模板，可先用「更多操作 → 交给助手修改」补齐任务模板与阶段流程。',
       };
@@ -766,7 +889,7 @@ export function createPlaybookRunner(deps, options = {}) {
       else if (!resolved.ok) state = 'needs_input';
       else if (taskStatus === 'failed' || (st?.lastError?.stageKey === s.key && !st?.pipelineActive && st.lastError.code !== 'NEEDS_INPUT')) state = 'error';
       else if (taskStatus === 'completed') state = committedInTask === 0 ? 'no_change' : 'done';
-      else if (taskStatus === 'paused') state = 'paused';
+      else if (taskStatus === 'paused') state = committedInTask > 0 ? 'done' : 'paused';
 
       const rowCount = s.outputTable ? (Array.isArray(board.data?.[s.outputTable]) ? board.data[s.outputTable].length : 0) : null;
       const activeOrReview = state === 'running' || state === 'queued' || state === 'needs_review';
@@ -809,6 +932,7 @@ export function createPlaybookRunner(deps, options = {}) {
       mode: st?.mode ?? 'step', pipelineActive: Boolean(st?.pipelineActive && st?.mode === 'auto'),
       activeStageKey, stages: outStages,
       loopPause: st?.loopPause ?? null,
+      autoApprove: Boolean(st?.autoApprove),
       targets: (() => {
         const out = [];
         const pinEntries = st?.pins ? Object.entries(st.pins) : [];
@@ -838,6 +962,9 @@ export function createPlaybookRunner(deps, options = {}) {
       let st = boards.get(boardId);
       if (st?.pipelineActive && st.mode === 'auto') {
         try { await tick(boardId, { force: false }); } catch { /* surfaced via status */ }
+      } else if (st?.autoApprove) {
+        const kaNow = { signal: access.signal, authorized: access.authorized, owner: access.owner, peer: access.peer, stable: access.stable };
+        try { await pumpAutoApprove(boardId, kaNow); } catch { /* surfaced via status */ }
       }
       st = st ?? boards.get(boardId) ?? null;
       const ka = { signal: access.signal, authorized: access.authorized };
@@ -897,6 +1024,23 @@ export function createPlaybookRunner(deps, options = {}) {
       ? stages.find(s => s.key === r.stageKey)
       : (stages.find(s => s.key === st.activeStageKey) ?? stages[0]);
     if (!stage) fail('INVALID', `未找到阶段「${r.stageKey}」。`);
+
+    if (r.action === 'playbookAutoApprove') {
+      st.autoApprove = r.enabled === true;
+      st.autoApproveFailed = new Set();
+      st.lastError = null;
+      if (st.autoApprove) {
+        const kaPump = { signal: access.signal, authorized: access.authorized, owner: access.owner, peer: access.peer, stable: access.stable };
+        try { await pumpAutoApprove(boardId, kaPump, { force: true }); } catch {}
+      }
+      st.lastNotice = st.autoApprove
+        ? '已开启「自动批准提案」：本台阶段任务的 CRUD 提案在模型收尾后自动批准落表，并自动清理旧版本失效/被覆盖提案（不自动跳下一阶段；重启后恢复默认关闭）。'
+        : '已关闭「自动批准提案」：手动步进下的提案恢复由你逐条批准。';
+      syncTimer();
+      const ka = { signal: access.signal, authorized: access.authorized };
+      const freshBoard = await readBoard(boardId, access.authorized);
+      return { ...(await buildStatus(st, freshBoard, ka, { focusStageKey: st.activeStageKey ?? null, selected: st.lastSelected })), lastAction: { outcome: st.autoApprove ? 'auto_approve_on' : 'auto_approve_off', enabled: st.autoApprove, message: st.lastNotice } };
+    }
 
     if (r.action === 'playbookRun') {
       const kaList = { signal: access.signal, authorized: access.authorized };
@@ -1004,36 +1148,98 @@ export function createPlaybookRunner(deps, options = {}) {
       let curTask = curDetail.task;
       let curRev = curDetail.boardRevision ?? board.revision;
       const initialPending = (curTask.proposals ?? []).filter(p => p.status === 'pending');
-      const wanted = r.proposalId ? initialPending.filter(p => p.id === r.proposalId) : initialPending;
-      if (r.proposalId && !wanted.length) {
+      if (r.proposalId && !initialPending.some(p => p.id === r.proposalId)) {
         const snap = await buildStatus(st, board, ka, { focusStageKey: stage.key });
         return { ...snap, lastAction: { outcome: 'not_pending', message: '该提案已不在待审状态，可能已被处理。' } };
       }
 
-      let approvedCount = 0;
-      for (let i = 0; i < wanted.length && i < 16; i++) {
-        const item = wanted[i];
-        if (r.decision === 'approve' && item.baseRevision !== curRev) {
-          skipped.push({ proposalId: item.id, reason: `提案基于 v${item.baseRevision}，当前工作台已是 v${curRev}，请重新运行阶段生成新提案` });
-          continue;
-        }
+      let approvedCount = 0, hardFailedCount = 0, staleClosedCount = 0, supersededClosedCount = 0;
+      const rejectOne = async (item, feedbackText, tagSuffix) => {
         try {
           const out = await tasks.run({
             action: 'taskDecide', id: boardId, expectedRevision: item.baseRevision,
-            requestId: reqToken('pbd_', `${cleanToken(r.requestId)}_${item.id}_${i}`), proposalId: item.id,
-            decision: r.decision,
-            ...(r.decision === 'reject' && typeof r.feedback === 'string' && r.feedback.trim() ? { feedback: r.feedback.trim() } : {}),
+            requestId: reqToken('pbd_', `${item.id}_${tagSuffix}_${idFactory().slice(0, 8)}`), proposalId: item.id,
+            decision: 'reject',
+            ...(feedbackText ? { feedback: feedbackText.slice(0, 2000) } : {}),
           }, ka);
-          const outcome = out?.outcome ?? (out?.proposal?.status === 'committed' ? 'committed' : 'unknown');
-          const ok = r.decision === 'approve' ? (outcome === 'committed' || out?.proposal?.status === 'committed') : outcome === 'rejected';
-          results.push({ proposalId: item.id, ok, outcome, resultRevision: out?.resultRevision ?? null });
-          if (out?.task) curTask = out.task;
-          if (Number.isSafeInteger(out?.resultRevision)) curRev = out.resultRevision;
-          if (outcome === 'committed') approvedCount += 1;
-          if (!ok) break;
+          const outcome = out?.outcome ?? (out?.proposal?.status === 'rejected' ? 'rejected' : 'unknown');
+          const ok = outcome === 'rejected' || out?.proposal?.status === 'rejected';
+          results.push({ proposalId: item.id, ok, outcome });
+          if (ok) supersededClosedCount += tagSuffix.startsWith('sup') ? 1 : 0;
+          if (!ok) hardFailedCount += 1;
+          return ok;
         } catch (err) {
           results.push({ proposalId: item.id, ok: false, outcome: String(err?.code || 'FAILED'), code: String(err?.code || 'FAILED') });
-          break;
+          hardFailedCount += 1;
+          return false;
+        }
+      };
+      const approveOne = async item => {
+        try {
+          const out = await tasks.run({
+            action: 'taskDecide', id: boardId, expectedRevision: item.baseRevision,
+            requestId: reqToken('pbd_', `${item.id}_${idFactory().slice(0, 8)}`), proposalId: item.id,
+            decision: 'approve',
+          }, ka);
+          const outcome = out?.outcome ?? (out?.proposal?.status === 'committed' ? 'committed' : 'unknown');
+          if (outcome === 'committed' || out?.proposal?.status === 'committed') {
+            approvedCount += 1;
+            results.push({ proposalId: item.id, ok: true, outcome: 'committed', resultRevision: out?.resultRevision ?? null });
+            if (out?.task) curTask = out.task;
+            if (Number.isSafeInteger(out?.resultRevision)) curRev = out.resultRevision;
+            return 'committed';
+          }
+          if (outcome === 'stale') {
+            staleClosedCount += 1;
+            results.push({ proposalId: item.id, ok: false, outcome: 'stale', closed: true });
+            skipped.push({ proposalId: item.id, reason: '基于旧版本已失效并关闭' });
+            return 'stale';
+          }
+          hardFailedCount += 1;
+          results.push({ proposalId: item.id, ok: false, outcome: String(outcome) });
+          return 'failed';
+        } catch (err) {
+          if (err?.code === 'STALE') {
+            staleClosedCount += 1;
+            results.push({ proposalId: item.id, ok: false, outcome: 'stale', closed: true });
+            skipped.push({ proposalId: item.id, reason: '基于旧版本已失效并关闭' });
+            return 'stale';
+          }
+          hardFailedCount += 1;
+          results.push({ proposalId: item.id, ok: false, outcome: String(err?.code || 'FAILED'), code: String(err?.code || 'FAILED') });
+          return 'failed';
+        }
+      };
+
+      if (r.decision === 'reject') {
+        for (let i = 0; i < initialPending.filter(p => !r.proposalId || p.id === r.proposalId).length && i < 16; i++) {
+          const list = initialPending.filter(p => !r.proposalId || p.id === r.proposalId);
+          if (!list[i]) break;
+          const ok = await rejectOne(list[i], typeof r.feedback === 'string' ? r.feedback.trim() : '', 'user');
+          if (!ok) break;
+        }
+        // Count explicit user rejections separately from superseded cleanup for message clarity.
+        supersededClosedCount = 0;
+      } else if (r.proposalId) {
+        const one = initialPending.find(p => p.id === r.proposalId);
+        if (one) await approveOne(one);
+      } else {
+        for (let round = 0; round < 24; round++) {
+          let dNow;
+          try { dNow = await tasks.run({ action: 'taskGet', id: boardId, taskId }, ka); } catch { break; }
+          curTask = dNow.task ?? curTask;
+          curRev = dNow.boardRevision ?? curRev;
+          const pNow = (curTask.proposals ?? []).filter(p => p.status === 'pending');
+          if (!pNow.length || hardFailedCount) break;
+          const batch = pickBatchProposals(pNow, curRev);
+          if (batch.stale.length || batch.superseded.length) {
+            for (const sp of batch.stale.slice(0, 8)) await approveOne(sp);
+            for (const sp of batch.superseded.slice(0, 8)) await rejectOne(sp, '批量批准去重：被同一任务最后提交的完整提案覆盖', 'sup_batch');
+            continue;
+          }
+          if (!batch.chosen) break;
+          const res = await approveOne(batch.chosen);
+          if (res === 'failed') break;
         }
       }
 
@@ -1042,15 +1248,24 @@ export function createPlaybookRunner(deps, options = {}) {
       const afterTask = afterDetail.task ?? curTask;
       applyCommittedPins(st, rec, afterTask);
       const remainPending = (afterTask.proposals ?? []).filter(p => p.status === 'pending');
-      const failedCount = results.filter(x => !x.ok).length;
-      st.lastNotice = r.decision === 'approve'
-        ? `已批准落表 ${approvedCount} 项阶段提案${failedCount ? `，${failedCount} 项未完成已停下` : ''}${skipped.length ? `，${skipped.length} 项旧版本提案已跳过` : ''}。`
-        : `已驳回提案（未写入正式表）。${r.feedback ? ` 意见：${r.feedback.slice(0, 80)}` : ''}`;
+      const failedCount = hardFailedCount;
+      const committedAfter = (afterTask.proposals ?? []).filter(p => p.status === 'committed').length;
+      if (r.decision === 'approve') {
+        st.lastNotice = approvedCount > 0
+          ? `已批准落表 ${approvedCount} 项阶段提案${staleClosedCount ? `，同时关闭 ${staleClosedCount} 项旧版本失效提案` : ''}${supersededClosedCount ? `，清理 ${supersededClosedCount} 项被覆盖提案` : ''}${failedCount ? `，${failedCount} 项未完成已停下` : ''}。`
+          : staleClosedCount > 0
+            ? `所选提案基于旧版本（当前工作台已前进）已无法直接落表，已关闭 ${staleClosedCount} 项失效提案（未重复写入数据）。${!remainPending.length ? '本阶段已解锁，请点击「按最新版本重新生成本阶段」基于最新版本生成新提案。' : ''}`
+            : `批准未完成（${failedCount} 项未成功落表，提案仍保留待处理，可重试或核对后处理）。`;
+      } else {
+        st.lastNotice = `已驳回提案（未写入正式表）。${r.feedback ? ` 意见：${r.feedback.slice(0, 80)}` : ''}`;
+      }
 
       let nextAction = null;
-      const stageClean = afterTask.status === 'completed' && remainPending.length === 0 && !failedCount;
+      const stageClean = (afterTask.status === 'completed' || (afterTask.status === 'paused' && committedAfter > 0)) && remainPending.length === 0 && !failedCount && approvedCount > 0;
       if (r.decision === 'approve' && r.continueNext === true) {
-        if (!stageClean) {
+        if (approvedCount === 0 && staleClosedCount > 0 && !remainPending.length) {
+          nextAction = { outcome: 'stale_closed', message: '该提案基于旧版本已失效并关闭，未自动跳阶段；请点击「按最新版本重新生成本阶段」生成新提案。' };
+        } else if (!stageClean) {
           nextAction = { outcome: 'paused_review', message: afterTask.status === 'running' || afterTask.status === 'queued' ? '提案已处理，但当前阶段任务模型仍在运行，待任务完成后再继续下一阶段（或开启自动推进自动接力）。' : '仍有未处理完成或非完成态的提案，未自动进入下一阶段。' };
         } else {
           const boardForNext = await readBoard(boardId, access.authorized);
@@ -1092,7 +1307,8 @@ export function createPlaybookRunner(deps, options = {}) {
       st.updatedAt = now();
       const freshBoard = await readBoard(boardId, access.authorized);
       const snap = await buildStatus(st, freshBoard, ka, { focusStageKey: nextAction?.stageKey ?? stage.key, selected: st.lastSelected });
-      return { ...snap, lastAction: { outcome: r.decision, approvedCount, results, skipped, ...(nextAction ? { next: nextAction } : {}) } };
+      const laOutcome = (r.decision === 'approve' && approvedCount === 0 && staleClosedCount > 0) ? 'stale_closed' : r.decision;
+      return { ...snap, lastAction: { outcome: laOutcome, message: st.lastNotice, approvedCount, staleClosedCount, supersededClosedCount, results, skipped, ...(nextAction ? { next: nextAction } : {}) } };
     }
 
     fail('INVALID', '未知的阶段流程操作。');

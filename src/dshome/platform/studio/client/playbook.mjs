@@ -72,6 +72,9 @@ export function createPlaybookPanel(React, ui, options = {}) {
     busyRef.current = Boolean(busy);
     const dirtyRef = React.useRef(dirty);
     dirtyRef.current = Boolean(dirty);
+    const revChangeRef = React.useRef(onBoardRevisionChange);
+    revChangeRef.current = onBoardRevisionChange;
+    const [staleInfo, setStaleInfo] = React.useState(null);
 
     const stages = Array.isArray(data?.stages) ? data.stages : [];
     const effectiveKey = focusKey && stages.some(s => s.key === focusKey)
@@ -108,7 +111,10 @@ export function createPlaybookPanel(React, ui, options = {}) {
           selected: sel,
         });
         if (!aliveRef.current) return;
-        if (res && typeof res.supported === 'boolean') setData(res);
+        if (res && typeof res.supported === 'boolean') {
+          setData(res);
+          if (!dirtyRef.current && Number.isSafeInteger(res?.revision) && res.revision !== board?.revision) revChangeRef.current?.(res.revision);
+        }
       } catch (err) {
         if (aliveRef.current && err?.name !== 'AbortError') setErrMsg(String(err?.message || ''));
       } finally {
@@ -161,6 +167,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
         if (!aliveRef.current) return res;
         if (res && typeof res.supported === 'boolean') setData(res);
         const la = res?.lastAction;
+        if (la) { if (la.outcome === 'stale_closed') setStaleInfo({ message: String(la.message || la.next?.message || ''), stageKey: focusRef.current }); else setStaleInfo(null); }
         if (la?.next?.message) setActionMsg(String(la.next.message));
         else if (la?.message && la.outcome !== 'started') setActionMsg(String(la.message));
         else setActionMsg('');
@@ -220,6 +227,12 @@ export function createPlaybookPanel(React, ui, options = {}) {
         h('span', { className: 'wsc-pb-tag' }, data.hasPlaybook ? t2('阶段托管', 'Playbook') : t2('默认阶段', 'Templates')),
         h('span', { className: 'wsc-pb-mode', 'data-playbook-mode-label': data.pipelineActive ? 'auto-running' : data.mode },
           data.pipelineActive ? t2('托管推进中…', 'Auto pipeline running…') : data.mode === 'auto' ? t2('托管待命', 'Auto ready') : t2('手动步进', 'Manual step')),
+        btn(data.autoApprove ? t2('自动批准提案：开', 'Auto-approve: on') : t2('自动批准提案：关', 'Auto-approve: off'),
+          () => { void invoke('autoApprove', { action: 'playbookAutoApprove', id: board.id, enabled: !data.autoApprove, requestId: uid() }); },
+          busyNow, data.autoApprove ? 'primary' : '', {
+            'data-playbook-auto-approve': 'true', 'aria-pressed': Boolean(data.autoApprove),
+            title: t2('开启后：本台阶段任务跑完后产生的 CRUD 提案自动批准落表，并自动清理旧版本失效/被覆盖提案；不自动跳下一阶段（托管自动推进仍会接力）。', 'Auto-approve CRUD proposals from stage tasks once runs settle.'),
+          }),
         h('span', { style: { flex: '1' } }),
         focusStage && focusStage.views?.length > 0
           ? btn(showAll ? t2('看本阶段视图', 'Stage views only') : t2('看全部视图', 'All views'), () => setShowAll(v => !v), false, 'plain', {
@@ -273,6 +286,15 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
       reasonText && focusStage?.state !== 'running'
         ? h('div', { className: focusStage?.state === 'needs_input' ? 'wsc-pb-warn' : 'wsc-pb-info', 'data-playbook-reason': 'true' }, reasonText)
+        : null,
+
+      staleInfo
+        ? h('div', { className: 'wsc-pb-loopbox', 'data-playbook-stale-closed': 'true' },
+            h('div', { className: 'wsc-pb-warn' }, staleInfo.message),
+            h('div', { className: 'wsc-pb-ctrls' },
+              btn(t2('▶ 按最新版本重新生成本阶段', '▶ Re-run stage on latest version'),
+                () => { setStaleInfo(null); void triggerRun(focusStage?.key ?? staleInfo.stageKey, 'step'); }, busyNow || dirty || !focusStage?.canRun, 'primary', { 'data-playbook-stale-rerun': 'true' }),
+              btn(t2('知道了', 'Got it'), () => setStaleInfo(null), false, 'plain', { 'data-playbook-stale-dismiss': 'true' })))
         : null,
 
       loopPause

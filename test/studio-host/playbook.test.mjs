@@ -6,7 +6,7 @@ import { createTaskKernel } from '../../src/dshome/platform/studio/execution/ker
 import { createModelBudget } from '../../src/dshome/platform/studio/engine/budget.mjs';
 import { openSources } from '../../src/dshome/platform/studio/sources/index.mjs';
 import { taskMemory } from '../studio-execution/task-fixtures.mjs';
-import { resolveStageInputs, resolvePlaybookTransition, loopVisitKey, nextStageKey, stageDefinitionsFor, createPlaybookRunner } from '../../src/dshome/platform/studio/host/playbook.mjs';
+import { resolveStageInputs, resolvePlaybookTransition, loopVisitKey, pickBatchProposals, nextStageKey, stageDefinitionsFor, createPlaybookRunner } from '../../src/dshome/platform/studio/host/playbook.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../../src/dshome/platform/studio/store/resolve.mjs';
@@ -1021,4 +1021,132 @@ test('阶段启动持续失败 halt 带 stageKey：格子标 error(已停止) �
   } finally {
     runner.dispose();
   }
+});
+
+test('pickBatchProposals 纯函数：同基线取最新提案、较早同基线进 superseded、非当前版本进 stale、非 pending 忽略', () => {
+  const list = [
+    { id: 'p_old_same', status: 'pending', baseRevision: 5, createdAt: 100 },
+    { id: 'p_new_same', status: 'pending', baseRevision: 5, createdAt: 200 },
+    { id: 'p_stale_other', status: 'pending', baseRevision: 3, createdAt: 50 },
+    { id: 'p_done', status: 'committed', baseRevision: 5, createdAt: 120 },
+  ];
+  const b1 = pickBatchProposals(list, 5);
+  assert.equal(b1.chosen?.id, 'p_new_same');
+  assert.deepEqual(b1.superseded.map(p => p.id), ['p_old_same']);
+  assert.deepEqual(b1.stale.map(p => p.id), ['p_stale_other']);
+  const b2 = pickBatchProposals(list, 6);
+  assert.equal(b2.chosen, null);
+  assert.equal(b2.superseded.length, 0);
+  assert.equal(b2.stale.length, 3);
+});
+
+test('auto 同一运行模型连提两份提案：自动批最后提交的完整提案、关闭被覆盖/失效旧提案并继续下游，绝不误批简陋首版后停机', async t => {
+  const runner = scriptRunner(async ({ call, options }) => {
+    if (options.prompt.includes('依据参考资料与目标合同制定规划')) {
+      const s1 = await call('proposal_stage', { summary: '先交的简版', operations: [{ op: 'create', table: 'reports', fields: { report_code: 'R-OLD', contract_code: 'C-1', summary: '简版', content: '仅一条旧稿' } }] });
+      assert.equal(s1.ok, true);
+      const s2 = await call('proposal_stage', { summary: '完整替代提案', operations: [
+        { op: 'create', table: 'reports', fields: { report_code: 'R-NEW', contract_code: 'C-1', summary: '完整版', content: '完整正文' } },
+        { op: 'update', table: 'contracts', id: 'c1', field: 'risk_level', value: '中' },
+      ] });
+      assert.equal(s2.ok, true);
+      return '已提交完整替代提案';
+    }
+    const st = await call('proposal_stage', { summary: '下游报告', operations: [{ op: 'create', table: 'reports', fields: { report_code: 'R-DOWN', contract_code: 'C-1', summary: '下游', content: '下游正文' } }] });
+    assert.equal(st.ok, true);
+    return 'downstream done';
+  });
+  const h = await runPbHost(t, { runTask: runner, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
+  const peer = new AbortController().signal;
+  await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'multi-prop-auto-1' }, peer);
+  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 10000 });
+  assert.equal(snap.error, null, 'chain must NOT halt STALE after committing latest batch and cleaning superseded sibling: ' + JSON.stringify(snap.error));
+  assert.equal(snap.mode, 'auto');
+  const boardNow = await h.run({ action: 'get', id: h.board.id }, peer);
+  const codes = boardNow.data.reports.map(r => r.report_code).sort();
+  assert.deepEqual(codes, ['R-DOWN', 'R-NEW'], 'newest complete proposal and downstream ran; older R-OLD was superseded and never committed');
+  assert.equal(boardNow.data.contracts[0].risk_level, '中', 'update from newest proposal applied');
+  const tl = await h.run({ action: 'taskList', id: h.board.id }, peer);
+  let pendingLeft = 0, rejectedSuperseded = 0;
+  for (const sum of tl.tasks) {
+    const d = await h.run({ action: 'taskGet', id: h.board.id, taskId: sum.id }, peer);
+    for (const p of d.task.proposals) {
+      if (p.status === 'pending') pendingLeft += 1;
+      if (p.status === 'rejected') rejectedSuperseded += 1;
+    }
+  }
+  assert.equal(pendingLeft, 0, 'zero lingering pending proposals left to wedge stage');
+  assert.ok(rejectedSuperseded >= 1, 'earlier superseded proposal explicitly closed as rejected with feedback');
+});
+
+test('手动 playbookDecide 点批准旧基线提案：走内核关闭为 stale、阶段解锁可重跑，不再留 pending 死锁', async t => {
+  const h = await runPbHost(t);
+  const peer = new AbortController().signal;
+  const r1 = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, expectedRevision: 1, stageKey: 'plan', mode: 'step', consent: true, requestId: 'stale-manual-run' }, peer);
+  const taskId = r1.lastAction.taskId;
+  await until(() => h.run({ action: 'taskGet', id: h.board.id, taskId }, peer), d => d.task.proposals.some(p => p.status === 'pending'), { timeout: 8000 });
+  await h.run({
+    action: 'edit', id: h.board.id, expectedRevision: 1, requestId: 'stale-ext-edit',
+    actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '外部先行修改推进版本' }],
+  }, peer);
+  const sBefore = await h.run({ action: 'playbookStatus', id: h.board.id, focusStageKey: 'plan' }, peer);
+  assert.equal(sBefore.stages[0].state, 'needs_review');
+  assert.equal(sBefore.stages[0].canRun, false);
+  const propId = (await h.run({ action: 'taskGet', id: h.board.id, taskId }, peer)).task.proposals.find(p => p.status === 'pending').id;
+
+  const dec = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 'plan', proposalId: propId, decision: 'approve', continueNext: false, requestId: 'stale-manual-approve-1' }, peer);
+  assert.equal(dec.lastAction.approvedCount, 0, 'stale proposal never written to board');
+  assert.equal(dec.lastAction.outcome, 'stale_closed', JSON.stringify(dec.lastAction));
+  assert.equal(dec.lastAction.staleClosedCount, 1);
+  assert.ok(dec.lastAction.message.includes('已关闭') && dec.lastAction.message.includes('已解锁'), dec.lastAction.message);
+  assert.equal(dec.stages[0].pendingProposals, 0, 'stage pending count cleared');
+  assert.equal(dec.stages[0].canRun, true, 'stage unlocked for re-run after stale close');
+
+  const dTask = await h.run({ action: 'taskGet', id: h.board.id, taskId }, peer);
+  assert.equal(dTask.task.proposals[0].status, 'stale', 'kernel marked proposal stale, not left pending');
+  const bAfter = await h.run({ action: 'get', id: h.board.id }, peer);
+  assert.equal(bAfter.data.reports.length, 0, 'no stale diff written');
+  assert.equal(bAfter.revision, 2, 'board revision unchanged by stale close');
+
+  const reRun = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'step', consent: true, requestId: 'stale-manual-rerun' }, peer);
+  assert.equal(reRun.lastAction.outcome, 'started', 'user can re-run stage immediately after stale close');
+});
+
+test('playbookAutoApprove 开关：wire 严格校验、默认关保持人工、开启后手动步进也自动批 CRUD 且不自动跳阶段、关闭恢复手动', async t => {
+  assert.throws(() => parse({ action: 'playbookAutoApprove', id: 'b1', enabled: 'yes', requestId: 'r1' }), err => err.code === 'INVALID');
+  assert.throws(() => parse({ action: 'playbookAutoApprove', id: 'b1', enabled: true, requestId: 'r1', extra: 1 }), err => err.code === 'INVALID');
+  assert.equal(parse({ action: 'playbookAutoApprove', id: 'b1', enabled: true, requestId: 'r1' }).enabled, true);
+  assert.ok(STUDIO_WRITE_ACTIONS.includes('playbookAutoApprove'));
+
+  const h = await runPbHost(t, { playbookOpts: { timer: false, pumpThrottleMs: 0 } });
+  const peer = new AbortController().signal;
+  const s0 = await h.run({ action: 'playbookStatus', id: h.board.id }, peer);
+  assert.equal(s0.autoApprove, false, 'autoApprove defaults to false');
+
+  await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, expectedRevision: 1, stageKey: 'plan', mode: 'step', consent: true, requestId: 'aa-step-1' }, peer);
+  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].state === 'needs_review', { timeout: 8000 });
+  const sStillManual = await h.run({ action: 'playbookStatus', id: h.board.id }, peer);
+  assert.equal(sStillManual.stages[0].pendingProposals, 1, 'default off: status polls do not auto-approve');
+
+  const onRes = await h.run({ action: 'playbookAutoApprove', id: h.board.id, enabled: true, requestId: 'aa-toggle-on' }, peer);
+  assert.equal(onRes.autoApprove, true);
+  assert.equal(onRes.pipelineActive, false, 'autoApprove alone does not start auto pipeline');
+  assert.equal(onRes.mode, 'step');
+  assert.equal(onRes.stages[0].pendingProposals, 0, 'enabling autoApprove immediately commits existing pending CRUD proposal');
+  const b1 = await h.run({ action: 'get', id: h.board.id }, peer);
+  assert.equal(b1.data.reports.length, 1, 'proposal committed by autoApprove');
+  assert.equal((await h.run({ action: 'taskList', id: h.board.id }, peer)).tasks.length, 1, 'autoApprove does NOT chain into next stage');
+
+  await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'step', consent: true, requestId: 'aa-step-2' }, peer);
+  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].pendingProposals === 0 && s.stages[0].taskStatus === 'completed', { timeout: 8000 });
+  const b2 = await h.run({ action: 'get', id: h.board.id }, peer);
+  assert.equal(b2.data.reports.length, 2, 'subsequent manual stage run auto-approved by pump during status polls');
+
+  const offRes = await h.run({ action: 'playbookAutoApprove', id: h.board.id, enabled: false, requestId: 'aa-toggle-off' }, peer);
+  assert.equal(offRes.autoApprove, false);
+  await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'step', consent: true, requestId: 'aa-step-3' }, peer);
+  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].state === 'needs_review', { timeout: 8000 });
+  await h.run({ action: 'playbookStatus', id: h.board.id }, peer);
+  const sAfterOff = await h.run({ action: 'playbookStatus', id: h.board.id }, peer);
+  assert.equal(sAfterOff.stages[0].pendingProposals, 1, 'after turning autoApprove off new proposals remain manual');
 });
