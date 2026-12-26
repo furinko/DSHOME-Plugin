@@ -48,6 +48,7 @@ test('host session tool execution runs 60+ wb_* calls without any assistant-side
 
   for (let i = 0; i < 65; i++) {
     const raw = await overviewTool.execute({ boardId: board.id }, { agent: { session: { id: sid } }, signal: undefined });
+    assert.equal(typeof raw, 'string', 'wb_overview must return serialized JSON');
     const res = JSON.parse(raw);
     assert.equal(res.ok, true, `call ${i} beyond old 120-step/hour or session token budgets succeeds: ${JSON.stringify(res).slice(0, 120)}`);
   }

@@ -267,7 +267,7 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
         },
       },
     }, ['summary', 'actions']),
-    toolSpec('wb_start_task', '发起工作台的一个受控任务模板（走工作台自己的任务引擎、角色规则、质量闸门与提案审批；适用于多步生产、方案竞标、批量写作、正文生成、审校诊断等）。先用 wb_overview 看 execution.tasks 的模板 key/goal/inputs，需要行输入时先用 wb_query_rows 查真实行 _id。发起后用 wb_task_detail 跟踪；提案审批按当前 approvalMode 处理。', {
+    toolSpec('wb_start_task', '发起工作台的一个受控任务模板（走工作台自己的任务引擎、角色规则、质量闸门与提案审批；适用于多步生产、方案竞标、批量写作、正文生成、审校诊断等）。先用 wb_overview 看 execution.tasks 的模板 key/goal/inputs，需要行输入时先用 wb_query_rows 查真实行 _id。发起后用 wb_task_detail 跟踪；提案在本台「自动批准提案」开关开启或托管推进时自动落表，否则由用户亲手批准，落表后系统统一投递 [工作台回执] 唤醒你。', {
       ...readOnlyBoardProps,
       templateKey: { type: 'string', description: 'execution.tasks 中定义的模板 key。' },
       inputs: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' }, rowIds: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } } }, required: ['key', 'rowIds'] } },
@@ -277,11 +277,6 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
     toolSpec('wb_task_detail', '只读查看某个受控任务实例的最新进度、当前运行状态与提案列表（含新增行数、修改字段数和预览摘要）。用于跟踪 wb_start_task 发起的任务，避免无间隔空转轮询。', {
       ...readOnlyBoardProps, taskId: { type: 'string' },
     }, ['taskId']),
-    toolSpec('wb_decide_proposals', '批准或驳回任务提案（走内核版本校验与原子写入）。仅在非手动审批档（data/all）可用；手动审批档（manual）下调用会被拒绝，提案必须由用户亲手点批。decision=reject 时可附 feedback 修改意见供下次继续参考。', {
-      ...readOnlyBoardProps,
-      proposalIds: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string' } },
-      decision: { type: 'string', enum: ['approve', 'reject'] }, feedback: { type: 'string' },
-    }, ['proposalIds', 'decision']),
   ];
 
   const handlers = {
@@ -676,11 +671,6 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
     async wb_task_detail(args) {
       if (!taskActions?.taskDetail) return toolFail('UNSUPPORTED', '当前未启用受控任务联动能力。');
       return taskActions.taskDetail(session, access, args);
-    },
-
-    async wb_decide_proposals(args) {
-      if (!taskActions?.decideProposals) return toolFail('UNSUPPORTED', '当前未启用受控任务联动能力。');
-      return taskActions.decideProposals(session, access, args, { fromUser: false });
     },
   };
 

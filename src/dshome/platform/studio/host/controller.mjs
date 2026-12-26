@@ -11,12 +11,57 @@ import { createModelBudget } from '../engine/budget.mjs';
 
 const busyMessage = '该工作台有进行中的制作草案，请先停止或确认后再归档/删除。';
 
+function createTaskCommitHub(notifyCommitted, debounceMs = 200) {
+  const pending = new Map();
+  let stopped = false;
+  async function flush(boardId) {
+    const entry = pending.get(boardId);
+    if (!entry) return;
+    pending.delete(boardId);
+    if (entry.timer) clearTimeout(entry.timer);
+    if (stopped) return;
+    try { await notifyCommitted(boardId, { revision: entry.revision, count: entry.count, titles: entry.titles }); } catch {}
+  }
+  return {
+    observe(request, result) {
+      if (stopped || request?.action !== 'taskDecide' || !['approve', 'reconcile'].includes(request.decision)) return;
+      // Only a new commit or a newly reconciled commit returns a top-level revision.
+      if (result?.outcome !== 'committed' || !Number.isSafeInteger(result.resultRevision)) return;
+      const boardId = request.id;
+      if (typeof boardId !== 'string' || !boardId) return;
+      let entry = pending.get(boardId);
+      if (!entry) {
+        entry = { revision: result.resultRevision, count: 0, titles: [], timer: null };
+        pending.set(boardId, entry);
+      }
+      entry.count += 1;
+      entry.revision = Math.max(entry.revision, result.resultRevision);
+      const summary = result?.proposal?.summary;
+      if (typeof summary === 'string' && summary && entry.titles.length < 3 && !entry.titles.includes(summary.slice(0, 60))) entry.titles.push(summary.slice(0, 60));
+      if (debounceMs <= 0) { void flush(boardId); return; }
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => { void flush(boardId); }, debounceMs);
+      entry.timer.unref?.();
+    },
+    dispose() {
+      stopped = true;
+      for (const entry of pending.values()) if (entry.timer) clearTimeout(entry.timer);
+      pending.clear();
+    },
+  };
+}
+
 // Kept separate from the import boundary so a synthetic port cannot be supplied
 // by a client, the model or an imported package.
 export function createController(ports, options) {
   const life = new AbortController(), { store } = ports;
   const budget = options?.budgetInstance ?? createModelBudget(options?.budget, typeof options?.operations?.now === 'function' ? options.operations.now : Date.now);
-  const tasks = ports.tasks ?? null;
+  const rawTasks = ports.tasks ?? null;
+  let assistant;
+  const commitHub = createTaskCommitHub(async (boardId, info) => {
+    if (typeof assistant?.notifyBoardTaskCommitted === 'function') await assistant.notifyBoardTaskCommitted(boardId, info);
+  }, Number.isFinite(options?.taskNotifyDebounceMs) ? options.taskNotifyDebounceMs : 200);
+  const tasks = rawTasks ? { ...rawTasks, run: (req, access) => rawTasks.run(req, access).then(res => { commitHub.observe(req, res); return res; }) } : null;
   let shutdown;
   async function load(id, revision, authorized) {
     const board = await store.run({action:'get', id}, authorized);
@@ -27,7 +72,7 @@ export function createController(ports, options) {
   const jobs = createJobs({...ports, load}, options, budget);
   const ops = createOperations(ports, options?.operations, budget);
   const probe = createPreflight(ports, options?.preflightTimeout);
-  const assistant = ports.assistant ?? createAssistantManager({
+  assistant = ports.assistant ?? createAssistantManager({
     store, tasks, budget, hostCtx: ports.hostCtx ?? null,
     sessionController: options?.assistant?.sessionController, agents: options?.assistant?.agents,
     authorizeModel: options?.assistant?.authorizeModel ?? ports.authorizeModel,
@@ -138,7 +183,8 @@ export function createController(ports, options) {
   }
   function dispose() {
     if (!shutdown) {
-      const stopTasks = tasks ? tasks.dispose() : Promise.resolve();
+      commitHub.dispose();
+      const stopTasks = rawTasks ? rawTasks.dispose() : Promise.resolve();
       playbook.dispose();
       life.abort();
       ops.dispose();

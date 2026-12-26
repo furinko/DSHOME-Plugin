@@ -115,11 +115,12 @@ async function callTool(manager, sid, name, args = {}, signal) {
   return JSON.parse(text);
 }
 
-test('manager registers 15 wb_* host tool definitions with native output contract and rejects unbound session calls without touching board', async t => {
+test('manager registers 14 wb_* host tool definitions with native output contract and rejects unbound session calls without touching board', async t => {
   const { manager, store, board } = await directManager(t);
   const names = manager.hostToolDefinitions.map(d => d.name);
-  assert.equal(names.length, 15);
-  for (const n of ['wb_start_task', 'wb_task_detail', 'wb_decide_proposals']) assert.ok(names.includes(n));
+  assert.equal(names.length, 14);
+  for (const n of ['wb_start_task', 'wb_task_detail']) assert.ok(names.includes(n));
+  assert.ok(!names.includes('wb_decide_proposals'), 'model has no direct task-proposal approve tool; board switch or user click governs proposals');
   for (const d of manager.hostToolDefinitions) {
     assert.ok(d.description.length > 10);
     assert.equal(d.parameters.type, 'object');
@@ -382,7 +383,7 @@ test('root session/event turn-start listener re-attaches prompt section only for
   assert.equal(listenerFn, null, 'lazy startup: no session/event subscription before any assistant RPC');
 
   await d.manager.run({ action: 'assistantOpen', boardId: d.board.id, sessionId: 'evt-bound' }, d.access);
-  assert.equal(toolRegistrations.length, 15);
+  assert.equal(toolRegistrations.length, 14);
   assert.equal(typeof listenerFn, 'function');
   assert.equal(env.sections.length, 1, 'assistantOpen attached prompt section once');
   // Simulate cold resume: new live agent ctx in fake agents map, then turn/start fires.
@@ -395,7 +396,7 @@ test('root session/event turn-start listener re-attaches prompt section only for
   assert.equal(env.sections.length, 2, 'turn/start on unbound session never injects whale prompt');
 
   await d.manager.dispose();
-  assert.equal(toolDisposedCount, 15, 'all 15 registered host tools explicitly unregistered on manager.dispose');
+  assert.equal(toolDisposedCount, 14, 'all 14 registered host tools explicitly unregistered on manager.dispose');
   assert.equal(listenerCleanupCount, 1, 'session/event root listener removed on manager.dispose');
 });
 
@@ -670,4 +671,56 @@ test('archived host sessions are never bound or kept bound; turn/end blocked sur
 
   eventListener({ id: 'sess-notice' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
   assert.equal(manager.snapshotForTest('sess-notice').turnNotice, null, 'completed turn clears stale turnNotice');
+});
+
+test('controller 统一 taskDecide 提交观察器：任意入口落表后统一刷新会话缓存并唤醒绑定助手一次，幂等重放不重复唤醒', async t => {
+  const { scriptRunner } = await import('../studio-execution/task-fixtures.mjs');
+  let seq = 0;
+  const runTask = scriptRunner(async ({ call }) => {
+    const r = await call('proposal_stage', {
+      summary: `统一观察器提案${++seq}`,
+      operations: [{ op: 'update', table: 'contracts', id: 'c1', field: 'risk_level', value: seq % 2 ? '中' : '低' }],
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    return 'done';
+  });
+  const sc = fakeSessionController();
+  const env = fakeAgentEnv();
+  const h = await createHostHarness(t, { runTask, assistant: { sessionController: sc, agents: env.agents, workspaceFs: memWorkspaceFs() } });
+  const peer = new AbortController().signal;
+  const owner = () => true;
+
+  await h.run({ action: 'assistantOpen', boardId: h.board.id, sessionId: 'wake-int-1' }, peer, owner);
+  const wakes = () => sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]') && x.req.content[0].text.includes('已批准落表'));
+
+  for (let round = 0; round < 2; round++) {
+    const revNow = (await h.run({ action: 'get', id: h.board.id }, peer, owner)).revision;
+    const st = await h.run({
+      action: 'taskStart', id: h.board.id, expectedRevision: revNow, requestId: `obs-start-${round}`,
+      templateKey: 'review_contract', inputs: [{ key: 'contract', rowIds: ['c1'] }], provider: 'fixture', model: 'model-a', consent: true,
+    }, peer, owner);
+    for (let i = 0; i < 100; i++) {
+      const d = await h.run({ action: 'taskGet', id: h.board.id, taskId: st.task.id }, peer, owner);
+      if (!['queued', 'running'].includes(d.task.status)) break;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    const d = await h.run({ action: 'taskGet', id: h.board.id, taskId: st.task.id }, peer, owner);
+    const pend = d.task.proposals.find(p => p.status === 'pending');
+    const req = { action: 'taskDecide', id: h.board.id, expectedRevision: revNow, requestId: `obs-dec-${round}`, proposalId: pend.id, decision: 'approve' };
+    const out = await h.run(req, peer, owner);
+    assert.equal(out.outcome, 'committed');
+    await new Promise(r => setTimeout(r, 380));
+    assert.equal(wakes().length, round + 1, `commit round ${round} wakes bound session once via unified observer`);
+    assert.ok(wakes().at(-1).req.content[0].text.includes(`v${revNow + 1}`), 'wake message carries latest board revision');
+
+    const beforeReplay = await h.run({ action: 'assistantGet', sessionId: 'wake-int-1' }, peer, owner);
+    await h.run(req, peer, owner);
+    await h.run({ ...req, requestId: `obs-repeat-${round}` }, peer, owner);
+    await new Promise(r => setTimeout(r, 380));
+    assert.equal(wakes().length, round + 1, 'replayed taskDecide receipt at same board revision never sends a duplicate wake');
+    const afterReplay = await h.run({ action: 'assistantGet', sessionId: 'wake-int-1' }, peer, owner);
+    assert.deepEqual(afterReplay.lastTaskCommit, beforeReplay.lastTaskCommit, '重放与重复批准均不应再次通知客户端刷新');
+  }
+  const snap = await h.run({ action: 'assistantGet', sessionId: 'wake-int-1' }, peer, owner);
+  assert.ok(snap.lastTaskCommit && snap.lastTaskCommit.items[0].boardId === h.board.id, 'lastTaskCommit drives client board refresh for non-playbook manual commits too');
 });

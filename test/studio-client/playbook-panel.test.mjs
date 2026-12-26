@@ -308,11 +308,11 @@ test('软提示汇总条在无硬故障时 data-hard-faults=false，且阶段错
   };
   const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
   runtime.mount(runtime.h(Panel, { api, board: { id: 'b1', revision: 1 }, selected: {}, locale: 'zh' }));
-  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-runner-error'] === 'true')), 'runner error banner rendered');
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-status'] === 'true' && n.props?.['data-kind'] === 'error')), 'single error status rendered');
   const panelText = runtime.textOf(runtime.find(n => n.props?.['data-playbook-panel'] === 'true'));
   const occurrences = panelText.split(msg).length - 1;
   assert.equal(occurrences, 1, 'identical error and notice message rendered only once, got ' + occurrences);
-  assert.equal(runtime.find(n => n.props?.['data-playbook-notice'] === 'true'), undefined);
+  assert.equal(runtime.all(n => n.props?.['data-playbook-status'] === 'true').length, 1, 'at most one status block rendered');
 });
 
 test('软提示样式补充：纯 MISSING（无硬故障）汇总条 data-hard-faults=false 且单元格不渲染 wsv-error', async t => {
@@ -357,11 +357,11 @@ test('PlaybookPanel 非线性扩展：锁定目标条、分支提示与轮次、
   };
   const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
   runtime.mount(runtime.h(Panel, { api, board: { id: 'b-pb', revision: 3 }, selected: {}, locale: 'zh' }));
-  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-loop-pause'] === 'true')), 'loop pause box rendered');
-  assert.ok(runtime.find(n => n.props?.['data-playbook-targets'] === 'true'), 'targets bar rendered');
-  assert.match(runtime.text(), /J-NEW/);
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-status'] === 'true' && n.props?.['data-kind'] === 'loop')), 'loop pause status rendered');
+  const ctxText = runtime.textOf(runtime.find(n => n.props?.['data-playbook-context'] === 'true'));
+  assert.ok(ctxText.includes('J-NEW') && ctxText.includes('分支可去'), 'targets and branch hints merged into single context line: ' + ctxText);
+  assert.equal(runtime.all(n => n.props?.['data-playbook-context'] === 'true').length, 1);
   assert.match(runtime.text(), /第2轮/);
-  assert.ok(runtime.find(n => n.props?.['data-playbook-branch-hint'] === 'true'), 'branch hint rendered');
   assert.equal(runtime.find(n => n.props?.['data-playbook-next-stage'])?.props['data-playbook-next-stage'], 's3', 'no_change next button uses resolvedNextKey s3 over static nextKey s2');
 
   runtime.click(runtime.find(n => n.props?.['data-playbook-loop-continue'] === 'true'));
@@ -371,7 +371,7 @@ test('PlaybookPanel 非线性扩展：锁定目标条、分支提示与轮次、
   await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's3' && c.mode === 'step') && !runtime.find(n => n.props?.['data-playbook-next-stage'])?.props?.disabled, 'no_change resolvedNextKey click sends step run and idle');
 
   runtime.click(runtime.find(n => n.props?.['data-playbook-loop-dismiss'] === 'true'));
-  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookStop') && !runtime.find(n => n.props?.['data-playbook-loop-pause'] === 'true'), 'loop dismiss calls stop and clears loop box');
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookStop') && !runtime.find(n => n.props?.['data-playbook-status'] === 'true' && n.props?.['data-kind'] === 'loop'), 'loop dismiss calls stop and clears loop status');
   assert.equal(runtime.inputs().length, 0);
 });
 
@@ -393,7 +393,8 @@ test('PlaybookPanel dirty 锁定：未保存时禁运行/托管/批准（含 run
   const runStageRef = { current: null };
   const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
   runtime.mount(runtime.h(Panel, { api, board: { id: 'b-dirty', revision: 3 }, selected: {}, locale: 'zh', dirty: true, runStageRef, onStageFocusChange: v => focusEvents.push(v) }));
-  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-dirty-hint'] === 'true')), 'dirty hint rendered');
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-status'] === 'true' && n.props?.['data-kind'] === 'dirty')), 'dirty hint rendered');
+  assert.equal(runtime.all(n => n.props?.['data-playbook-status'] === 'true').length, 1, 'dirty produces exactly one status block');
   assert.equal(runtime.find(n => n.props?.['data-playbook-run-stage'])?.props?.disabled, true, 'run stage disabled when dirty');
   assert.equal(runtime.find(n => n.props?.['data-playbook-run-auto'])?.props?.disabled, true, 'run auto disabled when dirty');
   assert.match(runtime.text(), /只读取已保存的工作台数据/);
@@ -421,7 +422,7 @@ test('PlaybookPanel dirty 锁定：未保存时禁运行/托管/批准（含 run
   assert.equal(runtime.inputs().length, 0);
 });
 
-test('PlaybookPanel 自动批准开关与 stale_closed 解决框：开关 RPC、aria-pressed 状态、失效关闭提示与一键重跑/关闭', async t => {
+test('PlaybookPanel 自动批准开关与 stale_closed 单一状态提示：开关 RPC、aria-pressed 状态、失效关闭提示与一键重跑/关闭', async t => {
   const runtime = createRuntime();
   t.after(() => runtime.unmount());
   const pb = basePbState();
@@ -458,15 +459,15 @@ test('PlaybookPanel 自动批准开关与 stale_closed 解决框：开关 RPC、
   runtime.click(runtime.find(n => n.props?.['data-playbook-stage'] === 's2'));
   await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-approve-only'])), 's2 proposals shown');
   runtime.click(runtime.find(n => n.props?.['data-playbook-approve-only']));
-  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-stale-closed'] === 'true')), 'stale_closed action box rendered');
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-status'] === 'true' && n.props?.['data-kind'] === 'stale')), 'stale_closed status rendered');
   assert.match(runtime.text(), /本阶段已解锁/);
+  assert.equal(runtime.all(n => n.props?.['data-playbook-status'] === 'true').length, 1, 'stale status replaces other status blocks instead of stacking');
 
   runtime.click(runtime.find(n => n.props?.['data-playbook-stale-dismiss'] === 'true'));
-  await settleUntil(runtime, () => !runtime.find(n => n.props?.['data-playbook-stale-closed'] === 'true'), 'stale box dismissed locally');
+  await settleUntil(runtime, () => !runtime.find(n => n.props?.['data-playbook-status'] === 'true' && n.props?.['data-kind'] === 'stale'), 'stale status dismissed locally');
 
-  // Trigger again and use rerun button.
   runtime.click(runtime.find(n => n.props?.['data-playbook-approve-only']));
-  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-stale-closed'] === 'true')), 'stale box rendered again');
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-status'] === 'true' && n.props?.['data-kind'] === 'stale')), 'stale status rendered again');
   runtime.click(runtime.find(n => n.props?.['data-playbook-stale-rerun'] === 'true'));
   await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's2' && c.mode === 'step'), 'stale rerun button sends step run for stage');
   assert.equal(runtime.inputs().length, 0);

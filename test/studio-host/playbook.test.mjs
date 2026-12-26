@@ -10,6 +10,18 @@ import { resolveStageInputs, resolvePlaybookTransition, loopVisitKey, pickBatchP
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../../src/dshome/platform/studio/store/resolve.mjs';
+import { stageGraphHasCycle } from '../../scripts/lib/stage-graph.mjs';
+
+test('验收判环遵循实际流转规则，包含隐式顺序、显式 next 与条件分支', () => {
+  const flow = [{ key: 'review' }, { key: 'revise' }, { key: 'finish' }];
+  assert.equal(stageGraphHasCycle(flow), false);
+  flow[1].branches = [{ next: 'review' }];
+  assert.equal(stageGraphHasCycle(flow), true);
+  flow[0].next = 'finish';
+  assert.equal(stageGraphHasCycle(flow), false);
+  flow[0].branches = [{ next: 'revise' }];
+  assert.equal(stageGraphHasCycle(flow), true);
+});
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -1023,6 +1035,74 @@ test('阶段启动持续失败 halt 带 stageKey：格子标 error(已停止) �
   }
 });
 
+test('读取提案期间关闭本台开关，内核不再收到有效的自动审批授权', async t => {
+  const board = { id: 'b', revision: 1, definition: validateDefinition(makePbDef()), data: makeData() };
+  const task = {
+    id: 'external', status: 'awaiting_review', pendingProposals: 1,
+    proposals: [{ id: 'p', status: 'pending', baseRevision: 1, operations: [{ op: 'update' }] }],
+  };
+  const reading = Promise.withResolvers(), resume = Promise.withResolvers();
+  let writes = 0;
+  const tasks = {
+    actions: ['taskStart', 'taskDecide'],
+    async run(req, access) {
+      if (req.action === 'taskList') return { tasks: [task] };
+      if (req.action === 'taskGet') {
+        reading.resolve();
+        await resume.promise;
+        return { task, boardRevision: 1 };
+      }
+      if (access.authorized()) writes++;
+      throw Object.assign(new Error('denied'), { code: 'DENIED' });
+    },
+  };
+  const runner = createPlaybookRunner({ store: { run: async () => board }, tasks }, { timer: false });
+  t.after(() => runner.dispose());
+  const toggle = enabled => runner.run({ action: 'playbookAutoApprove', id: board.id, enabled }, { authorized: () => true });
+  const enabling = toggle(true);
+  await reading.promise;
+  await toggle(false);
+  resume.resolve();
+  assert.equal((await enabling).autoApprove, false);
+  assert.equal(writes, 0);
+});
+
+test('自动批准首次执行失败要保留停因，托管失败后本台开关也不能在下次轮询重试', async t => {
+  const board = { id: 'b1', revision: 1, definition: validateDefinition(makePbDef()), data: makeData() };
+  const access = { authorized: () => true };
+  for (const mode of ['step', 'auto']) {
+    let attempts = 0;
+    let ready = mode === 'step';
+    const task = {
+      id: 't1', title: '[阶段:plan] 规划', status: 'awaiting_review', pendingProposals: 1, currentBasePending: 1,
+      proposals: [{ id: 'p1', status: 'pending', baseRevision: 1, operations: [{ op: 'create' }] }],
+    };
+    const tasks = {
+      actions: ['taskStart', 'taskDecide'],
+      async run(req) {
+        if (req.action === 'taskList') return { tasks: ready ? [task] : [] };
+        if (req.action === 'taskGet') return { task, boardRevision: 1 };
+        assert.equal(req.action, 'taskDecide');
+        attempts++;
+        throw Object.assign(new Error('审批已满'), { code: 'CAPACITY' });
+      },
+    };
+    const runner = createPlaybookRunner({ store: { run: async () => board }, tasks }, { timer: false, pumpThrottleMs: 0 });
+    t.after(() => runner.dispose());
+    const run = (action, args) => runner.run({ action, id: board.id, ...args }, access);
+    let status = await run('playbookAutoApprove', { enabled: true });
+    if (mode === 'auto') {
+      assert.equal(status.autoApprove, true);
+      ready = true;
+      status = await run('playbookRun', { stageKey: 'plan', mode });
+    }
+    assert.equal(status.autoApprove, false);
+    assert.match(status.notice, /CAPACITY/);
+    assert.equal((await run('playbookStatus')).stages[0].pendingProposals, 1);
+    assert.equal(attempts, 1);
+  }
+});
+
 test('pickBatchProposals 纯函数：同基线取最新提案、较早同基线进 superseded、非当前版本进 stale、非 pending 忽略', () => {
   const list = [
     { id: 'p_old_same', status: 'pending', baseRevision: 5, createdAt: 100 },
@@ -1084,14 +1164,14 @@ test('手动 playbookDecide 点批准旧基线提案：走内核关闭为 stale�
   const peer = new AbortController().signal;
   const r1 = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, expectedRevision: 1, stageKey: 'plan', mode: 'step', consent: true, requestId: 'stale-manual-run' }, peer);
   const taskId = r1.lastAction.taskId;
-  await until(() => h.run({ action: 'taskGet', id: h.board.id, taskId }, peer), d => d.task.proposals.some(p => p.status === 'pending'), { timeout: 8000 });
+  await until(() => h.run({ action: 'taskGet', id: h.board.id, taskId }, peer), d => d.task.proposals.some(p => p.status === 'pending') && !['queued', 'running'].includes(d.task.status), { timeout: 8000 });
   await h.run({
     action: 'edit', id: h.board.id, expectedRevision: 1, requestId: 'stale-ext-edit',
     actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '外部先行修改推进版本' }],
   }, peer);
   const sBefore = await h.run({ action: 'playbookStatus', id: h.board.id, focusStageKey: 'plan' }, peer);
   assert.notEqual(sBefore.stages[0].state, 'needs_review');
-  assert.equal(sBefore.stages[0].canRun, true, 'stale-only pending proposals must NOT block fresh stage run');
+  assert.equal(sBefore.stages[0].canRun, true, `stale-only pending proposals must NOT block fresh stage run: ${JSON.stringify(sBefore.stages[0])}`);
   assert.equal(sBefore.stages[0].stalePendingCount, 1);
   const propId = (await h.run({ action: 'taskGet', id: h.board.id, taskId }, peer)).task.proposals.find(p => p.status === 'pending').id;
 

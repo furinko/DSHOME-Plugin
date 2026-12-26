@@ -117,13 +117,13 @@ const en = {
 };
 
 Object.assign(zh, {
-  ApprovalLabel: '审批档位',
+  ApprovalLabel: '确认卡审批档',
   Approval_manual: '手动',
   Approval_data: '数据自动',
   Approval_all: '全托管',
-  ApprovalHint_manual: '数据卡、改台卡、提案都需点批',
-  ApprovalHint_data: '普通数据卡与提案自动批，改台/删行手点',
-  ApprovalHint_all: '改台卡也自动批，删行数据卡仍手点',
+  ApprovalHint_manual: '确认卡手点；任务提案看本台自动批准开关',
+  ApprovalHint_data: '普通数据卡自动批；改台/删行卡手点',
+  ApprovalHint_all: '数据/改台卡自动批；删行卡手点，任务提案看本台开关',
   TodoTitle: '工作台待办',
   TrackedTasksTitle: '助手发起的任务',
   ApproveAllPending: '一键批准全部待审',
@@ -137,13 +137,13 @@ Object.assign(zh, {
 });
 
 Object.assign(en, {
-  ApprovalLabel: 'Approval',
+  ApprovalLabel: 'Card approval',
   Approval_manual: 'Manual',
   Approval_data: 'Data auto',
   Approval_all: 'Full auto',
-  ApprovalHint_manual: 'Cards and proposals need your click',
-  ApprovalHint_data: 'Non-remove data cards & proposals auto-commit',
-  ApprovalHint_all: 'Design cards auto too; row removal manual',
+  ApprovalHint_manual: 'Cards manual; task proposals follow board auto-approve',
+  ApprovalHint_data: 'Non-remove data cards auto; design/remove cards manual',
+  ApprovalHint_all: 'Data & design cards auto; task proposals follow board switch',
   TodoTitle: 'Workbench to-dos',
   TrackedTasksTitle: 'Tasks started by assistant',
   ApproveAllPending: 'Approve all pending',

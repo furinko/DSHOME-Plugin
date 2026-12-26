@@ -345,7 +345,7 @@ export function createTaskKernel(deps = {}) {
     task.revision = (Number.isSafeInteger(task.revision) ? task.revision : 0) + 1;
     task.updatedAt = Math.max(task.updatedAt ?? at, at);
   }
-  function taskSummary(task) {
+  function taskSummary(task, boardRevision) {
     const runs = task.runs ?? [];
     const lastRun = runs.at(-1);
     const open = task.proposals.filter(item => isProposalOpen(item.status));
@@ -369,6 +369,8 @@ export function createTaskKernel(deps = {}) {
       } : {}),
       openProposals: open.length,
       pendingProposals: open.filter(item => item.status === PROPOSAL_STATUS.PENDING).length,
+      currentBasePending: open.filter(item => item.status === PROPOSAL_STATUS.PENDING && item.baseRevision === boardRevision).length,
+      committedProposals: task.proposals.filter(item => item.status === PROPOSAL_STATUS.COMMITTED).length,
       uncertainProposals: open.filter(item => item.status === PROPOSAL_STATUS.UNCERTAIN).length,
       draftCount: task.drafts.length,
     };
@@ -990,7 +992,7 @@ export function createTaskKernel(deps = {}) {
       archived: board.archived === true,
       halted: ledger?.halted === true,
       ...(ledger?.halted ? { haltedAt: ledger.haltedAt } : {}),
-      tasks: (ledger?.tasks ?? []).map(taskSummary),
+      tasks: (ledger?.tasks ?? []).map(t => taskSummary(t, board.revision)),
       budget: budget.snapshot(),
     };
   }

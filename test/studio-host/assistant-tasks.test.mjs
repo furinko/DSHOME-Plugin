@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
 import { createAssistantManager } from '../../src/dshome/platform/studio/host/assistant.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
-import { createTaskLinkage, isCrudTaskProposal, cardHasRemove, cardAutoEligible } from '../../src/dshome/platform/studio/host/assistant-tasks.mjs';
+import { createTaskLinkage, cardHasRemove, cardAutoEligible } from '../../src/dshome/platform/studio/host/assistant-tasks.mjs';
+import { isCrudTaskProposal } from '../../src/dshome/platform/studio/host/task-batch.mjs';
 import { seedBoard, taskMemory } from '../studio-execution/task-fixtures.mjs';
 import { novelDef, seedData } from './assistant-fixtures.mjs';
 
@@ -252,116 +253,69 @@ test('model route default resolution uses session taskModelRoute or injected llm
   assert.equal(e.ft.calls.taskStart[1].provider, 'provX');
 });
 
-test('manual 档 pump 不自动批提案，wb_decide_proposals 拒绝执行；用户 RPC 单条批准与一键全部批准走内核并产生落表回执', async t => {
+test('B 方案：抽屉三档 pump 都不自动批任务提案、模型无 wb_decide_proposals 工具；抽屉用户手点经统一执行器落表并由统一出口去重唤醒', async t => {
   const e = await makeEnv(t);
   const sid = await openBound(e);
+  assert.ok(!e.manager.hostToolDefinitions.some(d => d.name === 'wb_decide_proposals'), 'wb_decide_proposals tool removed');
+
+  for (const mode of ['manual', 'data', 'all']) {
+    await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode }, e.access);
+    await e.manager.pumpTasks(sid);
+  }
+  assert.equal(e.ft.calls.taskDecide.length, 0);
+
+  await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'manual' }, e.access);
   const st = await tool(e, sid, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
   const p1 = e.ft.stageProposal(st.taskId, { summary: '提案一' });
   const p2 = e.ft.stageProposal(st.taskId, { summary: '提案二' });
 
   await e.manager.pumpTasks(sid);
-  assert.equal(e.ft.calls.taskDecide.length, 0, 'manual mode never auto-decides');
+  assert.equal(e.ft.calls.taskDecide.length, 0, 'task proposals never auto-approved by drawer pump in any card mode');
 
-  const denied = await tool(e, sid, 'wb_decide_proposals', { proposalIds: [p1], decision: 'approve' });
-  assert.equal(denied.ok, false);
-  assert.equal(denied.code, 'DENIED');
-  assert.equal(e.ft.calls.taskDecide.length, 0);
-
-  const snapBefore = e.manager.snapshotForTest(sid);
-  assert.equal(snapBefore.trackedTasks[0].pendingItems.length, 2, 'pending proposals visible in drawer snapshot');
-
+  await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'data' }, e.access);
   const one = await e.manager.run({ action: 'assistantTaskDecide', sessionId: sid, proposalId: p1, decision: 'approve', boardId: e.board.id, requestId: 'u-one' }, e.access);
   assert.equal(one.decisionResult.results[0].outcome, 'committed');
-  assert.equal(e.ft.calls.taskDecide.length, 1);
-  assert.equal(one.lastTaskCommit.seq, 1);
-  assert.equal(one.approvalMode, 'manual', 'approving one does not change manual mode');
+  assert.equal(one.approvalMode, 'data', 'user manual task approve does not change card approvalMode');
+  assert.equal(e.ft.getTask(st.taskId).proposals.find(p => p.id === p1).status, 'committed');
 
   const all = await e.manager.run({ action: 'assistantTaskDecide', sessionId: sid, decision: 'approve', allPending: true, boardId: e.board.id, requestId: 'u-all' }, e.access);
-  assert.equal(all.decisionResult.results.filter(r => r.outcome === 'committed').length, 1, 'remaining proposal approved via approve-all');
-  assert.equal(e.ft.calls.taskDecide.length, 2);
-  assert.ok(all.items.some(it => it.role === 'notice' && /批准/.test(it.text)), 'manual approvals write receipt notice visible in drawer');
-  const promptText = (await import('../../src/dshome/platform/studio/host/assistant.mjs')).buildAssistantSystemPrompt(e.managerTaskRecordForTest ? e.managerTaskRecordForTest(sid) : { boardId: e.board.id, lastKnownBoard: e.board, boardDigest: null, context: { selected: {} }, cards: new Map(), knownBoards: [], systemNotes: [] });
-  assert.ok(typeof promptText === 'string');
+  assert.equal(all.decisionResult.approvedCount, 1);
+  assert.equal(all.trackedTasks.find(w => w.taskId === st.taskId)?.pendingProposals, 0, 'tracked pending count synced exactly from task snapshot');
+  assert.ok(all.linkageNotice?.text.includes('批准'), 'linkageNotice shows approve result');
+
+  const revNow = (await e.store.run({ action: 'get', id: e.board.id })).revision;
+  await e.manager.notifyBoardTaskCommitted(e.board.id, { revision: revNow + 2, count: 2, titles: ['提案一', '提案二'] });
+  const wakes1 = e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]'));
+  assert.equal(wakes1.length, 1, 'unified commit hook sends one [工作台回执] wake');
+  assert.ok(wakes1[0].req.content[0].text.includes('已批准落表 2 项受控任务提案'));
+  assert.equal(typeof wakes1[0].source?.throwIfAborted, 'function', 'wake prompt receives real non-aborted AbortSignal');
+  const snapAfterNotify = e.manager.snapshotForTest(sid);
+  assert.equal(snapAfterNotify.lastTaskCommit.seq, 1);
+  assert.ok(snapAfterNotify.items.some(it => it.role === 'notice' && /批准/.test(it.text)));
+
+  await e.manager.notifyBoardTaskCommitted(e.board.id, { revision: revNow + 2, count: 2, titles: ['提案一'] });
+  assert.equal(e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]')).length, 1, 'same board revision dedupe never sends duplicate model wake');
 });
 
-test('data / all 档自动落表 CRUD 提案并唤醒模型；STALE 冲突自动切回 manual 且绝不循环重试', async t => {
+test('确认卡自动写未成功时只切回确认卡手动档，不触碰任务提案', async t => {
   const e = await makeEnv(t);
   const sid = await openBound(e);
-  const setRes = await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'data' }, e.access);
-  assert.equal(setRes.approvalMode, 'data');
-
   const st = await tool(e, sid, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
-  const good = e.ft.stageProposal(st.taskId, { summary: '正常提案' });
-  const stale = e.ft.stageProposal(st.taskId, { summary: '过期提案' });
-  const nonCrud = e.ft.stageProposal(st.taskId, { summary: '后续非CRUD', ops: [{ op: 'remove', table: 'outline' }] });
-  const errProp = e.ft.stageProposal(st.taskId, { summary: '后续异常提案' });
-  e.ft.staleIds.add(stale);
-  e.ft.errIds.add(errProp);
+  e.ft.stageProposal(st.taskId, { summary: '任务提案保持待批' });
 
-  await e.manager.pumpTasks(sid);
-  const task = e.ft.getTask(st.taskId);
-  assert.equal(task.proposals.find(p => p.id === good).status, 'committed');
-  assert.equal(task.proposals.find(p => p.id === stale).status, 'pending', 'old-base proposal is never sent to kernel at all');
-  assert.equal(task.proposals.find(p => p.id === nonCrud).status, 'pending');
-  assert.equal(task.proposals.find(p => p.id === errProp).status, 'pending');
+  const c = await tool(e, sid, 'wb_propose_data_change', { summary: '改标题卡', actions: [{ type: 'edit', table: 'outline', id: 'o1', field: 'title', value: '外部推进后失效的新标题' }] });
+  assert.equal(c.ok, true, JSON.stringify(c));
+  const bNow = await e.store.run({ action: 'get', id: e.board.id });
+  await e.store.run({
+    action: 'edit', id: e.board.id, expectedRevision: bNow.revision, requestId: 'card-stale-ext',
+    actions: [{ type: 'edit', table: 'outline', id: 'o1', field: 'title', value: '外部先改的标题' }],
+  }, () => true);
 
-  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === stale).length, 0);
-  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === nonCrud).length, 0, 'auto mode stops immediately after first non-committed result');
-  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === errProp).length, 0);
-
-  const wakeCalls1 = e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]'));
-  assert.equal(wakeCalls1.length, 1, 'exactly one consolidated [工作台回执] wake sent for auto task commit batch');
-  assert.ok(wakeCalls1[0].req.content[0].text.includes('自动批准并落表'));
-  assert.equal(typeof wakeCalls1[0].source?.throwIfAborted, 'function', 'wake prompt receives real AbortSignal for host gateway');
-
-  for (let i = 0; i < 3; i++) await e.manager.pumpTasks(sid);
-  assert.equal(e.ft.calls.taskDecide.filter(c => c.proposalId === stale).length, 0, 'old-base proposal never attempted in repeated pumps');
-  assert.equal(e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]')).length, 1, 'no repeated wake messages on failure');
-
-  const snap = e.manager.snapshotForTest(sid);
-  assert.equal(snap.approvalMode, 'manual', 'auto failure/conflict reverts session approval mode to manual');
-  assert.equal(snap.linkageNotice?.isError, true, 'drawer linkageNotice surfaces manual-handling reason');
-  assert.ok(snap.items.some(it => it.role === 'notice' && /自动落表/.test(it.text)));
-  assert.ok(snap.items.some(it => it.role === 'notice' && /手动处理/.test(it.text)));
-  assert.ok(/旧版本/.test(snap.linkageNotice.text));
-  assert.equal(snap.lastTaskCommit !== null, true);
-});
-
-test('非 CRUD 与 taskDecide 抛错的提案在自动档不批/不重试并切回 manual，且不投递模型唤醒', async t => {
-  const e1 = await makeEnv(t);
-  const s1 = await openBound(e1);
-  await e1.manager.run({ action: 'assistantSetApproval', sessionId: s1, mode: 'all' }, e1.access);
-  const st1 = await tool(e1, s1, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
-  const nonCrud = e1.ft.stageProposal(st1.taskId, { summary: '非CRUD', ops: [{ op: 'remove', table: 'outline' }] });
-  await e1.manager.pumpTasks(s1);
-  assert.equal(e1.ft.calls.taskDecide.filter(c => c.proposalId === nonCrud).length, 0);
-  assert.equal(e1.manager.snapshotForTest(s1).approvalMode, 'manual');
-  assert.equal(e1.sc.calls.prompt.length, 0, 'non-CRUD rejection does not wake model to retry');
-
-  const e2 = await makeEnv(t);
-  const s2 = await openBound(e2);
-  await e2.manager.run({ action: 'assistantSetApproval', sessionId: s2, mode: 'all' }, e2.access);
-  const st2 = await tool(e2, s2, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
-  const bad = e2.ft.stageProposal(st2.taskId, { summary: '存储失败' });
-  e2.ft.errIds.add(bad);
-  await e2.manager.pumpTasks(s2);
-  for (let i = 0; i < 3; i++) await e2.manager.pumpTasks(s2);
-  assert.equal(e2.ft.calls.taskDecide.filter(c => c.proposalId === bad).length, 1, 'errored proposal attempted at most once');
-  assert.equal(e2.manager.snapshotForTest(s2).approvalMode, 'manual');
-  assert.equal(e2.sc.calls.prompt.length, 0);
-
-  const e3 = await makeEnv(t);
-  const s3 = await openBound(e3);
-  await e3.manager.run({ action: 'assistantSetApproval', sessionId: s3, mode: 'all' }, e3.access);
-  const st3 = await tool(e3, s3, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
-  const kp = e3.ft.stageProposal(st3.taskId, { summary: '内核返回stale' });
-  e3.ft.staleIds.add(kp);
-  await e3.manager.pumpTasks(s3);
-  for (let i = 0; i < 3; i++) await e3.manager.pumpTasks(s3);
-  assert.equal(e3.ft.calls.taskDecide.filter(c => c.proposalId === kp).length, 1, 'kernel stale outcome attempted once then stopped');
-  assert.equal(e3.ft.getTask(st3.taskId).proposals.find(p => p.id === kp).status, 'stale');
-  assert.equal(e3.manager.snapshotForTest(s3).approvalMode, 'manual');
-  assert.equal(e3.sc.calls.prompt.length, 0);
+  const setRes = await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'data' }, e.access);
+  assert.equal(setRes.approvalMode, 'manual', 'stale card auto-apply switches card approvalMode back to manual');
+  assert.equal(setRes.linkageNotice?.isError, true);
+  assert.equal(e.ft.calls.taskDecide.length, 0, 'card auto failure never touches task proposals');
+  assert.equal(e.ft.getTask(st.taskId).proposals.filter(p => p.status === 'pending').length, 1);
 });
 
 test('删行数据卡永不自动批（含 data/all 档）；data 档自动批普通数据卡并唤醒；manual 档全部手点', async t => {
@@ -408,7 +362,7 @@ test('删行数据卡永不自动批（含 data/all 档）；data 档自动批�
   assert.equal(cardAutoEligible('all', dsCard), true);
   assert.equal(cardAutoEligible('manual', okCard), false);
 });
-test('assistantStopTasks 只取消本会话发起的活跃任务并切回手动档，不影响外部任务', async t => {
+test('assistantStopTasks 只取消本会话发起的活跃任务且不重置确认卡审批档位、不影响外部任务', async t => {
   const e = await makeEnv(t);
   const sid = await openBound(e);
   await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'all' }, e.access);
@@ -417,7 +371,7 @@ test('assistantStopTasks 只取消本会话发起的活跃任务并切回手动�
 
   const res = await e.manager.run({ action: 'assistantStopTasks', sessionId: sid }, e.access);
   assert.deepEqual(res.stoppedTasks, [st.taskId]);
-  assert.equal(res.approvalMode, 'manual');
+  assert.equal(res.approvalMode, 'all', 'stopping tasks no longer resets card approvalMode');
   assert.equal(e.ft.getTask(st.taskId).status, 'cancelled');
   assert.equal(e.ft.getTask(unrelatedId).status, 'running', 'unrelated task not cancelled');
 });

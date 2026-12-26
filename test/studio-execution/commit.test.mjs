@@ -528,3 +528,35 @@ test('archive blocks approval without calling store; unarchive stale pending pro
   assert.equal(kernelEdits, 0);
   assert.equal((await h.store.run({ action: 'get', id: h.board.id })).data.contracts[0].risk_level, '低');
 });
+
+test('taskSummary 只读摘要提供 currentBasePending 与 committedProposals，版本前进后即时反映可提交待批数', async t => {
+  const { h, taskId, proposal } = await taskWithProposal(t);
+  const boardId = h.board.id;
+  const sumOf = async () => (await h.run({ action: 'taskList', id: boardId })).tasks.find(x => x.id === taskId);
+  let s = await sumOf();
+  assert.equal(s.pendingProposals, 1);
+  assert.equal(s.currentBasePending, 1);
+  assert.equal(s.committedProposals, 0);
+
+  await h.store.run({
+    action: 'edit', id: boardId, expectedRevision: 1, requestId: 'summary-ext-edit',
+    actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '推进版本用于摘要测试' }],
+  }, () => true);
+  s = await sumOf();
+  assert.equal(s.pendingProposals, 1);
+  assert.equal(s.currentBasePending, 0);
+  assert.equal(s.committedProposals, 0);
+
+  const s2 = await h.run(startRequest(boardId, 2, { requestId: 'summary-start-2' }));
+  await waitTask(h, boardId, s2.task.id);
+  const d2 = await h.run({ action: 'taskGet', id: boardId, taskId: s2.task.id });
+  const p2 = d2.task.proposals.find(p => p.status === 'pending');
+  await h.run({ action: 'taskDecide', id: boardId, expectedRevision: 2, requestId: 'summary-decide-2', proposalId: p2.id, decision: 'approve' });
+  const s1After = await sumOf();
+  assert.equal(s1After.committedProposals, 0);
+  const listNow = await h.run({ action: 'taskList', id: boardId });
+  const sum2 = listNow.tasks.find(x => x.id === s2.task.id);
+  assert.equal(sum2.committedProposals, 1);
+  assert.equal(sum2.currentBasePending, 0);
+  assert.ok(proposal.id !== p2.id);
+});
