@@ -333,3 +333,75 @@ test('Studio toggle mounts drawer inside docked wsc-mainrow (not absolute overla
   assert.ok(drawerNode);
   assert.ok(bridge.slotCalls.some(c => c.name === WHALE_SESSION_SLOT), 'Studio toggle drawer uses injected hostBridge slot');
 });
+
+
+test('drawer approval mode buttons, task/proposal panel actions and live task commit board refresh work without input controls', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const bridge = makeHostBridge(runtime);
+  const storage = fakeStorage();
+  const committedBoards = [];
+  let mode = 'manual';
+  const taskState = {
+    taskId: 'task-1', boardId: 'b-novel', templateKey: 'gen_ideas', title: '创意任务',
+    status: 'awaiting_review', pendingProposals: 1, lastRunStatus: 'completed', note: null,
+    pendingItems: [{ proposalId: 'p_1', status: 'pending', summary: '候选设定A', baseRevision: 9, creates: 1, updates: 0, tables: ['t'], previews: [{ table: 't', field: 'k', text: 'v' }], resultRevision: null, createdAt: 1 }],
+  };
+  const baseSnap = sid => ({
+    sessionId: sid, hostSession: true, status: 'bound', seq: 2, cards: [], boardId: 'b-novel', boardDigest: null,
+    approvalMode: mode, trackedTasks: structuredClone([taskState]), lastTaskCommit: null,
+  });
+  let commitSeq = 0;
+  const { api, calls } = mockApi(req => {
+    if (req.action === 'assistantOpen') return baseSnap(req.sessionId ?? 'hs-task');
+    if (req.action === 'assistantGet') return baseSnap(req.sessionId);
+    if (req.action === 'assistantSetApproval') { mode = req.mode; return baseSnap(req.sessionId); }
+    if (req.action === 'assistantTaskDecide') {
+      if (req.decision === 'approve' && !req.allPending) {
+        taskState.pendingItems = []; taskState.pendingProposals = 0; taskState.status = 'completed';
+      }
+      commitSeq += 1;
+      const res = { ...baseSnap(req.sessionId), decisionResult: { ok: true, approvedCount: 1 } };
+      res.lastTaskCommit = { seq: commitSeq, at: Date.now(), items: [{ boardId: 'b-novel', revision: 10, count: 1 }] };
+      return res;
+    }
+    if (req.action === 'assistantStopTasks') {
+      taskState.status = 'cancelled'; mode = 'manual';
+      return { ...baseSnap(req.sessionId), stoppedTasks: ['task-1'] };
+    }
+    throw new Error('unexpected ' + req.action);
+  });
+
+  const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 500, storage });
+  const props = { api, board: boardObj, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted: bid => committedBoards.push(bid), hostBridge: bridge };
+  runtime.mount(runtime.h(Drawer, props));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'batch')), 'approval buttons rendered');
+
+  assert.equal(runtime.inputs().length, 0, 'no self-written input/select/textarea added to drawer');
+  const manualBtn = runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'manual');
+  assert.equal(manualBtn.props['aria-pressed'], true);
+  runtime.click(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'batch'));
+  await settleUntil(runtime, () => mode === 'batch' && runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'batch')?.props['aria-pressed'] === true, 'batch mode selected via RPC');
+  assert.ok(calls.some(c => c.action === 'assistantSetApproval' && c.mode === 'batch'));
+
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-task-proposal-id'] === 'p_1')), 'pending proposal card shown');
+  runtime.click(runtime.find(n => n.props?.['data-task-proposal-approve'] === 'p_1'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'assistantTaskDecide' && c.proposalId === 'p_1' && c.decision === 'approve'), 'single approve RPC sent');
+  await settleUntil(runtime, () => committedBoards.includes('b-novel'), 'live task commit triggers board refresh callback');
+
+  taskState.status = 'running';
+  await settleUntil(runtime, () => { const b = runtime.find(n => n.props?.['data-assistant-stop-tasks'] === 'true'); return b && !b.props.disabled; }, 'stop button enabled after poll');
+  runtime.click(runtime.find(n => n.props?.['data-assistant-stop-tasks'] === 'true'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'assistantStopTasks'), 'stop tasks RPC sent');
+
+  // Approve-all button sends allPending request when pending proposals exist.
+  taskState.status = 'awaiting_review'; taskState.pendingProposals = 1;
+  taskState.pendingItems = [{ proposalId: 'p_2', status: 'pending', summary: '提案2', baseRevision: 10, creates: 1, updates: 0, tables: ['t'], previews: [] }];
+  runtime.update(runtime.h(Drawer, props));
+  await settleUntil(runtime, () => {
+    const b = runtime.find(n => n.props?.['data-assistant-approve-all'] === 'true');
+    return b && !b.props.disabled;
+  }, 'approve-all enabled with pending items');
+  runtime.click(runtime.find(n => n.props?.['data-assistant-approve-all'] === 'true'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'assistantTaskDecide' && c.allPending === true && c.decision === 'approve'), 'approve-all RPC sent');
+});

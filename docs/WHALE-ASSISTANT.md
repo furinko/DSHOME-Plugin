@@ -24,7 +24,7 @@
 
 ## 3. 宿主工具注册、会话绑定与提示词段
 
-- **`wb_*` 工具注册到宿主工具根**：`createAssistantManager` 在首次 `assistant*` RPC 时惰性通过 `hostCtx.get('tools')`（非助手 RPC 与启动阶段零 `ctx.get` 触碰） 取得宿主 `ToolsService` 并直接调用 `register` 注册 12 个 `wb_*` 工具（带 `output:{schema:{type:'string'}, render}` 原生契约，`execute` 返回 JSON 字符串），保存每个返回的释放函数并缓存每个绑定会话的 `toolMap`。`manager.dispose()` 逐个调用释放函数，工具全部注销（不额外声明 `inject`，最小无 `tools` 测试宿主自动跳过）工具名与业务处理完全复用 `assistant-tools.mjs` 的 `buildAssistantTools`（未改工具内部业务逻辑）。
+- **`wb_*` 工具注册到宿主工具根**：`createAssistantManager` 在首次 `assistant*` RPC 时惰性通过 `hostCtx.get('tools')`（非助手 RPC 与启动阶段零 `ctx.get` 触碰） 取得宿主 `ToolsService` 并直接调用 `register` 注册 15 个 `wb_*` 工具（带 `output:{schema:{type:'string'}, render}` 原生契约，`execute` 返回 JSON 字符串），保存每个返回的释放函数并缓存每个绑定会话的 `toolMap`。`manager.dispose()` 逐个调用释放函数，工具全部注销（不额外声明 `inject`，最小无 `tools` 测试宿主自动跳过）工具名与业务处理完全复用 `assistant-tools.mjs` 的 `buildAssistantTools`（未改工具内部业务逻辑）。
 - **按调用会话定位绑定**：工具 `execute(args, exec)` 从 `exec.agent.session.id` 找到 Host 侧 `sessions` 映射中的绑定记录 `s`。未绑定（非鲸鱼助手打开的会话）或绑定已失效/peer 已断开时返回 `{ok:false, code:'DENIED'|'CANCELLED'}` 字符串，**不读写任何工作台**。
 - **动态 `systemPrompt` 段（会话作用域隔离）**：
   - 绑定会话的 `agent.ctx.systemPrompt.section({ name:'whale:assistant', order:40, text:() => buildAssistantSystemPrompt(s) })` 注入该会话专属动态提示词段，包含工作台实时协作搭档身份、双工具能力分工说明、工作台 `propose-only` 铁律（含向用户说明改动点与影响）、`recentSystemEvents` 用户点击驱动的下一步协作规则、专属工作区目录边界，以及实时共享上下文 JSON（`boundBoard`、实时刷新的 `boardDigest`（各表 label/rowCount/fieldKeys 与视图概览，`assistantGet` 每次轮询同步刷新）、`selectedRowsByTable`、`recentConfirmCards`、`knownBoards`、`workspaceCwd`、`workspaceIsUserSpecified`），以及通用正向协作原则（始终以用户最新的话为准、只做用户要的事/附带动作先问一句、宿主侧栏分组与会话归档交用户在界面管理、用户指定目录优先于默认目录、像并肩同事一样简明汇报）和 `recentSystemEvents`。
@@ -71,3 +71,10 @@
   - 真实 rc.5 `LlmRuntime` + `AgentLoop` Electron 离线探针 `test/studio-host/sdk-assistant.mjs`：生产 `createStudioHost` 在宿主 `ctx.tools` 注册 `wb_*`，真实宿主 Agent 调用工具生成草稿引用确认卡与设计卡，验证未确认不改表、确认后单次原子写入、跨 peer 拒绝、重复确认幂等、下一轮系统提示包含确认结果、冷 dispose+resume 后提示词段自动重挂、未绑定会话工具调用被拒、`dispose` 后工具全部注销。
 - **仍需本轮部署后补验**：抽屉内嵌官方 `conversation.content` 在桌面真实渲染进程的实际挂载高度/滚动与审批链呈现、真实模型经抽屉直接调用宿主文件/终端工具读取本地拆书目录并生成工作台确认卡的端到端效果。
 - **已知边界**：`wb_*` 确认卡与临时草稿仍在 Host 内存中，宿主重启后不保留（已确认写入工作台的修订与宿主会话对话历史均已持久化）；同一张宿主会话若同时在宿主聊天与抽屉两处挂载显示，卡片在抽屉里统一展示，审批卡由各自当前可见视图按宿主原生规则呈现；`chat` 预设的 `allow` 白名单会过滤 `wb_*` 工具（新建鲸鱼会话默认指定 `standard` 预设规避）。
+
+## 工作台任务联动与审批档位
+
+- **生产主循环**：助手优先使用工作台自己的受控任务模板（`execution.tasks`）完成多步生产/审校；少量数据改走数据确认卡，缺表/缺模板走改台确认卡提议补齐。外部终端/文件/子代理用于读取本地参考资料，事实产出以工作台表和提案为准。
+- **任务工具**：`wb_start_task`（发起内核 `taskStart`，模型路线可指定或按会话/宿主目录解析）、`wb_task_detail`（净化详情与提案预览）、`wb_decide_proposals`（仅非 `manual` 档可用）。
+- **审批档位三选一**：`manual`（默认，提案都需你亲手批，抽屉可逐条批或一键批准全部待审）、`batch`（本批任务提案自动落表，批次结束后自动恢复手动）、`auto`（本会话任务提案持续自动批）。自动批仅限受控任务产出的 CRUD 提案；改台确认卡与手拼数据确认卡始终需你亲手确认。抽屉「审批档位」按钮随时切换，「停止我发起的任务」仅停止本会话任务并切回手动。
+- **可观测**：会话由插件后台固定挂入「鲸鱼助手工作区」侧栏分组（宿主正规接口，模型不参与），抽屉任务面板实时展示进度与提案，任务提案落表后工作台自动刷新。

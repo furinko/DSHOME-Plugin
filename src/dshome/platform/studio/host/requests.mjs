@@ -43,6 +43,9 @@ const allowed = {
   assistantDismissCard: 'sessionId cardId',
   assistantReset: 'sessionId',
   assistantCardDetail: 'sessionId cardId',
+  assistantSetApproval: 'sessionId mode',
+  assistantTaskDecide: 'sessionId decision proposalId? boardId? feedback? requestId? allPending?',
+  assistantStopTasks: 'sessionId',
 };
 const messages = {
   INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
@@ -260,6 +263,11 @@ function parseAssistantRequest(r) {
   if ('text' in r) check(typeof r.text === 'string' && r.text.trim().length > 0 && r.text.length <= 8000 && !r.text.includes('\0'));
   if ('context' in r) check(plain(r.context) && JSON.stringify(r.context).length <= 32768);
   if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));
+  if ('mode' in r) check(['manual', 'batch', 'auto'].includes(r.mode));
+  if ('decision' in r) check(['approve', 'reject'].includes(r.decision));
+  if ('proposalId' in r) check(typeof r.proposalId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,124}$/.test(r.proposalId));
+  if ('allPending' in r) check(typeof r.allPending === 'boolean');
+  if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && r.feedback.indexOf(String.fromCharCode(0)) === -1);
   return r;
 }
 

@@ -4,6 +4,7 @@ import { assistantText } from './assistant-locale.mjs';
 import { WHALE_SESSION_SLOT } from './assistant-host.mjs';
 
 const format = (template, values) => String(template).replace(/%([a-z]+)%/g, (m, k) => (k in values ? String(values[k]) : m));
+const ACTIVE_TASK_UI = new Set(['queued', 'running', 'awaiting_review']);
 const uid = () => `ui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
 export const SESSION_MAP_KEY = 'whale.assistant.hostSessionByBoard.v1';
@@ -48,8 +49,11 @@ const style = `
 .wsc-asst[hidden]{display:none!important}
 .wsc-asst-head{display:flex;align-items:center;gap:4px;padding:7px 10px;border-bottom:1px solid var(--ws-line);flex:none}
 .wsc-asst-ctx{flex:none;padding:5px 10px;border-bottom:1px solid var(--ws-line);font-size:12px;color:var(--ws-muted);background:var(--dsw-alias-bg-base,var(--ws-paper));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wsc-asst-cardsbox{flex:none;max-height:38%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);display:flex;flex-direction:column}
+.wsc-asst-cardsbox{flex:none;max-height:32%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);display:flex;flex-direction:column}
 .wsc-asst-cardsbar{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:12px;font-weight:650}
+.wsc-asst-apprbar{flex:none;display:flex;align-items:center;gap:6px;padding:5px 10px;border-bottom:1px solid var(--ws-line);font-size:12px;flex-wrap:wrap;background:var(--ws-paper)}
+.wsc-asst-tasksbox{flex:none;max-height:24%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper)}
+.wsc-asst-taskitem{border:1px solid var(--ws-line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:5px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
 .wsc-asst-cardslist{padding:0 10px 10px;display:flex;flex-direction:column;gap:8px}
 .wsc-asst-conv{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base,var(--ws-paper))}
 .wsc-asst-conv [data-conversation-content]{flex:1;min-height:0}
@@ -165,11 +169,14 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const [issue, setIssue] = React.useState('');
     const [details, setDetails] = React.useState({});
     const [cardsOpen, setCardsOpen] = React.useState(true);
+    const [taskBoxOpen, setTaskBoxOpen] = React.useState(true);
+    const [taskBusy, setTaskBusy] = React.useState('');
     const refsRef = React.useRef(new Map());
     const openSeqRef = React.useRef(0);
     const confirmingRef = React.useRef(new Set());
     const inFlightPoll = React.useRef(false);
     const committedSeenRef = React.useRef(new Set());
+    const seenTaskCommitSeqRef = React.useRef(new Map());
     const latestSelectedRef = React.useRef(selected);
     latestSelectedRef.current = selected;
 
@@ -185,6 +192,15 @@ export function createAssistantDrawer(React, ui, options = {}) {
           if (!committedSeenRef.current.has(key)) {
             committedSeenRef.current.add(key);
             if (notifyCommit) onBoardCommitted?.(card.boardId);
+          }
+        }
+      }
+      if (next.lastTaskCommit && Number.isSafeInteger(next.lastTaskCommit.seq)) {
+        const prevSeq = seenTaskCommitSeqRef.current.get(sid) ?? 0;
+        if (next.lastTaskCommit.seq > prevSeq) {
+          seenTaskCommitSeqRef.current.set(sid, next.lastTaskCommit.seq);
+          for (const item of next.lastTaskCommit.items ?? []) {
+            if (item.boardId) onBoardCommitted?.(item.boardId);
           }
         }
       }
@@ -348,12 +364,108 @@ export function createAssistantDrawer(React, ui, options = {}) {
       }
     }
 
+    async function setApprovalMode(mode) {
+      if (!sessionId || taskBusy) return;
+      setTaskBusy('approval'); setIssue('');
+      try {
+        const res = await api.studio({ action: 'assistantSetApproval', sessionId, mode });
+        storeSnap(sessionId, res);
+      } catch (err) { setIssue(err?.message || t('OpenSessionFailed')); }
+      finally { setTaskBusy(''); }
+    }
+
+    async function decideTaskProposal(proposalId, decision, boardIdOverride, allPending = false) {
+      if (!sessionId || taskBusy) return;
+      setTaskBusy(allPending ? 'all' : (proposalId || 'one')); setIssue('');
+      try {
+        const bid = boardIdOverride || boardIdArg;
+        const req = {
+          action: 'assistantTaskDecide', sessionId, decision, requestId: uid(),
+          ...(proposalId ? { proposalId } : {}), ...(bid ? { boardId: bid } : {}),
+          ...(allPending ? { allPending: true } : {}),
+        };
+        const res = await api.studio(req);
+        storeSnap(sessionId, res);
+      } catch (err) { setIssue(err?.message || t('OpenSessionFailed')); }
+      finally { setTaskBusy(''); }
+    }
+
+    async function stopMyTasks() {
+      if (!sessionId || taskBusy) return;
+      setTaskBusy('stop'); setIssue('');
+      try {
+        const res = await api.studio({ action: 'assistantStopTasks', sessionId });
+        storeSnap(sessionId, res);
+      } catch (err) { setIssue(err?.message || t('OpenSessionFailed')); }
+      finally { setTaskBusy(''); }
+    }
+
+    const trackedTasks = Array.isArray(snap?.trackedTasks) ? snap.trackedTasks : [];
+    const hasActiveTracked = trackedTasks.some(w => ACTIVE_TASK_UI.has(w.status));
+    const hasPendingTracked = trackedTasks.some(w => (w.pendingProposals ?? 0) > 0);
+    const taskStatusText = st => {
+      const zhMap = { queued: '排队中', running: '运行中', awaiting_review: '待审批', paused: '已暂停', completed: '已完成', failed: '未完成', cancelled: '已停止' };
+      const enMap = { queued: 'Queued', running: 'Running', awaiting_review: 'Review', paused: 'Paused', completed: 'Done', failed: 'Failed', cancelled: 'Stopped' };
+      return (locale === 'en' ? enMap : zhMap)[st] ?? st;
+    };
     const allCards = sortDrawerCards(snap?.cards ?? []);
     const pendingCards = allCards.filter(c => c.status === 'pending' || c.status === 'committing');
     const handledCards = allCards.filter(c => c.status !== 'pending' && c.status !== 'committing');
     const selectedRows = normalizeSelected(selected);
     const selectedCount = Object.values(selectedRows).reduce((n, arr) => n + arr.length, 0);
     const contextText = `${t('BoundBoard')}: ${board ? `${board.name} · v${board.revision}` : t('NoBoardBound')}${selectedCount ? ` · ${format(t('SelectedRows'), { n: selectedCount })}` : ''}`;
+
+    function renderProposalItem(w, p) {
+      return h('div', { key: p.proposalId, className: 'wsc-asst-card', 'data-task-proposal-id': p.proposalId, style: { padding: '8px', gap: '4px' } },
+        h('div', { style: { fontSize: '12px' } }, p.summary || p.proposalId),
+        h('div', { style: { fontSize: '11px', color: 'var(--ws-muted)' } },
+          format(t('TaskCreateCount'), { n: p.creates ?? 0 }) + ' · ' + format(t('TaskUpdateCount'), { n: p.updates ?? 0 }) + ((p.tables ?? []).length ? ' · ' + p.tables.join(', ') : '')),
+        (p.previews ?? []).length > 0
+          ? h('div', { style: { fontSize: '11px', color: 'var(--ws-muted)' } }, (p.previews ?? []).map(pv => pv.field + ': ' + pv.text).join(' / '))
+          : null,
+        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
+          btn(t('ApproveOne'), () => { void decideTaskProposal(p.proposalId, 'approve', w.boardId); }, Boolean(taskBusy), 'primary', { 'data-task-proposal-approve': p.proposalId, style: { fontSize: '12px', whiteSpace: 'nowrap' } }),
+          btn(t('RejectOne'), () => { void decideTaskProposal(p.proposalId, 'reject', w.boardId); }, Boolean(taskBusy), '', { 'data-task-proposal-reject': p.proposalId, style: { fontSize: '12px', whiteSpace: 'nowrap' } })));
+    }
+
+    function renderTrackedTask(w) {
+      const pendingItems = w.pendingItems ?? [];
+      return h('div', { key: w.taskId, className: 'wsc-asst-taskitem', 'data-tracked-task-id': w.taskId },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+          h('strong', { style: { flex: '1', minWidth: '0', overflowWrap: 'anywhere', fontSize: '12px' } }, w.title || w.templateKey),
+          h('span', { className: 'wsc-asst-exectag' }, taskStatusText(w.status))),
+        h('div', { style: { fontSize: '11px', color: 'var(--ws-muted)' } },
+          (w.pendingProposals ?? 0) > 0 ? w.templateKey + ' · ' + t('TaskPendingProps') + ' ' + w.pendingProposals : w.templateKey),
+        pendingItems.length > 0
+          ? h('div', { className: 'wsc-stack', style: { gap: '6px' } }, ...pendingItems.slice(0, 5).map(p => renderProposalItem(w, p)))
+          : null);
+    }
+
+    function renderApprovalBar() {
+      if (!sessionId) return null;
+      const mode = snap?.approvalMode ?? 'manual';
+      return h('div', { className: 'wsc-asst-apprbar', 'data-assistant-approval-bar': 'true' },
+        h('span', { style: { flex: 'none', fontWeight: 650, fontSize: '12px' } }, t('ApprovalLabel')),
+        ...['manual', 'batch', 'auto'].map(m => btn(t('Approval_' + m), () => { void setApprovalMode(m); }, Boolean(taskBusy), mode === m ? 'primary' : 'plain', {
+          'aria-pressed': mode === m, 'data-assistant-approval-mode': m,
+          style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', whiteSpace: 'nowrap' },
+        })),
+        h('div', { style: { fontSize: '11px', color: 'var(--ws-muted)', width: '100%' } }, t('ApprovalHint_' + mode)));
+    }
+
+    function renderTasksPanel() {
+      if (!sessionId || trackedTasks.length === 0) return null;
+      return h('div', { className: 'wsc-asst-tasksbox', 'data-assistant-tasks': 'true' },
+        h('div', { className: 'wsc-asst-cardsbar' },
+          btn(taskBoxOpen ? '▾' : '▸', () => setTaskBoxOpen(v => !v), false, 'plain', { 'aria-expanded': taskBoxOpen, 'data-task-box-toggle': 'true', style: { padding: '2px 4px' } }),
+          h('span', null, t('TrackedTasksTitle') + ' · ' + trackedTasks.length),
+          h('div', { style: { flex: '1' } }),
+          btn(t('ApproveAllPending'), () => { void decideTaskProposal(null, 'approve', boardIdArg, true); }, Boolean(taskBusy) || !hasPendingTracked, 'plain', { 'data-assistant-approve-all': 'true', style: { fontSize: '12px', whiteSpace: 'nowrap' } }),
+          btn(t('StopMyTasks'), () => { void stopMyTasks(); }, Boolean(taskBusy) || !hasActiveTracked, 'plain', { 'data-assistant-stop-tasks': 'true', style: { fontSize: '12px', whiteSpace: 'nowrap' } })),
+        taskBoxOpen
+          ? h('div', { className: 'wsc-asst-cardslist' }, ...trackedTasks.map(w => renderTrackedTask(w)))
+          : null);
+    }
 
     if (!open) return null;
     return h('aside', {
@@ -371,6 +483,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
         btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none' } })),
       h('div', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true', title: contextText }, contextText),
       issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
+      renderApprovalBar(),
+      renderTasksPanel(),
       allCards.length > 0 && h('div', { className: 'wsc-asst-cardsbox', 'data-assistant-cards': 'true' },
         h('div', { className: 'wsc-asst-cardsbar' },
           btn(cardsOpen ? '▾' : '▸', () => setCardsOpen(v => !v), false, 'plain', { 'aria-expanded': cardsOpen, 'aria-label': t('PendingCards') }),

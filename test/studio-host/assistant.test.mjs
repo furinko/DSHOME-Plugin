@@ -115,10 +115,11 @@ async function callTool(manager, sid, name, args = {}, signal) {
   return JSON.parse(text);
 }
 
-test('manager registers 12 wb_* host tool definitions with native output contract and rejects unbound session calls without touching board', async t => {
+test('manager registers 15 wb_* host tool definitions with native output contract and rejects unbound session calls without touching board', async t => {
   const { manager, store, board } = await directManager(t);
   const names = manager.hostToolDefinitions.map(d => d.name);
-  assert.equal(names.length, 12);
+  assert.equal(names.length, 15);
+  for (const n of ['wb_start_task', 'wb_task_detail', 'wb_decide_proposals']) assert.ok(names.includes(n));
   for (const d of manager.hostToolDefinitions) {
     assert.ok(d.description.length > 10);
     assert.equal(d.parameters.type, 'object');
@@ -381,7 +382,7 @@ test('root session/event turn-start listener re-attaches prompt section only for
   assert.equal(listenerFn, null, 'lazy startup: no session/event subscription before any assistant RPC');
 
   await d.manager.run({ action: 'assistantOpen', boardId: d.board.id, sessionId: 'evt-bound' }, d.access);
-  assert.equal(toolRegistrations.length, 12);
+  assert.equal(toolRegistrations.length, 15);
   assert.equal(typeof listenerFn, 'function');
   assert.equal(env.sections.length, 1, 'assistantOpen attached prompt section once');
   // Simulate cold resume: new live agent ctx in fake agents map, then turn/start fires.
@@ -394,7 +395,7 @@ test('root session/event turn-start listener re-attaches prompt section only for
   assert.equal(env.sections.length, 2, 'turn/start on unbound session never injects whale prompt');
 
   await d.manager.dispose();
-  assert.equal(toolDisposedCount, 12, 'all 12 registered host tools explicitly unregistered on manager.dispose');
+  assert.equal(toolDisposedCount, 15, 'all 15 registered host tools explicitly unregistered on manager.dispose');
   assert.equal(listenerCleanupCount, 1, 'session/event root listener removed on manager.dispose');
 });
 
@@ -422,7 +423,7 @@ test('studio RPC wire accepts provider-less assistantOpen with host sessionId an
   assert.equal(sc.calls.create.at(-1).cwd, 'D:/资料/拆书');
 });
 
-test('defaultSessionTarget pure helper and plain default cwd creation without touching workspaceRegistry', async t => {
+test('defaultSessionTarget pure helper and default workspace group registration for sidebar observability', async t => {
   assert.deepEqual(defaultSessionTarget({ cwd: ' E:/books ' }, [{ id: 'w1' }], 'C:/proc'), { cwd: 'E:/books' });
   assert.deepEqual(defaultSessionTarget({}, [{ id: 'w1' }], 'C:/proc'), { workspaceId: 'w1' });
   assert.deepEqual(defaultSessionTarget({}, [], 'C:/proc'), { cwd: 'C:/proc' });
@@ -430,67 +431,95 @@ test('defaultSessionTarget pure helper and plain default cwd creation without to
 
   const wsSc = fakeSessionController();
   const store = createStore(taskMemory());
-  const wsRegistryCalls = [];
+  const registry = new Map();
+  const createCalls = [];
+  const wsRegistry = {
+    resolveByPath: async p => registry.get(p) ?? null,
+    create: async (p, title) => {
+      createCalls.push({ p, title });
+      const ws = { id: 'ws-whale-group-1', path: p, title };
+      registry.set(p, ws);
+      return ws;
+    },
+  };
+  const fsOps = memWorkspaceFs();
   const manager = createAssistantManager({
     store,
-    hostCtx: {
-      get: name => name === 'workspaceRegistry'
-        ? { create: async (...a) => { wsRegistryCalls.push(a); throw new Error('must not call workspaceRegistry.create'); }, list: () => [{ id: 'ws-9', path: 'D:/ws' }] }
-        : null,
-    },
+    hostCtx: { get: name => (name === 'workspaceRegistry' ? wsRegistry : null) },
   }, {
     sessionController: wsSc, agents: null,
-    workspaceBaseDir: 'D:/virtual-test-home',
-    workspaceFs: memWorkspaceFs(),
+    workspaceBaseDir: 'D:/virtual-test-home', workspaceFs: fsOps,
   });
   t.after(async () => { await manager.dispose(); await store.close(); });
   const peer = new AbortController().signal;
   const access = { peer, owner: () => true, authorized: () => !peer.aborted };
-  const opened = await manager.run({ action: 'assistantOpen', boardId: '' }, access);
-  assert.equal(wsSc.calls.create.length, 1);
-  assert.deepEqual(wsSc.calls.create[0], { agentPreset: 'standard', cwd: join('D:/virtual-test-home', 'whale-assistant-workspace') }, 'default dir is used as plain cwd');
-  assert.equal('workspaceId' in wsSc.calls.create[0], false, 'never pass workspaceId to sessionController.create');
-  assert.equal(wsRegistryCalls.length, 0, 'never register workspace in DSH sidebar via workspaceRegistry');
-  assert.equal(opened.workspaceTitle, null);
-  assert.equal(opened.workspaceCwd, wsSc.calls.create[0].cwd);
+  const o1 = await manager.run({ action: 'assistantOpen', boardId: '' }, access);
+  const o2 = await manager.run({ action: 'assistantOpen', boardId: '' }, access);
+  assert.equal(o1.workspaceTitle, '鲸鱼助手工作区');
+  assert.equal(o2.workspaceTitle, '鲸鱼助手工作区');
+  assert.equal(createCalls.length, 1, 'workspace group created once and reused via resolveByPath');
+  assert.equal(createCalls[0].title, '鲸鱼助手工作区');
+  assert.equal(wsSc.calls.create.length, 2);
+  for (const c of wsSc.calls.create.slice(0, 2)) assert.deepEqual(c, { agentPreset: 'standard', workspaceId: 'ws-whale-group-1' }, 'default whale sessions join the dedicated visible workspace group');
+  assert.equal('workspaceSetupError' in o1, false);
   await manager.run({ action: 'assistantOpen', boardId: '', cwd: 'D:/custom-dir' }, access);
-  assert.deepEqual(wsSc.calls.create[1], { agentPreset: 'standard', cwd: 'D:/custom-dir' });
+  assert.deepEqual(wsSc.calls.create[2], { agentPreset: 'standard', cwd: 'D:/custom-dir' }, 'explicit cwd still creates by plain cwd without forcing group');
 });
 
-test('default dir on real disk creates README once, reuses dir, and never registers DSH workspace', async t => {
-  const tmpBase = await mkdtemp(join(tmpdir(), 'whale-plain-dir-'));
+test('dedicated workspace on real disk writes README with wx once, registers group, and reuses it', async t => {
+  const tmpBase = await mkdtemp(join(tmpdir(), 'whale-group-dir-'));
   const sc = fakeSessionController();
   const store = createStore(taskMemory());
   const board = await seedBoard(store, novelDef(), seedData());
-  let wsRegistryTouched = 0;
-  const hostCtx = {
-    get: name => name === 'workspaceRegistry'
-      ? { resolveByPath: async () => { wsRegistryTouched++; throw new Error('unexpected'); }, create: async () => { wsRegistryTouched++; throw new Error('unexpected'); } }
-      : null,
+  let ws = null;
+  const wsRegistry = {
+    resolveByPath: async () => ws,
+    create: async (p, title) => { ws = { id: 'ws-real-1', path: p, title }; return ws; },
   };
+  const hostCtx = { get: name => (name === 'workspaceRegistry' ? wsRegistry : null) };
   const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null, workspaceBaseDir: tmpBase });
   const peer = new AbortController().signal;
   const access = { peer, owner: () => true, authorized: () => !peer.aborted };
   t.after(async () => { await manager.dispose(); await store.close(); await rm(tmpBase, { recursive: true, force: true }); });
 
   const o1 = await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
-  const o2 = await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
+  await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
   const expectedDir = join(tmpBase, 'whale-assistant-workspace');
-  assert.notEqual(o1.sessionId, o2.sessionId);
-  assert.equal(sc.calls.create.length, 2);
-  for (const c of sc.calls.create) assert.deepEqual(c, { agentPreset: 'standard', cwd: expectedDir });
-  assert.equal(o1.workspaceCwd, expectedDir);
-  assert.equal(o1.workspaceTitle, null);
-  assert.equal('workspaceSetupError' in o1, false);
-  assert.equal(wsRegistryTouched, 0);
-  assert.equal(o1.boardDigest.name, board.name);
+  for (const c of sc.calls.create.slice(0, 2)) assert.deepEqual(c, { agentPreset: 'standard', workspaceId: 'ws-real-1' });
+  assert.equal(o1.workspaceCwd, ws.path);
+  assert.equal(o1.workspaceTitle, '鲸鱼助手工作区');
 
   const readmePath = join(expectedDir, 'README.md');
-  const text = await readFile(readmePath, 'utf8');
-  assert.ok(text.includes('不注册为宿主侧栏工作区'));
+  assert.ok((await readFile(readmePath, 'utf8')).includes('鲸鱼助手'));
   await writeFile(readmePath, 'USER CUSTOM README - DO NOT OVERWRITE', 'utf8');
   await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
-  assert.equal(await readFile(readmePath, 'utf8'), 'USER CUSTOM README - DO NOT OVERWRITE', 'README written with wx flag never clobbers existing file');
+  assert.equal(await readFile(readmePath, 'utf8'), 'USER CUSTOM README - DO NOT OVERWRITE');
+});
+
+test('workspaceRegistry unavailable falls back to plain cwd and mkdir failure surfaces workspaceSetupError', async t => {
+  const scNoReg = fakeSessionController();
+  const store = createStore(taskMemory());
+  const m1 = createAssistantManager({ store, hostCtx: { get: () => null } }, {
+    sessionController: scNoReg, agents: null, workspaceBaseDir: 'D:/virt-fallback', workspaceFs: memWorkspaceFs(),
+  });
+  t.after(async () => { await m1.dispose(); await store.close(); });
+  const access = { peer: new AbortController().signal, owner: () => true, authorized: () => true };
+  const o1 = await m1.run({ action: 'assistantOpen', boardId: '' }, access);
+  assert.equal(o1.workspaceTitle, null);
+  assert.equal(typeof scNoReg.calls.create[0].cwd, 'string');
+  assert.equal('workspaceId' in scNoReg.calls.create[0], false);
+
+  const scFail = fakeSessionController();
+  const m2 = createAssistantManager({ store, hostCtx: { get: name => (name === 'workspaceRegistry' ? { create: async () => ({ id: 'never' }) } : null) } }, {
+    sessionController: scFail, agents: null, workspaceBaseDir: 'D:/virtual-fail-base',
+    workspaceFs: { mkdir: async () => { throw Object.assign(new Error('simulated mkdir denied'), { code: 'EACCES' }); }, writeFile: async () => {} },
+  });
+  t.after(async () => { await m2.dispose(); });
+  const opened = await m2.run({ action: 'assistantOpen', boardId: '' }, access);
+  assert.equal(opened.hostSession, true);
+  assert.equal(opened.workspaceTitle, null);
+  assert.ok(String(opened.workspaceSetupError).includes('EACCES') && String(opened.workspaceSetupError).includes('simulated mkdir denied'));
+  assert.equal('workspaceId' in scFail.calls.create[0], false);
 });
 
 test('explicit user cwd skips default dir creation and marks workspaceIsUserSpecified in prompt context', async t => {
@@ -557,6 +586,7 @@ test('assistant system prompt has clean positive collaboration rules without inc
   assert.ok(p.includes('用并肩同事的自然口吻'));
   assert.ok(p.includes('wb_*') && p.includes('确认卡'));
   assert.ok(p.includes('"workspaceIsUserSpecified":true'));
+  assert.ok(p.includes('wb_start_task') && p.includes('工作台生产主循环'));
   for (const incident of ['app.asar', '401', '403', 'cordis_inspect', 'M0｜', '工单']) {
     assert.equal(p.includes(incident), false, 'prompt must not hardcode incident-specific patch token: ' + incident);
   }

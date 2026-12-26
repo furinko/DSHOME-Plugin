@@ -117,7 +117,7 @@ function toolSpec(name, description, properties, required = []) {
   };
 }
 
-export function buildAssistantTools({ session, store, tasks, access, limits, now, idFactory }) {
+export function buildAssistantTools({ session, store, tasks, access, limits, now, idFactory, taskActions }) {
   const randomId = idFactory ?? randomUUID;
   const cardIdNew = () => randomId().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || makeId('card');
 
@@ -267,6 +267,21 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
         },
       },
     }, ['summary', 'actions']),
+    toolSpec('wb_start_task', '发起工作台的一个受控任务模板（走工作台自己的任务引擎、角色规则、质量闸门与提案审批；适用于多步生产、方案竞标、批量写作、正文生成、审校诊断等）。先用 wb_overview 看 execution.tasks 的模板 key/goal/inputs，需要行输入时先用 wb_query_rows 查真实行 _id。发起后用 wb_task_detail 跟踪；提案审批按当前 approvalMode 处理。', {
+      ...readOnlyBoardProps,
+      templateKey: { type: 'string', description: 'execution.tasks 中定义的模板 key。' },
+      inputs: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false, properties: { key: { type: 'string' }, rowIds: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } } }, required: ['key', 'rowIds'] } },
+      title: { type: 'string' }, provider: { type: 'string' }, model: { type: 'string' },
+      root: { type: 'string', description: '项目/资料根目录路径；仅模板 allowRoot 时允许。' },
+    }, ['templateKey']),
+    toolSpec('wb_task_detail', '只读查看某个受控任务实例的最新进度、当前运行状态与提案列表（含新增行数、修改字段数和预览摘要）。用于跟踪 wb_start_task 发起的任务，避免无间隔空转轮询。', {
+      ...readOnlyBoardProps, taskId: { type: 'string' },
+    }, ['taskId']),
+    toolSpec('wb_decide_proposals', '批准或驳回任务提案（走内核版本校验与原子写入）。仅在非手动审批档（batch/auto）可用；手动审批档（manual）下调用会被拒绝，提案必须由用户亲手点批。decision=reject 时可附 feedback 修改意见供下次继续参考。', {
+      ...readOnlyBoardProps,
+      proposalIds: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string' } },
+      decision: { type: 'string', enum: ['approve', 'reject'] }, feedback: { type: 'string' },
+    }, ['proposalIds', 'decision']),
   ];
 
   const handlers = {
@@ -287,13 +302,14 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       }));
       return {
         ok: true, boardId: board.id, name: board.name, revision: board.revision, archived: board.archived === true,
+        approvalMode: session.taskLink?.approvalMode ?? 'manual',
         extensions: def.extensions ?? [], tables,
         views: def.views.map(v => ({ key: v.key, title: v.title, kind: v.kind, table: v.table, ...(v.group ? { group: v.group } : {}), ...(v.link ? { link: v.link } : {}), ...(v.actions ? { actions: v.actions } : {}) })),
         actions: (def.actions ?? []).map(a => ({ key: a.key, label: a.label, table: a.table, ...(a.when ? { when: a.when } : {}) })),
         operations: (def.operations ?? []).map(o => ({ key: o.key, label: o.label, table: o.table })),
         execution: def.execution ? {
           roles: def.execution.roles.map(r => ({ key: r.key, label: r.label, grants: r.grants, limits: r.limits ?? null })),
-          tasks: def.execution.tasks.map(t => ({ key: t.key, label: t.label, role: t.role, goal: String(t.goal).slice(0, 160), inputs: t.inputs ?? [], allowRoot: t.allowRoot === true })),
+          tasks: def.execution.tasks.map(t => ({ key: t.key, label: t.label, role: t.role, goal: String(t.goal).slice(0, 360), inputs: t.inputs ?? [], allowRoot: t.allowRoot === true })),
         } : null,
       };
     },
@@ -633,6 +649,21 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
         ok: true, cardId: draft.cardId, status: 'pending', opCount: draft.actions.length,
         hint: '数据修改确认卡已展示给用户。只有用户在界面点击「确认写入」后才会真正写入正式表；请在回复中告知用户核对卡片并点击确认，不要声称数据已修改。',
       };
+    },
+
+    async wb_start_task(args) {
+      if (!taskActions?.startTask) return toolFail('UNSUPPORTED', '当前未启用受控任务联动能力。');
+      return taskActions.startTask(session, access, args);
+    },
+
+    async wb_task_detail(args) {
+      if (!taskActions?.taskDetail) return toolFail('UNSUPPORTED', '当前未启用受控任务联动能力。');
+      return taskActions.taskDetail(session, access, args);
+    },
+
+    async wb_decide_proposals(args) {
+      if (!taskActions?.decideProposals) return toolFail('UNSUPPORTED', '当前未启用受控任务联动能力。');
+      return taskActions.decideProposals(session, access, args, { fromUser: false });
     },
   };
 

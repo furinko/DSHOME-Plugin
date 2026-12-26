@@ -3,6 +3,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { domainError, safeMessage, concealPaths, DOMAIN_CODES } from './assistant-core.mjs';
 import { buildAssistantTools, publicCard } from './assistant-tools.mjs';
+import { createTaskLinkage } from './assistant-tasks.mjs';
+import { catalog } from '../../ai/llm.mjs';
 
 const NULLABLE_LIMITS = new Set(['maxStepsPerTurn', 'maxStepsPerHour', 'maxTokensPerHour', 'maxSessionTokens']);
 const DEFAULT_LIMITS = Object.freeze({
@@ -97,13 +99,19 @@ export function buildAssistantSystemPrompt(session) {
     workspaceCwd: session.sessionCwd ?? null,
     workspaceTitle: session.workspaceTitle ?? null,
     workspaceIsUserSpecified: Boolean(session.userSpecifiedCwd),
+    approvalMode: session.taskLink?.approvalMode ?? 'manual',
+    trackedTasks: session.taskLink
+      ? [...session.taskLink.watched.values()].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8).map(w => ({ taskId: w.taskId, title: w.title, status: w.status, pendingProposals: w.pendingProposals ?? 0 }))
+      : [],
   });
   const notes = (session.systemNotes ?? []).slice(-6);
   return [
     '你是「鲸鱼助手」，是用户在「鲸鱼工作台」里的实时协作搭档，不是孤立的编程代理，也不是被动问答机器人。你与用户围绕同一张工作台一起工作：你运行在宿主持久化会话中（有自动压缩、文件与终端工具、技能与子代理），用户就在工作台主面板里看你的成果、审阅你的提案。',
     '协作认知与共同处境：把 boundBoard、boardDigest、selectedRowsByTable 当成你和用户共同看着的同一张台——里面实时记录了工作台名称、当前 revision、各表行数与关键字段、视图构成，以及用户此刻在界面上选中的行。回答与动手前先对齐这份共同上下文；若 boardDigest 显示版本已变或信息不够细，先调 wb_overview / wb_query_rows 核对最新表数据再下结论，绝不凭旧记忆编造表内事实。',
     '协作分工（你能直接做的）：(A) 查台、查行、读定义、读依据、列任务进度用 wb_* 只读工具；(B) 长文草稿、方案草稿用 wb_write_draft / wb_read_draft 写进会话草稿；(C) 本地资料整理（例如读取参考资料目录）、批量文本处理、运行分析脚本、生成外部成果文件等，直接用宿主原生文件/终端/技能/网络/子代理工具去做，遵循宿主当前权限档位。做完外部工作后，主动用用户能懂的话总结你发现了什么、对当前工作台有什么价值、建议下一步怎么用；整理出的设定、候选方案或结构化条目，适合入表时就生成 wb_* 数据确认卡给用户一键写入，不要只停留在聊天或外部文件里。',
-    '工作台 propose-only 铁律（最高优先级）：凡是修改鲸鱼工作台定义或正式表数据，绝不通过 shell、脚本或直接写存储文件绕过确认流程；必须通过 wb_* 工具生成确认卡（改台：wb_patch_definition → wb_validate_definition → wb_stage_design_card；改数据：wb_propose_data_change），由用户在界面上亲自点击「确认应用 / 确认写入」后才会原子写入。发出确认卡后，要用一两句话向用户说清楚「改了什么、为什么改、影响哪些表或字段、请点哪张卡确认」，不要只甩一堆 JSON 让用户自己研究。在用户点击确认、状态变为 committed 之前，绝不声称「已经改好/已写入」。纯问答或只做外部资料整理时不必强行发卡。',
+    '工作台生产主循环（核心工作方式，所有领域通用）：你的主战场是 boundBoard 这张工作台本身，不是外部文件夹。接到目标先读台：用 wb_overview 看表结构、行数与 execution.tasks 任务模板（key、goal、inputs）并用 wb_query_rows 查已有行（行输入必须用真实 _id，绝不编造行 ID）。按任务性质选载体：(A) 少量明确的设定/条目增改 → 用 wb_propose_data_change 发数据确认卡；(B) 多步生产、方案竞标、批量写作、规划/正文/审校等 → 优先用 wb_start_task 发起台上已有的受控任务模板，让工作台自己的任务引擎、角色规则与质量闸门去生产，而不是在聊天里手搓长段文本或直接用通用子代理替代台内任务；(C) 台上缺表、缺字段或缺合适的任务模板 → 走改台三步（wb_patch_definition → wb_validate_definition → wb_stage_design_card）提议补齐，用户确认后再用新模板发起生产。本地终端/文件/子代理用于读取本地参考资料与必要的辅助整理；外部文件是原料或导出件，不拿另建一套外部目录替代工作台产出，事实与进度以工作台表数据、任务提案和 boardDigest 为准。',
+    '任务跟踪与审批档位协作：共享上下文里的 approvalMode 是用户在抽屉选择的当前审批档（manual / batch / auto），trackedTasks 与 recentSystemEvents 会带回任务与落表状态。manual（手动审批）：改台卡、数据卡和受控任务提案都需用户亲手点批，你的 wb_decide_proposals 在此档不可用；提案产出后把内容要点、风险和建议讲清楚，提醒用户在抽屉提案区逐条或一键批准。batch / auto（本批或本会话自动批）：受控任务模板产出的提案由系统按档位自动落表，结果通过 recentSystemEvents 告知你；落表后基于最新 revision 继续推进后续步骤（不要重复发起已完成的环节）；改台卡与模型手拼数据卡仍需用户亲手确认。发起任务后不要连续无间隔空转轮询刷工具：先简要告诉用户发起了哪些任务、预计产出到哪张表，隔一段时间或收到系统回执再查 wb_task_detail。',
+    '工作台 propose-only 铁律（最高优先级）：凡是修改工作台定义或手拼改正式表数据，绝不通过 shell、脚本或直接写存储文件绕过确认流程；必须通过 wb_* 工具生成确认卡（改台：wb_patch_definition → wb_validate_definition → wb_stage_design_card；改数据：wb_propose_data_change），这两类确认卡在任何审批档位下都必须由用户亲手点击确认才会原子写入。受控任务产出的提案遵循内核审批：manual 档由用户亲手批准，batch/auto 档由系统按上面档位规则落表。发出确认卡后，要用一两句话向用户说清楚「改了什么、为什么改、影响哪些表或字段、请点哪张卡确认」。在状态变为 committed 或收到落表系统回执之前，绝不声称「已经写好/已生效」。纯问答或只做外部资料整理时不必强行发卡。',
     '用户点击结果驱动的下一步协作：recentSystemEvents 与 recentConfirmCards 是用户的真实操作回执（可信本机事实，优先于对话里的旧状态）。看到用户确认了某张卡，就基于新 revision 继续推进后续未完成的部分（例如接着补下一批记录、处理下一张关联表、验证联动），不需要让用户再催一句；看到用户选择暂不应用或卡片失效，不要重复推同一张卡，先简短说明原因或换一个更贴合用户意图的方案再征求同意。',
     '协作边界与倾听（通用原则）：始终以用户最新的话为准，用户在任务中补充、纠正或叫停时，立即按最新意图调整后续动作，不再继续已被叫停的方向，已完成且仍有效的结果保留。只做用户要的事，不主动附加清理目录、改动会话归属等用户没要求的动作；拿不准范围时先用一句话问清再动手。宿主左侧栏的工作区分组和会话归档由用户在界面上自行管理，不需要你代办。',
     `当前共享上下文（JSON）：${contextJson}`,
@@ -138,6 +146,7 @@ function toolFail(code, message) {
   return { ok: false, code, error: String(message).slice(0, 380) };
 }
 
+const WHALE_WORKSPACE_TITLE = '鲸鱼助手工作区';
 function procCwdSafe() {
   try { return globalThis.process?.cwd?.() || undefined; } catch { return undefined; }
 }
@@ -159,6 +168,31 @@ export function createAssistantManager(deps, options = {}) {
 
   const getSessionController = () => options.sessionController ?? deps.sessionController ?? safeGetService(hostCtx, 'sessionController');
   const getAgents = () => options.agents ?? deps.agents ?? safeGetService(hostCtx, 'agents');
+
+  async function resolveTaskModelRoute(s, board, args = {}) {
+    const hasP = Boolean(typeof args.provider === 'string' && args.provider.trim());
+    const hasM = Boolean(typeof args.model === 'string' && args.model.trim());
+    if (hasP !== hasM) throw domainError('INVALID', 'provider 与 model 需同时指定或同时省略。');
+    if (hasP && hasM) return { provider: args.provider.trim(), model: args.model.trim() };
+    if (s.taskModelRoute?.provider && s.taskModelRoute?.model) return { ...s.taskModelRoute };
+    let llm = safeGetService(hostCtx, 'llm');
+    if (!llm && typeof deps.getLlm === 'function') { try { llm = deps.getLlm(); } catch { llm = null; } }
+    if (llm) {
+      try {
+        const models = await catalog(llm);
+        if (models.length) return { provider: models[0].provider, model: models[0].model };
+      } catch { /* fall through */ }
+    }
+    throw domainError('NO_MODEL', '未找到可用模型路线，请在 wb_start_task 显式传 provider 与 model。');
+  }
+
+  const linkage = createTaskLinkage({
+    tasks, store, now, idFactory,
+    isAlive: s => sessionAlive(s),
+    notify: (s, text, label, isError) => injectModelNote(s, text, label, isError),
+    refreshBoard: (s, access) => refreshBoardCache(s, access),
+    resolveRoute: resolveTaskModelRoute,
+  }, options.taskPump ?? {});
 
   function sessionAlive(s) {
     try {
@@ -186,6 +220,7 @@ export function createAssistantManager(deps, options = {}) {
       boardDigest: s.boardDigest ?? null,
       workspaceTitle: s.workspaceTitle ?? null,
       workspaceCwd: s.sessionCwd ?? null,
+      ...linkage.publicState(s),
       ...(s.workspaceSetupError ? { workspaceSetupError: s.workspaceSetupError } : {}),
       createdAt: s.createdAt, updatedAt: s.updatedAt,
       ...extra,
@@ -239,6 +274,7 @@ export function createAssistantManager(deps, options = {}) {
 
   function closeSession(s, remove = true) {
     s.closed = true;
+    linkage.onClose(s);
     removePromptSection(s);
     if (s.removePeerListener) {
       try { s.removePeerListener(); } catch {}
@@ -292,13 +328,15 @@ export function createAssistantManager(deps, options = {}) {
       s.updatedAt = now();
       try {
         if (!s.toolMap) {
+          const st = linkage.ensureState(s);
           const toolAccess = {
-            signal: undefined,
+            signal: st.abort.signal,
+            stable: st.abort.signal,
             authorized: () => sessionAlive(s),
             owner: s.owner,
             peer: s.peer,
           };
-          s.toolMap = new Map(buildAssistantTools({ session: s, store, tasks, access: toolAccess, limits, now, idFactory })
+          s.toolMap = new Map(buildAssistantTools({ session: s, store, tasks, access: toolAccess, limits, now, idFactory, taskActions: linkage })
             .map(t => [t.name, t.execute]));
         }
         const runTool = s.toolMap.get(meta.name);
@@ -430,7 +468,7 @@ export function createAssistantManager(deps, options = {}) {
       peer: peer ?? null, owner: owner ?? (() => true), context: sanitizeContext(context),
       status: 'idle', closed: false, seq: 0,
       items: [], cards: new Map(), drafts: new Map(), designDrafts: new Map(), dataDrafts: new Map(),
-      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, workspaceSetupError: null, userSpecifiedCwd: null, toolMap: null,
+      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, workspaceSetupError: null, userSpecifiedCwd: null, taskModelRoute: null, toolMap: null,
       removePromptSection: null, sectionAgentCtx: null, removePeerListener: null,
       createdAt: now(), updatedAt: now(),
       trimItems() { if (this.items.length > 100) this.items.splice(0, this.items.length - 100); },
@@ -449,23 +487,42 @@ export function createAssistantManager(deps, options = {}) {
     return join(baseHome, 'whale-assistant-workspace');
   }
 
-  async function ensureDedicatedDir() {
+  async function createDedicatedWorkspace() {
     const dirPath = dedicatedWorkspaceDir();
-    if (!dirPath) return { error: '无法解析默认目录父路径（DSH_HOME/用户目录未设置）。' };
+    if (!dirPath) return { error: '无法解析专属目录父路径（DSH_HOME/用户目录未设置）。' };
     const fsOps = options.workspaceFs ?? { mkdir, writeFile };
     try {
       await fsOps.mkdir(dirPath, { recursive: true });
       try {
         await fsOps.writeFile(join(dirPath, 'README.md'),
-          '# 鲸鱼助手默认工作目录\n\n本目录由鲸鱼工作台插件创建，仅作为「鲸鱼助手」会话的默认本地工作目录（普通文件夹，不注册为宿主侧栏工作区）。用户指定的创作或项目目录优先于本目录。\n',
+          '# 鲸鱼助手工作区\n\n本目录由鲸鱼工作台插件创建，作为「鲸鱼助手」会话的专属工作区分组目录与普通文件工作目录。用户指定的项目或创作目录优先作为对应工作的主目录。\n',
           { flag: 'wx', encoding: 'utf8' });
       } catch (err) {
         if (err?.code !== 'EEXIST') throw err;
       }
-      return { cwd: dirPath };
     } catch (err) {
       const code = typeof err?.code === 'string' && err.code ? err.code + ': ' : '';
-      return { error: concealPaths(code + String(err?.message || err || '未知错误'), 240) };
+      return { error: concealPaths(code + String(err?.message || err || '目录创建失败'), 240) };
+    }
+    const wsRegistry = safeGetService(hostCtx, 'workspaceRegistry');
+    if (!wsRegistry || typeof wsRegistry.create !== 'function') {
+      return { cwd: dirPath, workspaceTitle: null, workspaceSetupError: null };
+    }
+    try {
+      let ws = null;
+      if (typeof wsRegistry.resolveByPath === 'function') {
+        try { ws = await wsRegistry.resolveByPath(dirPath); } catch { ws = null; }
+      }
+      if (!ws) ws = await wsRegistry.create(dirPath, WHALE_WORKSPACE_TITLE);
+      if (!ws?.id) return { cwd: dirPath, workspaceTitle: null, workspaceSetupError: 'workspaceRegistry 未返回有效分组 id，已回退普通目录。' };
+      return {
+        workspaceId: ws.id,
+        cwd: typeof ws.path === 'string' && ws.path ? ws.path : dirPath,
+        workspaceTitle: typeof ws.title === 'string' && ws.title ? ws.title : WHALE_WORKSPACE_TITLE,
+        workspaceSetupError: null,
+      };
+    } catch (err) {
+      return { cwd: dirPath, workspaceTitle: null, workspaceSetupError: concealPaths(String(err?.message || err || '工作区分组注册失败'), 240) };
     }
   }
 
@@ -474,12 +531,15 @@ export function createAssistantManager(deps, options = {}) {
     if (sc && typeof sc.create === 'function') {
       let target = null, meta = { cwd: null, workspaceTitle: null, workspaceSetupError: null };
       if (!(typeof r.cwd === 'string' && r.cwd.trim())) {
-        const dedicated = await ensureDedicatedDir();
-        if (dedicated?.cwd) {
+        const dedicated = await createDedicatedWorkspace();
+        if (dedicated?.workspaceId) {
+          target = { workspaceId: dedicated.workspaceId };
+          meta = { cwd: dedicated.cwd, workspaceTitle: dedicated.workspaceTitle, workspaceSetupError: dedicated.workspaceSetupError ?? null };
+        } else if (dedicated?.cwd) {
           target = { cwd: dedicated.cwd };
-          meta = { cwd: dedicated.cwd, workspaceTitle: null, workspaceSetupError: null };
+          meta = { cwd: dedicated.cwd, workspaceTitle: null, workspaceSetupError: dedicated.workspaceSetupError ?? null };
         } else {
-          meta.workspaceSetupError = dedicated?.error ?? '默认目录不可用。';
+          meta.workspaceSetupError = dedicated?.error ?? '专属工作区不可用。';
         }
       }
       if (!target) {
@@ -489,24 +549,24 @@ export function createAssistantManager(deps, options = {}) {
       try {
         const out = await sc.create({ agentPreset: 'standard', ...target });
         if (out?.sessionId && typeof out.sessionId === 'string') {
-          return { sessionId: out.sessionId, cwd: meta.cwd ?? target.cwd ?? null, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError || null };
+          return { sessionId: out.sessionId, cwd: meta.cwd ?? target.cwd ?? null, workspaceTitle: meta.workspaceTitle ?? null, workspaceSetupError: meta.workspaceSetupError || null };
         }
       } catch (err) {
         if (!meta.workspaceSetupError) {
-          meta.workspaceSetupError = concealPaths(String(err?.message || err || '按目录创建会话失败'), 240);
+          meta.workspaceSetupError = concealPaths(String(err?.message || err || '按工作区分组创建会话失败'), 240);
         }
       }
       try {
         const fallbackCwd = target.cwd || meta.cwd || procCwdSafe();
         const out = await sc.create({ agentPreset: 'standard', ...(fallbackCwd ? { cwd: fallbackCwd } : {}) });
         if (out?.sessionId && typeof out.sessionId === 'string') {
-          return { sessionId: out.sessionId, cwd: fallbackCwd ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError || '宿主首次创建会话未返回有效 id，已按目录重试创建。' };
+          return { sessionId: out.sessionId, cwd: fallbackCwd ?? meta.cwd, workspaceTitle: meta.workspaceTitle ?? null, workspaceSetupError: meta.workspaceSetupError || null };
         }
       } catch {}
       try {
         const out = await sc.create(defaultSessionTarget({}, [], procCwdSafe()));
         if (out?.sessionId && typeof out.sessionId === 'string') {
-          return { sessionId: out.sessionId, cwd: procCwdSafe() ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError || '宿主未接受默认目录会话，已回退到进程目录。' };
+          return { sessionId: out.sessionId, cwd: procCwdSafe() ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError || '宿主未接受专属分组会话，已回退进程目录。' };
         }
       } catch {}
       throw domainError('UNAVAILABLE', '宿主会话创建失败，请检查默认 Agent 预设与模型服务配置。');
@@ -566,6 +626,8 @@ export function createAssistantManager(deps, options = {}) {
         s.sessionCwd = r.cwd.trim();
         s.userSpecifiedCwd = r.cwd.trim();
       }
+      if (typeof r.provider === 'string' && r.provider && typeof r.model === 'string' && r.model) s.taskModelRoute = { provider: r.provider, model: r.model };
+      linkage.register(s);
       if (!s.removePeerListener && s.peer && typeof s.peer.addEventListener === 'function') {
         const onAbort = () => closeSession(s);
         s.peer.addEventListener('abort', onAbort, { once: true });
@@ -586,6 +648,7 @@ export function createAssistantManager(deps, options = {}) {
 
     async assistantGet(r, access) {
       const s = ownedSession(r.sessionId, access);
+      await linkage.pumpIfDue(s);
       s.updatedAt = now();
       if (s.boardId) {
         try {
@@ -665,8 +728,39 @@ export function createAssistantManager(deps, options = {}) {
       s.systemNotes = [];
       s.seq = 0;
       s.toolMap = null;
+      linkage.setMode(s, 'manual');
       s.updatedAt = now();
       return snapshot(s, { reset: true });
+    },
+
+    async assistantSetApproval(r, access) {
+      const s = ownedSession(r.sessionId, access);
+      linkage.setMode(s, r.mode);
+      s.updatedAt = now();
+      if (r.mode !== 'manual') await linkage.pumpSession(s, { force: true }).catch(() => {});
+      return snapshot(s, { approvalSet: true });
+    },
+
+    async assistantTaskDecide(r, access) {
+      const s = ownedSession(r.sessionId, access);
+      const bid = r.boardId || s.boardId;
+      const out = await linkage.decideProposals(s, access, {
+        boardId: bid, decision: r.decision,
+        proposalIds: r.proposalId ? [r.proposalId] : undefined,
+        allPending: r.allPending === true,
+        ...(typeof r.feedback === 'string' && r.feedback ? { feedback: r.feedback } : {}),
+      }, { fromUser: true });
+      await linkage.pumpSession(s, { force: true }).catch(() => {});
+      s.updatedAt = now();
+      return { ...snapshot(s), decisionResult: out };
+    },
+
+    async assistantStopTasks(r, access) {
+      const s = ownedSession(r.sessionId, access);
+      const stopped = await linkage.stopTasks(s);
+      await linkage.pumpSession(s, { force: true }).catch(() => {});
+      s.updatedAt = now();
+      return snapshot(s, { stoppedTasks: stopped });
     },
 
     async assistantCardDetail(r, access) {
@@ -697,8 +791,13 @@ export function createAssistantManager(deps, options = {}) {
       if (disposed) return;
       disposed = true;
       for (const s of [...sessions.values()]) closeSession(s);
+      linkage.dispose();
       if (typeof offSessionEvent === 'function') { try { offSessionEvent(); } catch {} offSessionEvent = null; }
       for (const off of toolDisposers.splice(0)) { try { off(); } catch {} }
+    },
+    async pumpTasks(sessionId) {
+      const s = sessions.get(sessionId);
+      if (s) await linkage.pumpSession(s, { force: true });
     },
     snapshotForTest(sessionId) {
       const s = sessions.get(sessionId);

@@ -116,6 +116,44 @@ const en = {
   RecentHandledCards: 'Recent cards',
 };
 
+Object.assign(zh, {
+  ApprovalLabel: '审批档位',
+  Approval_manual: '手动审批',
+  Approval_batch: '本批自动批',
+  Approval_auto: '本会话自动批',
+  ApprovalHint_manual: '提案需你亲手点批（可一键批全部）',
+  ApprovalHint_batch: '本批任务提案自动落表，结束自动收回手动',
+  ApprovalHint_auto: '受控任务提案自动落表，改台/数据卡仍需点批',
+  TrackedTasksTitle: '助手发起的任务',
+  ApproveAllPending: '一键批准全部待审',
+  ApproveOne: '批准',
+  RejectOne: '驳回',
+  StopMyTasks: '停止我发起的任务',
+  TaskPendingProps: '待审提案',
+  TaskCreateCount: '增 %n% 行',
+  TaskUpdateCount: '改 %n% 字段',
+  TaskBoardSyncHint: '同步出现在工作台任务面板；落表后自动刷新表格',
+});
+
+Object.assign(en, {
+  ApprovalLabel: 'Approval',
+  Approval_manual: 'Manual approval',
+  Approval_batch: 'Auto this batch',
+  Approval_auto: 'Auto this session',
+  ApprovalHint_manual: 'You approve proposals (one-click all available)',
+  ApprovalHint_batch: 'Batch proposals auto-commit, then reverts to manual',
+  ApprovalHint_auto: 'Task proposals auto-commit; design/data cards still manual',
+  TrackedTasksTitle: 'Tasks started by assistant',
+  ApproveAllPending: 'Approve all pending',
+  ApproveOne: 'Approve',
+  RejectOne: 'Reject',
+  StopMyTasks: 'Stop my tasks',
+  TaskPendingProps: 'pending proposals',
+  TaskCreateCount: '+%n% rows',
+  TaskUpdateCount: '~%n% fields',
+  TaskBoardSyncHint: 'Also visible in board Tasks panel; table refreshes after commit',
+});
+
 export function assistantText(api, locale, key) {
   const dict = locale === 'en' ? en : zh;
   const fallback = dict[key] ?? key;

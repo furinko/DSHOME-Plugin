@@ -205,7 +205,7 @@ await withKernel(options => script(options, boardHolder.id), async ({ ctx, reque
       await hDesign.dispose();
     }
 
-    assert.equal(ctx.tools.getAll().filter(t => t.name.startsWith('wb_')).length, 12, '12 wb_* tools registered on host ctx.tools');
+    assert.equal(ctx.tools.getAll().filter(t => t.name.startsWith('wb_')).length, 15, '15 wb_* tools registered on host ctx.tools');
   } finally {
     await hUnbound.dispose();
     await host.dispose();
