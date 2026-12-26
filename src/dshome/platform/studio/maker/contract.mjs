@@ -89,7 +89,7 @@ export const sourceSpecs = [
     {table,field:field('公式字段 key。'),receipt,line:{type:'integer',minimum:1}},['table','field','receipt','line']],
 ];
 export const designSpecs = [
-  ['workbench_capabilities','读取当前引擎实际支持的能力、限制与边界（单一来源）。区分两套机制：operations@1（operations/writeback 块）是无工具、只针对同表已有行字段的建议提案；execution@1（execution 块，toolCalling/newRecords/crossTable 为 true）是受控多步任务，支持固定 7 工具、持久草稿与任务台账、新建与跨表提案，人工批准后单次写回。unsupported 数组描述无控制基线与 operations@1 缺口（见 unsupportedNote），不要把 execution@1 已支持的能力误判为 capability_gap。',{},[]],
+  ['workbench_capabilities','读取当前引擎实际支持的能力、限制与边界（单一来源）。区分两套机制：operations@1（operations/writeback 块）是无工具、只针对同表已有行字段的建议提案；execution@1（execution 块，toolCalling/newRecords/crossTable 为 true）是受控多步任务，支持固定 7 工具、持久草稿与任务台账、新建与跨表提案，经用户手动批准或运行时授权后单次写回。unsupported 数组描述无控制基线与 operations@1 缺口（见 unsupportedNote），不要把 execution@1 已支持的能力误判为 capability_gap。',{},[]],
   ['workbench_inspect','读取可用设计语法与当前草案定义；不含旧台记录。按 nextOffset 继续。',{part:{type:'string',enum:['guide','definition']},offset:index,limit:{type:'integer',minimum:1,maximum:7000,default:4000}},[]],
   ['workbench_define','提出完整 v3 定义；失败不留半成品，须修正后重提。',{definition:{...map,description:'{version:3,name,tables,views,layout?,actions?,extensions?,operations?,triggers?,execution?}，精确语法见 workbench_inspect 的 guide。execution 仅在 extensions 声明 {"key":"execution","version":1} 时允许；定义内不放记录。'}},['definition']],
   ['workbench_patch','局部逐条顺序修订定义（每条独立通过全量校验与保留约束才生效，已成功项不回滚；返回逐项 results 含 index/ok/path/code/error，失败只需重发 ok:false 项）；路径 /views/0/title，数组尾新增用 /views/-。',{changes:list({type:'object',properties:{op:{type:'string',enum:['add','replace','remove']},path:field('从定义根开始。'),value:{}},required:['op','path'],additionalProperties:false},64)},['changes']],

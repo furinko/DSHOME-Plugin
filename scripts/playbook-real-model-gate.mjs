@@ -3,11 +3,10 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  sleep, createDesktopController, studioRpc, studioTry, platformRpc,
-  pluginManagerRpc, listBundles,
+  sleep, createDesktopController, restoreDesktop, studioRpc, studioTry, platformRpc,
+  createBundleSwitch, confirmSmokeBoard,
 } from './lib/desktop-rpc.mjs';
 import { usageTokens } from '../src/dshome/platform/ai/usage.mjs';
-import { stageKeyFromTitle } from '../src/dshome/platform/studio/host/playbook-graph.mjs';
 import { stageGraphHasCycle } from './lib/stage-graph.mjs';
 
 if (process.env.ALLOW_REAL_MODEL_SMOKE !== '1') {
@@ -91,19 +90,6 @@ function sumRunTokens(tasks) {
   return { inputTokens: input, outputTokens: output, calls };
 }
 
-async function assertNoActiveTasksOnDisk() {
-  let j = null;
-  try { j = JSON.parse(await readFile(tasksFile, 'utf8')); } catch (err) { if (err?.code === 'ENOENT') return; throw err; }
-  const active = [];
-  (function walk(o) {
-    if (!o || typeof o !== 'object') return;
-    if (Array.isArray(o)) { for (const v of o) walk(v); return; }
-    if (typeof o.id === 'string' && (o.status === 'queued' || o.status === 'running')) active.push({ id: o.id, status: o.status });
-    for (const v of Object.values(o)) walk(v);
-  })(j?.tables?.ledgers ?? j);
-  if (active.length) throw new Error(`SMOKE_PRECHECK_ACTIVE_TASKS: ${JSON.stringify(active.slice(0, 8))}`);
-}
-
 function diskHasLedger(j, boardId) {
   const root = j?.tables?.ledgers ?? j?.ledgers;
   if (!root || typeof root !== 'object') return false;
@@ -138,40 +124,12 @@ async function snapshotBoards(client) {
 }
 
 const tStart = Date.now();
-const workDir = await mkdtemp(join(tmpdir(), 'whale-maker-gate-'));
-const desk = createDesktopController({ desktopExe, workDir });
+const workDir = await mkdtemp(join(await realpath(tmpdir()), 'whale-maker-gate-'));
+const recoveryFile = join(workDir, 'recovery.json');
+const desk = createDesktopController({ desktopExe, workDir, tasksFile });
+const bundle = createBundleSwitch(desk);
 const result = { pass: false, scenario: scenarioName, checks: {}, cleanup: {}, errors: [] };
-let originalSpec, baselineBoards;
-let startedDesktop = false;
-
-async function installedSpec(client) {
-  const bundles = (await listBundles(client)).filter(b => b.name === 'dshome-plugin');
-  if (!bundles.length) return null;
-  if (bundles.length !== 1 || !bundles[0].source?.startsWith('link:')) {
-    throw new Error('Temporary switching requires one locally linked DSHOME bundle.');
-  }
-  return realpath(bundles[0].source.slice(5));
-}
-
-async function switchBundle(client, spec) {
-  const current = await installedSpec(client);
-  if (current === spec) return;
-  await assertNoActiveTasksOnDisk();
-  if (current) await pluginManagerRpc(client, 'pluginManager/removeBundle', { name: 'dshome-plugin' }, 180000);
-  await pluginManagerRpc(client, 'pluginManager/installBundle', {
-    spec: spec.replaceAll('\\', '/'), options: { enabled: true, requestId: reqId('inst') },
-  }, 240000);
-}
-
-async function openDesktop(tag, options) {
-  await assertNoActiveTasksOnDisk();
-  startedDesktop = true;
-  return (await desk.openDebug(tag, options)).client;
-}
-
-async function currentClient() {
-  return desk.liveClient?.ws?.readyState === 1 ? desk.liveClient : openDesktop('reconnect', { requirePlugin: false });
-}
+let originalSpec, target, baselineBoards;
 
 async function findMakerReadyJob(client, job) {
   let cur = job, questions = 0;
@@ -243,7 +201,7 @@ function ensureChecks(checks) {
 async function runScenario(name, route, report) {
   const scenario = SCENARIOS[name];
   const { checks, cleanup } = report;
-  let client = desk.liveClient;
+  let client = await desk.currentClient();
   let makerJobId, smokeId;
   console.log('[gate] starting ' + name);
   try {
@@ -253,16 +211,12 @@ async function runScenario(name, route, report) {
     });
     makerJobId = startedJob.jobId;
     const readyJob = await findMakerReadyJob(client, startedJob);
-    const createdBoard = await studioRpc(client, {
-      action: 'confirm', jobId: readyJob.jobId, revision: readyJob.revision, requestId: reqId('mk'), confirm: true,
-    });
+    report.confirmRequestId = reqId('mk');
+    const createdBoard = await confirmSmokeBoard(desk, readyJob, report.confirmRequestId, baselineBoards);
     makerJobId = null;
-    smokeId = createdBoard?.id ?? null;
-    if (!smokeId || baselineBoards.has(smokeId)) {
-      smokeId = null;
-      throw new Error('Maker confirmation did not create a new board');
-    }
+    smokeId = createdBoard.id;
     report.smokeBoardId = smokeId;
+    client = await desk.currentClient();
     console.log(`[gate] Maker produced board id=${smokeId} tables=${createdBoard.definition?.tables?.map(t => t.key).join(',')}`);
 
     // Structural acceptance: matches scenario prompt shape, not hardcoded template internals.
@@ -290,7 +244,7 @@ async function runScenario(name, route, report) {
     const boardAfter1 = await studioRpc(client, { action: 'get', id: smokeId });
     const drafts1 = boardAfter1.data?.drafts ?? [];
     const reviews1 = boardAfter1.data?.reviews ?? [];
-    const sequence = settled.summaries.map(s => stageKeyFromTitle(s.title));
+    const sequence = settled.summaries.map(s => s.stage?.key);
     const fullTasks1 = [];
     for (const s of settled.summaries) fullTasks1.push(await getTask(client, smokeId, s.id));
     const pendingLeft1 = fullTasks1.reduce((n, t) => n + (t?.proposals ?? []).filter(p => p.status === 'pending').length, 0);
@@ -318,7 +272,7 @@ async function runScenario(name, route, report) {
     ensureChecks(checks);
     const dataShaBeforeRestart = sha(JSON.stringify(boardAfter1.data));
     const preRestartIds = new Set(settled.summaries.map(s => s.id));
-    client = await openDesktop('restart');
+    client = await desk.openDebug('restart');
 
     const stAfterRestart = await studioRpc(client, { action: 'playbookStatus', id: smokeId });
     const boardAfterRestart = await studioRpc(client, { action: 'get', id: smokeId });
@@ -370,16 +324,18 @@ async function runScenario(name, route, report) {
     console.log('[gate] post-restart phase settled:', JSON.stringify(report.postRestart));
     ensureChecks(checks);
   } finally {
-    if (makerJobId || smokeId) client = await currentClient();
+    if (makerJobId || smokeId) client = await desk.currentClient();
     if (makerJobId) cleanup.makerJobStopped = !(await studioTry(client, { action: 'stop', jobId: makerJobId })).error;
     if (smokeId) {
       await studioTry(client, { action: 'playbookStop', id: smokeId, requestId: reqId('finstop') });
       const fresh = await studioRpc(client, { action: 'get', id: smokeId });
-      const purged = await studioRpc(client, {
-        action: 'purge', id: smokeId, expectedRevision: fresh.revision, requestId: reqId('purge'), confirm: true,
-      }, { timeoutMs: 120000 });
-      cleanup.purgeOk = purged?.purged?.id === smokeId && purged.purged.revision === fresh.revision;
+      const requestId = reqId('purge');
+      await studioRpc(client, {
+        action: 'purge', id: smokeId, expectedRevision: fresh.revision, requestId, confirm: true,
+      }, { timeoutMs: 120000 }).catch(error => { if (error.code !== 'UNCERTAIN') throw error; });
       const list = await studioRpc(client, { action: 'list' });
+      const proof = await studioRpc(client, { action: 'receipt', requestId });
+      cleanup.purgeOk = proof.purged?.id === smokeId && proof.purged.revision === fresh.revision && proof.cleanup === 'done';
       cleanup.smokeBoardAbsentFromList = !list.boards.some(b => b.id === smokeId);
       const diskDeadline = Date.now() + 30000;
       let left = true;
@@ -397,15 +353,16 @@ async function runScenario(name, route, report) {
 }
 
 try {
-  const target = installSpec && await realpath(installSpec);
-  let client = await openDesktop('baseline');
+  target = installSpec && await realpath(installSpec);
+  let client = await desk.openDebug('baseline');
   baselineBoards = await snapshotBoards(client);
   if (target) {
-    originalSpec = await installedSpec(client);
+    originalSpec = await bundle.current(client);
     if (!originalSpec) throw new Error('Cannot identify the original DSHOME plugin');
-    await switchBundle(client, target);
-    client = await openDesktop('post-install');
-    result.checks.bundleInstalledCorrectly = await installedSpec(client) === target;
+    await writeFile(recoveryFile, JSON.stringify({ status: 'switching', originalSpec, ...desk.state }, null, 2));
+    await bundle.replace(client, originalSpec, target, reqId('inst'));
+    client = await desk.openDebug('post-install');
+    result.checks.bundleInstalledCorrectly = await bundle.current(client) === target;
     ensureChecks(result.checks);
   }
   const modelsOuter = await platformRpc(client, { action: 'ai', request: { action: 'models' } });
@@ -431,30 +388,33 @@ try {
   result.errors.push(String(err?.stack ?? err).slice(0, 2000));
   console.error('[gate] ERROR:', result.errors[0]);
 } finally {
-  if (baselineBoards) {
+  if (baselineBoards && !desk.state.blocked) {
     try {
-      const after = await snapshotBoards(await currentClient());
+      const after = await snapshotBoards(await desk.currentClient());
       const ids = new Set([...baselineBoards.keys(), ...after.keys()]);
       const diffs = [...ids].filter(id => JSON.stringify(baselineBoards.get(id)) !== JSON.stringify(after.get(id)));
       result.cleanup.changedBoardDiffs = diffs;
       result.cleanup.preexistingBoardsUnchanged = diffs.length === 0;
     } catch (err) { result.errors.push('Board verification: ' + err.message); }
   }
-  if (originalSpec) {
-    try {
-      const client = await currentClient();
-      await switchBundle(client, originalSpec);
-      result.cleanup.originalPluginRestored = await installedSpec(client) === originalSpec;
-    } catch (err) { result.errors.push('Bundle restoration: ' + err.message); }
-  }
-  if (startedDesktop) {
-    try {
-      await assertNoActiveTasksOnDisk();
-      result.cleanup.normalDesktop = await desk.restoreNormal();
-    } catch (err) { result.errors.push('Desktop restoration: ' + err.message); }
+  if (desk.state.lastVerified || desk.state.blocked) {
+    const restored = await restoreDesktop(desk, originalSpec, async spec => {
+      const client = await desk.currentClient();
+      await bundle.replace(client, target, spec, reqId('inst'));
+      return await bundle.current(client) === spec;
+    });
+    Object.assign(result.cleanup, restored);
   }
   desk.closeClient();
-  await rm(workDir, { recursive: true, force: true });
+  const { recovery } = result.cleanup;
+  if (recovery?.status === 'manual') {
+    recovery.file = recoveryFile;
+    result.errors.push(`Desktop recovery pending (${recovery.reason}). See ${recoveryFile}`);
+    await writeFile(recoveryFile, JSON.stringify(recovery, null, 2) + '\n', 'utf8')
+      .catch(() => result.errors.push('Could not persist recovery.json. Follow the recovery steps in this result.'));
+  } else if (await realpath(workDir) === workDir) {
+    await rm(workDir, { recursive: true, force: true });
+  } else result.errors.push('Temporary directory changed. Cleanup was skipped.');
   result.pass = !result.errors.length && result.cleanup.preexistingBoardsUnchanged === true
     && (!installSpec || result.cleanup.originalPluginRestored === true) && result.cleanup.normalDesktop?.ok === true;
   result.durationMs = Date.now() - tStart;

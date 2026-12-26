@@ -30,15 +30,16 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
   const listeners = new Set();
   let snap = { tabs: [], active: null, beside: null, boards: [], loading: false, issue: null, lifecycle: freshLifecycle() };
   let disposed = false, counter = 0, catalog, unsubscribe, lastKey, connected = false;
-  let life = snap.lifecycle, lifeFlight;
+  let life = snap.lifecycle, lifeFlight, cleanupReceipt;
   function publish(patch) {
     if (disposed) return;
     snap = { ...snap, ...patch };
     api.setDirty?.('studio:tabs', snap.tabs.some(t => isDirty(t.read())));
     for (const listener of listeners) listener();
   }
-  function setLife(patch) {
+  function setLife(patch, cleanup) {
     if (disposed) return;
+    cleanupReceipt = cleanup;
     life = { ...life, ...patch };
     if (typeof patch.notice === 'string' && patch.notice) life.noticeSeq = (life.noticeSeq ?? 0) + 1;
     publish({ lifecycle: { ...life } });
@@ -99,11 +100,13 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       notice: archived ? 'ArchivedNotice' : 'RestoredNotice' });
     void reload();
   }
-  function finishPurge(purged) {
+  function finishPurge({ purged, cleanup }, requestId) {
     if (!purged || typeof purged.id !== 'string') return;
     closeTargetTabs(purged.id);
     publish({ boards: snap.boards.filter(board => board.id !== purged.id) });
-    setLife({ busy: '', kind: '', pending: null, checked: false, issue: null, notice: 'DeletedNotice' });
+    const pending = cleanup === 'pending' ? { id: purged.id, requestId } : null;
+    setLife({ busy: '', kind: '', pending: null, checked: false, issue: null,
+      notice: pending ? 'DeletedCleanupPending' : 'DeletedNotice' }, pending);
     void reload();
   }
   async function lifecycleAction(kind, id, value) {
@@ -125,7 +128,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         if (!result?.purged || typeof result.purged.id !== 'string') {
           throw Object.assign(Error('保存结果不明，请核对回执。'), { code: 'UNCERTAIN' });
         }
-        finishPurge(result.purged);
+        finishPurge(result, requestId);
       } else {
         if (!result || result.id !== id) throw Object.assign(Error('保存结果不明，请核对回执。'), { code: 'UNCERTAIN' });
         finishArchive(result);
@@ -158,9 +161,9 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       const result = await api.studio({ action: 'receipt', requestId }, ctrl.signal);
       if (ctrl.signal.aborted) return;
       if (result?.board) { finishArchive(result.board); settled = true; }
-      else if (result?.purged) { finishPurge(result.purged); settled = true; }
+      else if (result?.purged) { finishPurge(result, requestId); settled = true; }
       else setLife({ busy: '', checked: true, issue: { code: 'NO_RECEIPT', message: '' } });
-      void reload();
+      if (!settled) void reload();
     } catch (e) {
       if (!ctrl.signal.aborted) setLife({ busy: '', issue: failure(e), checked: true });
     } finally {
@@ -190,6 +193,14 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       const { boards } = await api.studio({ action: 'list' }, ctrl.signal);
       if (!Array.isArray(boards)) throw Error('INVALID');
       if (!ctrl.signal.aborted) publish({ boards });
+      // A missing board confirms deletion, but only its receipt confirms cleanup.
+      const target = cleanupReceipt;
+      if (!ctrl.signal.aborted && target) {
+        const proof = await api.studio({ action: 'receipt', requestId: target.requestId }, ctrl.signal).catch(() => null);
+        if (!ctrl.signal.aborted && target === cleanupReceipt && proof?.purged?.id === target.id && proof.cleanup === 'done') {
+          setLife({ notice: 'DeletedNotice' });
+        }
+      }
     } catch (e) { if (!ctrl.signal.aborted) raise(e); }
     finally { if (!ctrl.signal.aborted) publish({ loading: false }); }
   }
@@ -541,7 +552,8 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       },
       verify() {
         if (!s.pending) return;
-        return call({ action: 'receipt', requestId: s.pending }, result => {
+        const requestId = s.pending;
+        return call({ action: 'receipt', requestId }, result => {
           // Re-reading an older write receipt is a full Board refresh, not a
           // new view: keep the user's active filters/selection (s.ui).
           if (result?.board) showBoard(result.board, 'Saved', true);
@@ -550,7 +562,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
             // closing the clean tab so deletion can never be mistaken for a
             // dirty tab that must be kept open.
             set({ pending: null, checked: false, busy: '' });
-            finishPurge(result.purged);
+            return finishPurge(result, requestId);
           }
           else set({ issue: { code: 'NO_RECEIPT' }, checked: true });
           void reload();

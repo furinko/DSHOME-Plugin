@@ -371,9 +371,8 @@ test('stage enforces four open proposals and retains only eight terminal history
     definition: fx.definition, data: fx.board, baseRevision: 3, task: history, runId: 'run-1', summary: '新提案', operations: update,
   }, depsFor(fx, { newRowId: rowIds() }));
   assert.equal(history.proposals.length, 8, 'input task is not mutated');
-  assert.equal(staged.task.proposals.length, 8);
-  assert.equal(staged.task.proposals.some(item => item.id === 'old-0'), false);
-  assert.equal(staged.task.proposals.filter(item => item.status === 'rejected').length, 7);
+  assert.equal(staged.task.proposals.length, 9);
+  assert.deepEqual(staged.task.proposals.slice(0, 8), history.proposals, 'pending does not evict a terminal proposal');
   assert.equal(staged.task.proposals.filter(item => item.status === 'pending').length, 1);
   assert.equal(staged.proposal.status, 'pending');
   assert.doesNotThrow(() => validateTask(staged.task));

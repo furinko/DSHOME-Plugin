@@ -11,7 +11,7 @@ import { evaluate, validateData, operationEnabled } from '../../src/dshome/platf
 import { catalog, select } from '../../src/dshome/platform/ai/llm.mjs';
 import { completeText } from '../../src/dshome/platform/ai/llm.mjs';
 import { studioCode, isStudioWrite } from '../../src/dshome/platform/wire.mjs';
-import { feedbackProbe, novelProbe, stockProbe, memory, fakeLlm, waitRun, createBoard, operationStart } from './probes.mjs';
+import { feedbackProbe, memory, fakeLlm, waitRun, createBoard, operationStart } from './probes.mjs';
 
 function hostFor(t, { answer = '{}', options, storageDomain = memory(), llm } = {}) {
   const fake = llm ?? fakeLlm(answer);

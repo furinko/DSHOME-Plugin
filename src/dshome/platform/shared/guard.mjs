@@ -1,9 +1,5 @@
 import { byteLength, fail, isKey, isRecord, MIB } from './data.mjs';
 
-export function key(value, what) {
-  if (!isKey(value)) fail(`${what} 必须是非保留的英文字母开头标识符，最长 48 位`);
-}
-
 export function integer(value, lo, hi, what) {
   if (!Number.isSafeInteger(value) || value < lo || value > hi) fail(`${what} 须为 ${lo} 至 ${hi} 的整数`);
 }

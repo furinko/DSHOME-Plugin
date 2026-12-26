@@ -1,6 +1,6 @@
-// Shared by the browser importer and the command engine. Neither reads files.
-export const MAX_ROWS = 2000, MIB = 1024 * 1024;
-const MAX_FIELDS = 32, MAX_TEXT = 2048;
+// Shared shape and value checks for platform apps and bridge payloads.
+export const MIB = 1024 * 1024;
+const MAX_ROWS = 2000, MAX_FIELDS = 32, MAX_TEXT = 2048;
 const encoder = new TextEncoder();
 export const byteLength = text => encoder.encode(text).length;
 export const fail = message => { throw new Error(message); };
@@ -35,18 +35,18 @@ export function indexFields(fields) {
   return columns;
 }
 
-function editable(columns, name, importing) {
+function editable(columns, name) {
   const field = columns.get(name);
-  if (!field || (!importing && name !== field.key)) fail('存在未知列，请核对字段名');
+  if (!field) fail('存在未知列，请核对字段名');
   if (field.type === 'formula') fail('计算列不可直接写入，请只提供原始列');
   return field;
 }
 
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-function cell(value, field, importing, index) {
+function cell(value, field, index) {
   if (value === null) return null;
   if (field.type === 'number') {
-    if (importing && typeof value === 'string') {
+    if (typeof value === 'string') {
       const token = value.trim();
       if (!token) return null;
       if (decimal.test(token)) value = Number(token);
@@ -60,7 +60,7 @@ function cell(value, field, importing, index) {
 }
 
 // Validate even direct agent writes. Count bytes incrementally before cloning large input.
-export function readRows(input, columns, importing = false) {
+export function readRows(input, columns) {
   if (!Array.isArray(input) || input.length > MAX_ROWS) fail('数据须为不超过 2000 行的数组');
   const rows = [];
   let bytes = 2;
@@ -68,72 +68,13 @@ export function readRows(input, columns, importing = false) {
     if (!isRecord(row) || !Object.keys(row).length) fail(`第 ${rows.length + 1} 行须为非空数据对象`);
     const copy = {};
     for (const [name, value] of Object.entries(row)) {
-      const field = editable(columns, name, importing);
+      const field = editable(columns, name);
       if (Object.hasOwn(copy, field.key)) fail('数据行中存在重复列');
-      copy[field.key] = cell(value, field, importing, rows.length);
+      copy[field.key] = cell(value, field, rows.length);
     }
     bytes += byteLength(JSON.stringify(copy)) + (rows.length ? 1 : 0);
     if (bytes > MIB) fail('数据超过 1 MiB');
     rows.push(copy);
   }
   return { rows, bytes };
-}
-
-function csvRecords(text) {
-  const records = [];
-  let record = [], value = '', quoted = false, closed = false;
-  for (let i = 0; i <= text.length; i++) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch === undefined) fail('CSV 引号未闭合');
-      if (ch !== '"') value += ch;
-      else if (text[i + 1] === '"') { value += '"'; i++; }
-      else { quoted = false; closed = true; }
-    } else if (ch === ',' || ch === '\r' || ch === '\n' || ch === undefined) {
-      if (ch !== ',' && !record.length && !value && !closed) continue;
-      record.push(value);
-      if (record.length > MAX_FIELDS) fail('CSV 不能超过 32 列');
-      value = ''; closed = false;
-      if (ch === ',') continue;
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      records.push(record);
-      if (records.length > MAX_ROWS + 1) fail('CSV 不能超过 2000 行数据');
-      record = [];
-    } else if (closed || (ch === '"' && value)) fail('CSV 引号位置错误');
-    else if (ch === '"') quoted = true;
-    else value += ch;
-  }
-  return records;
-}
-
-function csvRows(text, columns) {
-  const [header, ...records] = csvRecords(text);
-  const keys = header.map(name => editable(columns, name.trim(), true).key);
-  if (new Set(keys).size !== keys.length) fail('CSV 表头存在重复列');
-  return records.map((record, index) => {
-    if (record.length !== keys.length) fail(`CSV 第 ${index + 1} 行数据与表头列数不符`);
-    return Object.fromEntries(keys.map((key, i) => [key, record[i]]));
-  });
-}
-
-export function parseRows(text, fields) {
-  if (typeof text !== 'string') fail('请提供 CSV 或 JSON 数组');
-  if (text.length > MIB || byteLength(text) > MIB) fail('导入内容不能超过 1 MiB');
-  if (!text.trim()) fail('请提供 CSV 或 JSON 数组');
-  const columns = indexFields(fields);
-  text = text.replace(/^\uFEFF/, '');
-  const json = text.trimStart().startsWith('[');
-  let input;
-  if (json) {
-    try { input = JSON.parse(text); } catch { fail('JSON 数组格式错误'); }
-  } else input = csvRows(text, columns);
-  if (!input.length) fail('没有可导入的数据行');
-  const { rows } = readRows(input, columns, true);
-  if (json) {
-    // JSON.parse silently collapses duplicate keys. Flat records have exactly one
-    // unquoted colon per surviving cell, including keys written with \u escapes.
-    const members = text.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length - 1;
-    if (members !== rows.reduce((n, row) => n + Object.keys(row).length, 0)) fail('JSON 中存在重复列');
-  }
-  return rows;
 }

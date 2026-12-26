@@ -41,3 +41,11 @@ export function assertData(value, maxBytes) {
   visit(value, 0);
   if (new TextEncoder().encode(JSON.stringify(value)).byteLength > maxBytes) capacity();
 }
+
+// Compare validated JSON records independently of transport key order.
+export function sameData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameData(a[k], b[k]));
+}

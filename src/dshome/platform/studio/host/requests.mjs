@@ -2,7 +2,7 @@ import { assertData } from '../../core/data.mjs';
 import { RUN_LIMIT_KEYS } from '../execution/contract.mjs';
 
 // Owner-only wire input. Never spread additional client fields into an internal port.
-const allowed = {
+export const STUDIO_REQUESTS = Object.freeze({
   list: '', get: 'id revision?', history: 'id', receipt: 'requestId',
   edit: 'id expectedRevision requestId actions', restore: 'id expectedRevision revision requestId confirm',
   archive: 'id expectedRevision requestId value', purge: 'id expectedRevision requestId confirm',
@@ -37,9 +37,9 @@ const allowed = {
   taskDecide: 'id expectedRevision requestId proposalId decision feedback?',
   playbookStatus: 'id focusStageKey? selected?',
   playbookRun: 'id expectedRevision? stageKey? mode? provider? model? root? selected? consent requestId',
-  playbookDecide: 'id expectedRevision? stageKey? proposalId? decision feedback? continueNext? requestId selected?',
-  playbookStop: 'id requestId',
-  playbookAutoApprove: 'id enabled requestId',
+  playbookDecide: 'id expectedRevision? stageKey? taskId? proposalId? proposalIds? decision feedback? continueNext? requestId selected?',
+  playbookStop: 'id requestId focusStageKey? selected?',
+  playbookAutoApprove: 'id enabled requestId focusStageKey? selected?',
   assistantOpen: 'boardId sessionId? provider? model? context? cwd?',
   assistantSend: 'sessionId text provider? model? context? requestId?',
   assistantGet: 'sessionId',
@@ -49,9 +49,9 @@ const allowed = {
   assistantReset: 'sessionId',
   assistantCardDetail: 'sessionId cardId',
   assistantSetApproval: 'sessionId mode',
-  assistantTaskDecide: 'sessionId decision proposalId? boardId? feedback? requestId? allPending?',
+  assistantTaskDecide: 'sessionId decision proposalId? boardId expectedRevision? feedback? requestId? batches?',
   assistantStopTasks: 'sessionId',
-};
+});
 const messages = {
   INVALID: '请检查工作台请求、字段和输入值。', DENIED: '没有本次操作的授权。',
   CANCELLED: '任务已停止或连接已失效。', STALE: '草案、项目资料或工作台版本已变动，请核对后重新预览。',
@@ -91,6 +91,12 @@ function exact(r, fields) {
 function line(value, max) {
   check(typeof value === 'string' && value.length <= max && value.trim() && !/[\u0000-\u001f]/u.test(value));
 }
+function reviewSelection({ taskId, proposalIds }) {
+  line(taskId, 256);
+  check(Array.isArray(proposalIds) && proposalIds.length > 0 && proposalIds.length <= 8);
+  check(new Set(proposalIds).size === proposalIds.length);
+  for (const id of proposalIds) line(id, 256);
+}
 function revision(n) { check(Number.isSafeInteger(n) && n > 0); }
 function scenarioId(value) {
   check(typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value));
@@ -113,15 +119,11 @@ function scenario(input) {
 export function parse(input) {
   try { assertData(input, 8 * 1024 * 1024); }
   catch (e) { throw problem(e.code === 'CAPACITY' ? 'CAPACITY' : 'INVALID'); }
-  check(plain(input) && typeof input.action === 'string' && Object.hasOwn(allowed, input.action));
+  check(plain(input) && typeof input.action === 'string' && Object.hasOwn(STUDIO_REQUESTS, input.action));
   const r = structuredClone(input);
-  if (r.action.startsWith('assistant')) {
-    exact(r, `action ${allowed[r.action]}`);
-    return parseAssistantRequest(r);
-  }
   if (r.action === 'preflight') {
     try {
-      exact(r, `action ${allowed.preflight}`);
+      exact(r, `action ${STUDIO_REQUESTS.preflight}`);
       line(r.provider, 192);
       line(r.model, 256);
       check(typeof r.withSource === 'boolean');
@@ -131,9 +133,12 @@ export function parse(input) {
       return r;
     } catch { throw problem('INVALID', '[WH-H-INPUT] 请检查模型选择和检查参数。'); }
   }
-  exact(r, `action ${allowed[r.action]}`);
+  exact(r, `action ${STUDIO_REQUESTS[r.action]}`);
   for (const key of ['consent', 'confirm']) if (key in r) check(r[key] === true, 'DENIED');
   for (const key of ['revision', 'expectedRevision']) if (key in r) revision(r[key]);
+  if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));
+  if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && !r.feedback.includes('\0'));
+  if (r.action.startsWith('assistant')) return parseAssistantRequest(r);
   for (const key of ['id', 'jobId', 'boardId', 'model', 'name', 'runId', 'rowId', 'triggerId', 'taskId', 'templateKey', 'proposalId', 'draftId']) if (key in r) line(r[key], 256);
   if ('provider' in r) line(r.provider, 192);
   const routeIdentity = () => {
@@ -193,21 +198,16 @@ export function parse(input) {
     if ('offset' in r) check(Number.isSafeInteger(r.offset) && r.offset >= 0 && r.offset <= 1_000_000_000);
     if ('limit' in r) check(Number.isSafeInteger(r.limit) && r.limit >= 1 && r.limit <= 16000);
   }
-  if (r.action === 'taskDecide') {
-    check(['approve', 'reject', 'reconcile'].includes(r.decision));
-    if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && !r.feedback.includes('\0'));
-  }
-  if (r.action === 'playbookStatus' || r.action === 'playbookRun' || r.action === 'playbookDecide') {
-    if ('selected' in r) {
-      check(plain(r.selected) && Object.keys(r.selected).length <= 32);
-      for (const [tk, ids] of Object.entries(r.selected)) {
-        check(/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(tk));
-        check(Array.isArray(ids) && ids.length <= 16);
-        for (const id of ids) line(id, 256);
-      }
+  if (r.action === 'taskDecide') check(['approve', 'reject', 'reconcile'].includes(r.decision));
+  if ('selected' in r && r.action.startsWith('playbook')) {
+    check(plain(r.selected) && Object.keys(r.selected).length <= 32);
+    for (const [tk, ids] of Object.entries(r.selected)) {
+      check(/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(tk));
+      check(Array.isArray(ids) && ids.length <= 16);
+      for (const id of ids) line(id, 256);
     }
   }
-  if (r.action === 'playbookStatus' && 'focusStageKey' in r) declaredKey(r.focusStageKey);
+  if ('focusStageKey' in r) declaredKey(r.focusStageKey);
   if (r.action === 'playbookRun') {
     if ('stageKey' in r) declaredKey(r.stageKey);
     if ('mode' in r) check(r.mode === 'step' || r.mode === 'auto');
@@ -216,11 +216,15 @@ export function parse(input) {
   if (r.action === 'playbookDecide') {
     if ('stageKey' in r) declaredKey(r.stageKey);
     check(['approve', 'reject'].includes(r.decision));
-    if (r.decision === 'reject') check('proposalId' in r);
+    if ('proposalId' in r) check(!('proposalIds' in r));
+    else {
+      check(r.decision === 'approve');
+      check(r.taskId && r.proposalIds && r.expectedRevision && r.stageKey, 'STALE', '请刷新后重新核对待审提案。');
+      reviewSelection(r);
+    }
     if ('continueNext' in r) check(typeof r.continueNext === 'boolean');
-    if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && !r.feedback.includes('\0'));
   }
-  if (r.action === 'playbookAutoApprove') { check(typeof r.enabled === 'boolean'); line(r.requestId, 160); }
+  if (r.action === 'playbookAutoApprove') check(typeof r.enabled === 'boolean');
   if (r.action === 'operationConfirm') {
     check(('runId' in r) !== ('runIds' in r), 'INVALID', '请提供 runId 或 runIds 之一。');
     if ('runIds' in r) {
@@ -254,7 +258,6 @@ export function parse(input) {
       for (const [key, field] of Object.entries(item.fields)) { line(key, 48); line(field, 1024); }
     }
   }
-  if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));
   if (['start', 'manual'].includes(r.action)) check(('id' in r) === ('expectedRevision' in r));
   if ('prompt' in r) check(typeof r.prompt === 'string' && r.prompt.trim() && !r.prompt.includes('\0') && r.prompt.length <= 4000);
   if ('definition' in r) check(plain(r.definition));
@@ -291,12 +294,22 @@ function parseAssistantRequest(r) {
   if ('cwd' in r) check(typeof r.cwd === 'string' && r.cwd.length > 0 && r.cwd.length <= 512 && ![...r.cwd].some(ch => ch.charCodeAt(0) < 32));
   if ('text' in r) check(typeof r.text === 'string' && r.text.trim().length > 0 && r.text.length <= 8000 && !r.text.includes('\0'));
   if ('context' in r) check(plain(r.context) && JSON.stringify(r.context).length <= 32768);
-  if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));
   if ('mode' in r) check(['manual', 'data', 'all'].includes(r.mode));
   if ('decision' in r) check(['approve', 'reject'].includes(r.decision));
   if ('proposalId' in r) check(typeof r.proposalId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,124}$/.test(r.proposalId));
-  if ('allPending' in r) check(typeof r.allPending === 'boolean');
-  if ('feedback' in r) check(typeof r.feedback === 'string' && r.feedback.length <= 2000 && r.feedback.indexOf(String.fromCharCode(0)) === -1);
+  if (r.action === 'assistantTaskDecide') {
+    check(r.boardId);
+    check(('proposalId' in r) !== ('batches' in r));
+    if ('batches' in r) {
+      check(r.expectedRevision, 'STALE', '请刷新后重新核对待审提案。');
+      check(r.decision === 'approve' && Array.isArray(r.batches) && r.batches.length > 0 && r.batches.length <= 12);
+      for (const item of r.batches) {
+        exact(item, 'taskId proposalIds');
+        reviewSelection(item);
+      }
+      check(new Set(r.batches.map(b => b.taskId)).size === r.batches.length);
+    }
+  }
   return r;
 }
 

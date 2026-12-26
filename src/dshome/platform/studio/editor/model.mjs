@@ -1,7 +1,6 @@
 // Structural edits are immutable and lossless outside the explicitly edited property.
 // Keys never follow display names: references in formulas, data and source maps remain stable.
 export const language = locale => /^en\b/i.test(locale) ? (_, en) => en : zh => zh;
-export const fieldsOf = table => table?.fields ?? [];
 export const find = (items, key) => items?.find(item => item.key === key);
 export const patch = (object, values) => {
   const next = { ...object, ...values };

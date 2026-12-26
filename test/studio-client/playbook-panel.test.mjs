@@ -89,6 +89,11 @@ test('PlaybookPanel 阶段网格点击、聚焦视图回调、全部视图切换
   runtime.click(runtime.find(n => n.props?.['data-playbook-approve-next'] === 'true'));
   await settleUntil(runtime, () => calls.some(c => c.action === 'playbookDecide' && c.stageKey === 's2' && c.continueNext === true && c.decision === 'approve'), 'approve-next RPC sent');
 
+  const decision = calls.find(c => c.action === 'playbookDecide');
+  assert.equal(decision.expectedRevision, pb.revision);
+  assert.equal(decision.taskId, pb.stages[1].taskId);
+  assert.deepEqual(decision.proposalIds, pb.stages[1].pendingItems.map(item => item.proposalId));
+
   // Switch back to s1 (canRun true) for run/auto buttons.
   runtime.click(runtime.find(n => n.props?.['data-playbook-stage'] === 's1'));
   await settleUntil(runtime, () => runtime.find(n => n.props?.['data-playbook-run-stage'] === 's1') && !runtime.find(n => n.props?.['data-playbook-run-stage'] === 's1').props.disabled, 's1 run button enabled');
@@ -471,4 +476,211 @@ test('PlaybookPanel 自动批准开关与 stale_closed 单一状态提示：开�
   runtime.click(runtime.find(n => n.props?.['data-playbook-stale-rerun'] === 'true'));
   await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's2' && c.mode === 'step'), 'stale rerun button sends step run for stage');
   assert.equal(runtime.inputs().length, 0);
+});
+
+test('U1 开关操作成功后，较早发出的状态查询不能覆盖新状态', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
+  const review = { key: 'review', label: 'Review', taskKey: 'review_contract' };
+  const snapshot = {
+    supported: true, mode: 'step', autoApprove: false, activeStageKey: review.key,
+    stages: [{ ...review, state: 'idle', canRun: true, views: [] }],
+  };
+  const delayed = Promise.withResolvers();
+  let reads = 0;
+  const api = {
+    async studio(req) {
+      if (req.action === 'playbookStatus') return ++reads === 1 ? { ...snapshot, revision: 1 } : delayed.promise;
+      assert.equal(req.action, 'playbookAutoApprove');
+      return { ...snapshot, revision: 2, autoApprove: req.enabled };
+    },
+  };
+  const panel = revision => runtime.h(Panel, { api, board: { id: 'board', revision } });
+  const toggle = () => runtime.find(n => n.props?.['data-playbook-auto-approve'] === 'true');
+  runtime.mount(panel(1));
+  await runtime.settle();
+  runtime.update(panel(2));
+  assert.equal(reads, 2);
+  assert.ok(runtime.click(toggle()));
+  await runtime.settle();
+  assert.equal(toggle().props['aria-pressed'], true);
+  delayed.resolve({ ...snapshot, revision: 2 });
+  await runtime.settle();
+  assert.equal(toggle().props['aria-pressed'], true);
+});
+
+function mountPanel(t, reply, selected = {}) {
+  const ui = createRuntime();
+  t.after(() => ui.unmount());
+  const Panel = createPlaybookPanel(ui.React, controls(ui.React), { pollMs: 60000 });
+  const calls = [];
+  const api = { studio: req => { calls.push(req); return reply(req); } };
+  const panel = (selection, id = 'board') => ui.h(Panel, { api, board: { id, revision: 3 }, selected: selection });
+  ui.mount(panel(selected));
+  const find = (name, value = 'true') => ui.find(n => n.props?.['data-playbook-' + name] === value);
+  return { ui, calls, find, change: (...args) => ui.update(panel(...args)) };
+}
+
+test('切换所选行立即刷新预览，旧查询迟到不能替换新目标，未核对前禁运行', async t => {
+  const next = Promise.withResolvers();
+  const reply = req => {
+    if (req.selected.contracts[0] === 'b') return next.promise;
+    const pb = basePbState();
+    pb.stages[0].inputPreview[0].labels = [req.selected.contracts[0]];
+    return pb;
+  };
+  const { ui, find, change, calls } = mountPanel(t, reply, { contracts: ['a'] });
+  await ui.settle();
+  change({ contracts: ['b'] });
+  assert.equal(find('run-stage', 's1').props.disabled, true);
+  assert.deepEqual(calls.at(-1).selected.contracts, ['b']);
+  change({ contracts: ['c'] });
+  await ui.settle();
+  next.resolve(basePbState());
+  await ui.settle();
+  assert.match(ui.text(), /（c）/);
+  ui.click(find('run-stage', 's1'));
+  assert.equal(calls.at(-1).action, 'playbookRun');
+  assert.deepEqual(calls.at(-1).selected.contracts, ['c']);
+  assert.equal(calls.at(-1).expectedRevision, 3);
+});
+
+test('同版本多提案禁批量，单项审批只传本次选中的提案', async t => {
+  const state = basePbState();
+  const stage = state.stages[1];
+  stage.pendingItems.push({ ...stage.pendingItems[0], proposalId: 'new', summary: '另一个提案' });
+  stage.pendingProposals = 2;
+  state.activeStageKey = stage.key;
+  const { ui, find, calls } = mountPanel(t, () => structuredClone(state));
+  await ui.settle();
+  assert.match(ui.text(), /选择一份/);
+  assert.equal(find('approve-only').props.disabled, true);
+  assert.equal(find('approve-next').props.disabled, true);
+  ui.click(find('prop-approve', 'new'));
+  const decision = calls.at(-1);
+  assert.equal(decision.action, 'playbookDecide');
+  assert.equal(decision.taskId, stage.taskId);
+  assert.equal(decision.proposalId, 'new');
+  assert.equal(decision.proposalIds, undefined);
+});
+
+test('启动应答尚未返回也可以停止，停止后迟到的启动应答无效', async t => {
+  const started = Promise.withResolvers();
+  const { ui, calls, find } = mountPanel(t, req => req.action === 'playbookRun' ? started.promise : basePbState());
+  await ui.settle();
+  ui.click(find('run-auto', 's1'));
+  await ui.settle();
+  assert.equal(calls.at(-1).action, 'playbookRun');
+  assert.equal(find('stop').props.disabled, false);
+  ui.click(find('stop'));
+  assert.equal(calls.at(-1).action, 'playbookStop');
+  await ui.settle();
+  started.resolve({ ...basePbState(), pipelineActive: true, mode: 'auto' });
+  await ui.settle();
+  assert.ok(find('mode-label', 'step'));
+  assert.equal(find('stop').props.disabled, true);
+});
+
+test('阶段面板标明关闭过期提案，多份当前提案只允许逐项确认', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const state = basePbState();
+  state.activeStageKey = 's2';
+  const stage = state.stages[1];
+  const [item] = stage.pendingItems;
+  stage.stalePendingCount = 1;
+  stage.pendingProposals = 3;
+  stage.pendingItems = [2, 3, 3].map((baseRevision, index) => ({ ...item, proposalId: 'p' + index, baseRevision }));
+  const calls = [];
+  const api = { async studio(req) { calls.push(req); return structuredClone(state); } };
+  const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
+  runtime.mount(runtime.h(Panel, { api, board: { id: 'b-choice', revision: 3 } }));
+  const approve = id => runtime.find(node => node.props?.['data-playbook-prop-approve'] === id);
+  await settleUntil(runtime, () => approve('p0'));
+  assert.match(runtime.text(), /关闭过期提案/);
+  assert.match(runtime.text(), /选择一份/);
+  for (const attr of ['data-playbook-approve-only', 'data-playbook-approve-next']) {
+    assert.equal(runtime.find(node => node.props?.[attr])?.props.disabled, true);
+  }
+  runtime.click(approve('p2'));
+  await settleUntil(runtime, () => calls.some(req => req.action === 'playbookDecide'));
+  const [decision] = calls.filter(req => req.action === 'playbookDecide');
+  assert.equal(decision.proposalId, 'p2');
+  assert.equal(decision.proposalIds, undefined);
+  assert.equal(decision.taskId, stage.taskId);
+  assert.equal(decision.expectedRevision, 3);
+});
+
+test('紧急停止时阻止运行、批准和开启自动批准，保留驳回和关闭开关', async t => {
+  for (const autoApprove of [false, true]) {
+    const state = { ...basePbState(), halted: true, autoApprove };
+    const { ui, calls, find } = mountPanel(t, () => structuredClone(state));
+    await ui.settle();
+    assert.match(ui.text(), /已紧急停止.*任务面板.*解除/);
+    for (const key of ['run-stage', 'run-auto']) {
+      const btn = find(key, 's1');
+      assert.equal(btn.props.disabled, true);
+      btn.props.onClick();
+    }
+    ui.click(find('stage', 's2'));
+    await ui.settle();
+    for (const btn of [find('approve-only'), find('approve-next'), find('prop-approve', 'p_s2')]) {
+      assert.equal(btn.props.disabled, true);
+      btn.props.onClick();
+    }
+    const toggle = find('auto-approve');
+    assert.equal(toggle.props.disabled, !autoApprove);
+    toggle.props.onClick();
+    await ui.settle();
+    assert.deepEqual(calls.filter(c => c.action !== 'playbookStatus').map(c => [c.action, c.enabled]),
+      autoApprove ? [['playbookAutoApprove', false]] : []);
+    assert.ok(ui.click(find('prop-reject', 'p_s2')));
+    assert.equal(calls.at(-1).decision, 'reject');
+  }
+});
+
+test('停止和自动批准携带本次预览的选行与阶段，途中选行改变必须重新核对', async t => {
+  for (const action of ['playbookAutoApprove', 'playbookStop']) {
+    const command = Promise.withResolvers(), refresh = Promise.withResolvers();
+    const state = { ...basePbState(), pipelineActive: action === 'playbookStop' };
+    const { ui, calls, find, change } = mountPanel(t, req => {
+      if (req.action === action) return command.promise;
+      return req.selected.contracts[0] === 'B' ? refresh.promise : structuredClone(state);
+    }, { contracts: ['A'] });
+    await ui.settle();
+    assert.ok(ui.click(find(action === 'playbookStop' ? 'stop' : 'auto-approve')));
+    assert.deepEqual(calls.at(-1).selected, { contracts: ['A'] });
+    assert.equal(calls.at(-1).focusStageKey, 's1');
+    change({ contracts: ['B'] });
+    command.resolve(basePbState());
+    await ui.settle();
+    assert.equal(calls.at(-1).action, 'playbookStatus');
+    assert.deepEqual(calls.at(-1).selected, { contracts: ['B'] });
+    assert.equal(find('run-stage', 's1').props.disabled, true);
+    refresh.resolve(basePbState());
+    await ui.settle();
+    assert.ok(ui.click(find('run-stage', 's1')));
+    assert.deepEqual(calls.at(-1).selected, { contracts: ['B'] });
+  }
+});
+
+test('失效应答迟到时，重跑按钮只属于原阶段', async t => {
+  const pending = Promise.withResolvers();
+  const state = basePbState();
+  const { ui, find, calls } = mountPanel(t, req => req.action === 'playbookDecide' ? pending.promise : structuredClone(state));
+  await ui.settle();
+  ui.click(find('stage', 's2'));
+  await ui.settle();
+  assert.ok(ui.click(find('prop-approve', 'p_s2')));
+  ui.click(find('stage', 's3'));
+  await ui.settle();
+  Object.assign(state.stages[1], { state: 'paused', canRun: true, pendingProposals: 0, pendingItems: [] });
+  pending.resolve({ ...state, lastAction: { outcome: 'stale_closed', message: '已关闭过期提案。' } });
+  await ui.settle();
+  assert.equal(find('stale-rerun'), undefined);
+  ui.click(find('stage', 's2'));
+  await ui.settle();
+  assert.ok(ui.click(find('stale-rerun')));
+  assert.equal(calls.at(-1).stageKey, 's2');
 });

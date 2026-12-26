@@ -3,7 +3,7 @@ import { controls } from '../../src/dshome/platform/studio/client/ui.mjs';
 import { translator } from '../../src/dshome/platform/studio/client/locale.mjs';
 import { createTasks } from '../../src/dshome/platform/studio/client/tasks.mjs';
 import { sampleDefinition, boardA, boardB } from '../studio-execution/task-fixtures.mjs';
-import { createRuntime, tick } from './runtime.mjs';
+import { createRuntime } from './runtime.mjs';
 
 export const clone = value => structuredClone(value);
 export const definition = () => validateDefinition(clone(sampleDefinition()));

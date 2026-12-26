@@ -1,5 +1,6 @@
+import { sameData } from '../../core/data.mjs';
 import { validateData } from '../engine/index.mjs';
-import { check, engine, record, same, parseDraft, guardJson, MIB } from './model.mjs';
+import { check, engine, record, parseDraft, guardJson, MIB } from './model.mjs';
 import { resolveRefresh } from './resolve.mjs';
 
 function unique(rows, keyOf) {
@@ -72,7 +73,7 @@ function mergeTable(table, binding, initial, edited, incoming, change) {
 
 export function refresh(board, draft, resolutions, preview) {
   const source = parseDraft(draft), bound = Object.keys(board.bindings);
-  check(bound.length > 0 && same(board.definition, source.definition) && bound.length === Object.keys(source.bindings).length,
+  check(bound.length > 0 && sameData(board.definition, source.definition) && bound.length === Object.keys(source.bindings).length,
     '刷新仅支持同一工作台定义及原有绑定。');
   const changes = [], conflicts = [], data = { ...board.data }, base = { ...board.base };
   let budget = 8 * MIB;
@@ -85,7 +86,7 @@ export function refresh(board, draft, resolutions, preview) {
   }
   for (const key of bound) {
     const binding = board.bindings[key], next = source.bindings[key];
-    check(next && same(comparable(binding), comparable(next)), '来源路径、表或字段映射变化，无法自动刷新。');
+    check(next && sameData(comparable(binding), comparable(next)), '来源路径、表或字段映射变化，无法自动刷新。');
     const table = board.definition.tables.find(t => t.key === key);
     const merged = mergeTable(table, binding, board.base[key] ?? [], board.data[key] ?? [], source.data[key] ?? [], change);
     data[key] = merged.data;

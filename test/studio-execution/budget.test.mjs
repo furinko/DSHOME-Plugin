@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createModelBudget, MODEL_BUDGET_DEFAULTS } from '../../src/dshome/platform/studio/engine/budget.mjs';
-import { resolveRunLimits, resolveTaskBudget, TASK_RUN_DEFAULTS, TASK_BUDGET_DEFAULTS } from '../../src/dshome/platform/studio/execution/contract.mjs';
+import { resolveRunLimits, TASK_RUN_DEFAULTS, TASK_BUDGET_DEFAULTS } from '../../src/dshome/platform/studio/execution/contract.mjs';
 
 test('task budget defaults are configurable and snapshot exposes task steps without currency',()=>{
   assert.equal(MODEL_BUDGET_DEFAULTS.maxTaskStepsPerHour,null);
@@ -70,12 +70,5 @@ test('run and task budgets: step/call defaults tighten-only; timeout and token c
   assert.throws(()=>resolveRunLimits({timeoutMs:60_000},{timeoutMs:null}),{code:'OVER_BUDGET'},'explicit null cannot loosen a numeric role cap');
   assert.throws(()=>resolveRunLimits({}, {timeoutMs:700_000}),{code:'OVER_BUDGET'});
   assert.deepEqual(resolveRunLimits({}, {timeoutMs:null,maxTokensPerRun:null}),{maxSteps:16,maxCalls:32,timeoutMs:null,maxTokensPerRun:null});
-  assert.deepEqual(resolveTaskBudget(),TASK_BUDGET_DEFAULTS);
-  assert.deepEqual(resolveTaskBudget({maxRuns:2,maxCalls:10,maxTokens:5000}),{maxRuns:2,maxCalls:10,maxTokens:5000});
-  assert.equal(resolveTaskBudget({maxTokens:null}).maxTokens,null);
-  assert.throws(()=>resolveTaskBudget({maxRuns:9}),{code:'OVER_BUDGET'});
-  assert.throws(()=>resolveTaskBudget({maxCalls:97}),{code:'OVER_BUDGET'});
-  assert.throws(()=>resolveTaskBudget({maxTokens:0}),{code:'INVALID'});
-  assert.throws(()=>resolveTaskBudget({maxRuns:0}),{code:'INVALID'});
-  assert.throws(()=>resolveTaskBudget({cost:1}),{code:'INVALID'});
+  assert.deepEqual(TASK_BUDGET_DEFAULTS, { maxRuns: 8, maxCalls: 96, maxTokens: null });
 });

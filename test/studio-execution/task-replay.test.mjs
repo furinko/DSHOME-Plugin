@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  createHostHarness, waitTask, until, scriptRunner, waitingRunner,
-  startRequest, restockRequest,
-} from './task-fixtures.mjs';
+import { createHostHarness, waitTask, until, waitingRunner, startRequest, restockRequest } from './task-fixtures.mjs';
 
 const hostRun = (host, request) => host.run(request, undefined, undefined, () => true);
 

@@ -1,6 +1,16 @@
 # Studio RPC 契约（鲸鱼 owner 专用）
 
-Host `createStudioHost(ctx,{loadLegacy})` → `{run(request,signal,peerSignal?,isOwner?), revoke(peerSignal), dispose(), cancelLegacy(ids)}`。入口验证 owner，传单次 RPC 信号、稳定的 peer 凭证信号和动态鉴权回调；发现降权时调用 revoke。凭证失效时撤销任务；凭证未必随浏览器关闭而撤销，故授权任务另有活动租约。以下均为内层 request / 成功对象。错误 throw `Error` 带 `code` 及 `publicMessage`。模型列表走既有 `ai({action:'models'})`。JSON，不传 undefined；request ≤8 MiB，response ≤64 MiB。`cancelLegacy(ids)` 仅供平台 Host 在旧台事务成功后 best-effort 调用：仅对 `input.action==='upgrade' && ids.includes(input.boardId)` 的内存 Job 执行断开/停止清理，不写持久化、不阻塞平台事务、失败吞掉；安全兜底仍是旧库 revision 校验。
+Host 入口为 `createStudioHost(ctx, options)`。`run(request, signal, peerSignal?, isOwner?)` 逐次检查 owner 和请求权限。`signal` 只覆盖单次 RPC，`peerSignal` 标识稳定连接，`revoke(peerSignal)` 使该连接的授权失效。`dispose()` 释放宿主资源。浏览器关闭未必撤销凭证，长任务另有活动和预算限制。平台迁移后可用 `cancelLegacy(ids)` 释放相关内存草案。
+
+请求必须是安全 JSON，单次至多 8 MiB，响应至多 64 MiB。错误含 `code` 和 `publicMessage`。`host/requests.mjs` 列出 63 个动作及字段白名单，`store/resolve.mjs` 的 `STUDIO_WRITE_ACTIONS` 由两端共用。每个动作均在 `test/studio-host/lifecycle.test.mjs` 核对分类。
+
+| 影响 | 丢失回复后的核对方式 |
+|---|---|
+| 列表、状态、详情、历史、导出、模型预检与回执 | 可重新读取。`list` 也会尝试完成此前已发布的删除清理。 |
+| 制作草案、作业排队与触发器等临时状态 | 先查相应 Job、作业列表或武装状态。发起、重试或武装可能消耗模型额度，不能据此假定还没执行。 |
+| 正式保存、归档、删除、作业确认、情景写入 | 返回 `UNCERTAIN` 时用原请求号查 `receipt`。情景按 `scenarios` 的实际版本对账。 |
+| 任务与流程命令 | 核对任务、待审列表、当前运行及流程授权。任务提交用 `taskDecide/reconcile`，启动重放沿用原请求号。 |
+| 助手会话与审批命令 | 新建、发送、停止先检查宿主会话。卡片、档位、重置和关联任务先读 `assistantGet`，未决写入查原回执，不盲重发。 |
 
 ## 读取与正式记录操作
 
@@ -10,7 +20,8 @@ Host `createStudioHost(ctx,{loadLegacy})` → `{run(request,signal,peerSignal?,i
 - `{action:'edit',id,expectedRevision,requestId,actions:[engineAction,...]}` → Board。用户主动保存；selection/filter 为视图现场，无需持久化。
 - `{action:'restore',id,expectedRevision,requestId,revision,confirm:true}` → Board。指定回退修订，保留历史。
 - `{action:'archive',id,expectedRevision,requestId,value:boolean}` → Board。归档（true）/取消归档（false）各发布一个新的生命周期修订并返回 Board；内容字段不变。同 requestId 重放同一快照，异请求 STALE。取消归档是唯一恢复入口，内容 `restore` 不是取消归档。
-- `{action:'purge',id,expectedRevision,requestId,confirm:true}` → `{purged:{id,revision,updatedAt}}`。活跃或已归档台均可直接彻底删除（服务端不要求先归档）；需最新 revision、`confirm===true`。成功后关闭该台全部 tab、清除 pending/reload；`verify` 收到 `purged` 同样按删除完成处理，不得调用 `showBoard(null)` 或报告 NO_RECEIPT。删除对象含全部修订、独占块、整张情景文档与相关回执；共享块、其他台、来源文件与已导出分享包不动。未知/正忙/不确定按既有写 pending + receipt 栅栏，不盲重试。
+- `{action:'purge',id,expectedRevision,requestId,confirm:true}` 接受活跃或已归档台。发布后返回 `{purged:{id,revision,updatedAt}}`。已删除的台立即从界面关闭。回执含 `cleanup:'pending'` 时显示清理未完成，`done` 表示该删除记录下的数据页、情景、台账和孤立草稿均已确认清理。其他工作台、共享块、来源文件和导出包不受影响。
+- 同台生命周期操作先检查原回执和当前版本，再阻止新任务并处理在途任务。等待任务退出时释放 Store 队列，正式发布前再次核对版本。旧命令重放保留新任务及授权。发布后清理中断可凭删除标记在后续列表、写入或原请求重放时补偿。详见 [Store 契约](../store/CONTRACT.md)。
 - `{action:'export',id,revision}` → `{text}`，仅分享定义。
 - `Board={id,name,project,revision,updatedAt,archived,definition,data,base,bindings,evidence,assumptions,checks,...}`；`Summary={id,name,project,revision,updatedAt,archived,...}`，旧数据缺 `archived` 视为 false。requestId 用浏览器 `crypto.randomUUID()`，每次新的保存操作更换；所有带 requestId 的写同时在 live entries 与 purge 墓碑中查重。编辑和确认版本号用正整数。
 - 归档冻结：最新 Board `archived===true` 时，`edit/revise`（含带 id 的 start/manual/bind/refresh 修改型 Job 创建）被拒 INVALID；只读 list/get/history/previewRefresh/scenarios/export/receipt 与 compose 只读复制允许（UI 来源选择器不列归档源）；`archive`/`purge` 不受冻结。`saveScenario/deleteScenario` 被拒，情景仍可读；取消归档后保留。
@@ -39,66 +50,44 @@ Host `createStudioHost(ctx,{loadLegacy})` → `{run(request,signal,peerSignal?,i
 - 鲸鱼助手宿主会话接口（跨 peer 一律 `NOT_FOUND`）：`assistantOpen {boardId, sessionId?, context?, cwd?, provider?, model?}`、`assistantGet`、`assistantSend`、`assistantStop`、`assistantConfirmCard`、`assistantDismissCard`、`assistantReset`、`assistantCardDetail`、`assistantSetApproval {sessionId,mode}`、`assistantTaskDecide`、`assistantStopTasks`。
   - `assistantOpen` 传 `sessionId` 绑定既有未归档宿主会话，省略则新建 `standard` 预设宿主会话；默认写入 `<DSH_HOME || ~/.dsh>/whale-assistant-workspace/README.md`（`wx` 不覆盖），优先经 `workspaceRegistry` 幂等挂入「鲸鱼助手工作区」侧栏分组，失败回退普通目录 `cwd`，显式 `cwd` 优先。
   - `assistantSend` 薄转发 `sessionController.prompt`（`mode:'queue'`），用户文本伪造 `[系统事件]`/`[工作台回执]` 前缀会被改写为 `用户补充：…`。`ctx.tools` 注册 14 个 `wb_*` 工具并注入 `whale:assistant` 动态提示词段；确认卡与草案落盘 `.session-state/<sessionId>.json` 跨重启恢复，`committing` 恢复为 `pending`。
-- **确认卡审批档（只管确认卡，不管任务提案）**：会话内存 `approvalMode` 三档（默认 `manual`）：`manual` 数据卡/改台卡都手点；`data` 自动落表不含 `remove` 删行的数据卡（改台卡手点）；`all` 额外自动应用改台卡；**含 `remove` 的数据卡（`card.actions` `type:'remove'` 或 `previewOps` `op:'remove'`）在任何档位都永不自动批**。自动批仅处理 pending 卡，遇自动写入未成功即切回 `manual` 并写 `linkageNotice`（`isError:true`），`autoCards` 防同卡重复尝试。`assistantStopTasks` 只取消本会话跟踪的活跃任务（`queued/running/awaiting_review`），不再改动 `approvalMode`。
+- **确认卡审批档（只管确认卡，不管任务提案）**：会话内存 `approvalMode` 三档（默认 `manual`）：`manual` 数据卡/改台卡都手点；`data` 自动落表不含 `remove` 删行的数据卡（改台卡手点）；`all` 额外自动应用改台卡，移除表、字段或原始存储值时仍需手动确认。**含 `remove` 的数据卡（`card.actions` `type:'remove'` 或 `previewOps` `op:'remove'`）在任何档位都永不自动批**。自动批仅处理 pending 卡，遇自动写入未成功即切回 `manual` 并写 `linkageNotice`。同卡的并发确认共享在途结果，未知写入只核对回执。`assistantStopTasks` 只取消本会话跟踪的活跃任务（`queued/running/awaiting_review`），不再改动 `approvalMode`。
 - **受控任务提案审批规则（B 方案统一）**：任务提案只由三条路径处理——owner 在界面亲手点批（阶段面板 `playbookDecide`、任务面板 `taskDecide`、抽屉 `assistantTaskDecide`）、本台「自动批准提案」开关（`playbookAutoApprove`）或阶段托管推进（`playbookRun` `mode:'auto'`）。抽屉 `approvalMode` 不审批、也不拦截任务提案；模型侧**不提供** `wb_decide_proposals` 工具，杜绝模型绕过本台开关自行批提案。所有批量/单条审批逻辑只有一份实现：`host/task-batch.mjs`（纯分类 `pickBatchProposals`、CRUD 判定、CAS 执行器 `executeTaskBatch` 与统一计数/文案），`playbookDecide`、Runner `pump` 与抽屉 `decideProposals` 全部共用。
 - **确认卡落表后的模型唤醒**：`confirmCard` 落表/失效/失败、用户暂不应用后走 `wakeHostSession` 投递 `[工作台回执]`（`mode:'queue'`），详见下文统一唤醒原语；`systemNotes` 的 `[系统事件]` 同步保留。
 
-## 统一任务提案执行与落表唤醒原语
+## 任务审批与回执通知
 
-- `host/task-batch.mjs`：`isCrudTaskProposal`（非空且全部 `create`/`update`）、`pickBatchProposals(pending, boardRev)`（`stale` 非当前版本、`superseded` 同基线较早、`chosen` 同基线最新）、`executeTaskBatch`。
-- `executeTaskBatch({tasks,boardId,taskId,access,requestIdFor,decision,proposalId?,feedback?,requireCrud?})`：
-  - 单条模式（`proposalId` 给出）：只处理该 `pending` 提案（不在待审返回 `stoppedReason:'NOT_PENDING'`）；`reject` 走内核驳回，不碰同任务其他提案。
-  - 批量模式在首次 `taskGet` 时固定待审范围（每任务最多 4 项），后续新增提案留给下次审批。同基线取最新提案，时间相同时取最后追加的一项。自动审批遇到非增改提案时返回 `NON_CRUD`，不发送任何决定。旧版本提案由内核版本检查标为 `stale`，仅收到 `STALE` 异常时须复查实际状态。同基线被覆盖的提案先驳回，再批准最新提案。整批驳回只执行 `reject`。未能确认成功或失效时立即停止并报告失败。
-  - 返回统一汇总 `{approvedCount,staleClosedCount,supersededClosedCount,rejectedCount,failedCount,results,skipped,remainingPending,task,boardRevision,stoppedReason}`，配 `batchOutcomeFor`/`formatBatchMessage` 统一结果码与文案。
+- `host/task-batch.mjs` 处理单个任务。单条只操作 `proposalId` 对应的待审提案。批量先核对工作台修订、任务和完整提案 ID 集合，再于内核串行写入前复核剩余集合及预览版本。托管还要匹配本轮 Run。普通 RPC 不能传入 `review`、`stage`、`launch` 或内部工作台快照。
+- 先关闭已预览的过期提案，再批准唯一可提交项。若同一版本存在多个候选，保持原样并返回 `CHOICE_REQUIRED`，用户需逐项选择。自动路径只处理新增和修改。任何不确定结果都停止本批，已完成项不回滚，剩余项须重读。
+- 抽屉的 `assistantTaskDecide` 限当前台可见且已跟踪的任务。单条传 `proposalId`。批量批准传 `expectedRevision` 和 `batches:[{taskId,proposalIds}]`，逐任务核对，整批至多一项可提交。`assistantStopTasks` 仍覆盖本会话跟踪的任务。确认卡、重开与恢复见[鲸鱼助手说明](../../../../../docs/WHALE-ASSISTANT.md)。
 - **唯一落表观察出口（`controller.mjs`）**：Host 对共享内核 `tasks` 包一层薄代理 `run`，拦截 `taskDecide` 且 `decision` 为 `approve`/`reconcile` 且结果为 `committed` 并携带顶层 `resultRevision` 的返回（重放或重复批准仅返回历史提案，不触发新的通知），按 `boardId` 去抖合并（`options.taskNotifyDebounceMs` 默认 200ms，`dispose` 清空未发定时器）后调用 `assistant.notifyBoardTaskCommitted(boardId,{revision,count,titles})`。因此无论是手动点批（面板/任务面板/抽屉）、本台自动批准泵还是托管推进落表，甚至 reconcile 成功落表，都走同一通知出口。
 - `assistant.notifyBoardTaskCommitted`：对绑定该台（或跟踪该台任务）的存活未归档会话，刷新跟踪任务列表与 `boardDigest` 缓存，递增 `lastTaskCommit.seq`（客户端据此回调 `onBoardCommitted(boardId)` 自动刷新工作台表格），写一条 `items` 通知与 `systemNotes` 记录，并调用 `wakeHostSession` 投递 `[工作台回执]`（含最新 revision 与先核对数据再推进的指引）。
 - `wakeHostSession` 统一原语：`requestId = 'wr_' + sha256(sessionId+'|'+dedupeKey).slice(0,32)` 由宿主 `sessionController.prompt` 幂等去重；任务落表 `dedupeKey = task-commit:${boardId}:v${revision}` 并配 45 秒滑窗 `wakeRecent` 去重，故同一 Board 修订绝不重复唤醒；每次调用前检查会话存活、未关闭、未归档；滑窗熔断（默认 120 秒最多 6 次，超限冷却并写 `turnNotice.kind='circuit'`）；`signal` 传真实非中止 `AbortSignal`。
 
-## 阶段流程 RPC（`playbook@1` 与任务模板默认阶段）
+## 阶段流程 RPC
 
-- 五接口走既有 `dshomePlatform.run` studio 通道并校验 owner（写动作纳入 `STUDIO_WRITE_ACTIONS`）：
-  - `playbookStatus {id, focusStageKey?, selected?}`
-  - `playbookRun {id, expectedRevision?, stageKey?, mode?:'step'|'auto', provider?, model?, root?, selected?, consent:true, requestId}`
-  - `playbookDecide {id, expectedRevision?, stageKey?, proposalId?, decision:'approve'|'reject', feedback?, continueNext?, selected?, requestId}`（wire 上 `reject` 必须带 `proposalId`）
-  - `playbookStop {id, requestId}`
-  - `playbookAutoApprove {id, enabled, requestId}`（`autoApprove` 为纯内存开关，重启恢复默认 `false`）。
-  - `expectedRevision` 给出时在入口核对版本，不给则由内核 `taskStart`/`taskDecide` 在提交临界段做严格 CAS；wire `taskStart` 字段白名单未改。`dirty` 时前端阶段面板禁用并守卫运行/托管/批准按钮（含 `runStageRef` 桥），「停止」「驳回」与阶段聚焦仍可用。
+定义可声明 `playbook@1`。只有 `execution.tasks` 时按模板顺序生成默认阶段。流程状态和授权保存在 Host 内存，来源、运行和写入回执随任务台账持久化。
 
-- 阶段来源与状态字段：
-  - 声明 `playbook` 时用 `playbook.stages`（`hasPlaybook:true, isFallback:false`）；未声明 `playbook` 但有 `execution.tasks` 时按任务模板生成默认阶段（`key=task.key`、`outputTable` 取角色 `propose.create[0].table`，`isFallback:true`，模板数 >16 取前 16）；无 `execution.tasks` 或内核未启用时 `playbookStatus` 返回 `supported:false`。
-  - 阶段字段：`key/label/taskKey/nextKey/resolvedNextKey/branchTargets/loopMaxVisits/visits/views/outputTable/rowCount/state/taskId/taskStatus/pendingProposals/stalePendingCount/pendingItems/canRun/runDisabledReason/missingInputs/inputPreview/committedCount`。
-  - `state` 取值 `idle|queued|running|needs_input|needs_review|done|no_change|paused|error`；顶层含 `mode`、`pipelineActive`、`activeStageKey`、`autoApprove`、`loopPause`、`targets`、`notice`、`error`、`revision`。
+| 动作 | 请求及约束 |
+|---|---|
+| `playbookStatus` | `id, focusStageKey?, selected?`。同一份已读工作台和台账投影全部阶段、输入行名、分支、提案摘要、版本及提示。状态查询不启动任务或批准提案。 |
+| `playbookRun` | `id, requestId, consent:true, expectedRevision?, stageKey?, mode?, selected?, provider?, model?, root?`。面板带所见版本。`step` 发起当前阶段，`auto` 另授予本轮接力权限。模型路线成对提交。 |
+| `playbookDecide` | `id, requestId, decision, stageKey?, taskId?, expectedRevision?, proposalId?, proposalIds?, continueNext?, feedback?, selected?`。单条按 `proposalId` 批准或驳回。整批只允许批准，必须带阶段、任务、所见修订及 `proposalIds`。只有成功落表且已无待审项才能按请求继续。 |
+| `playbookAutoApprove` | `id, requestId, enabled, focusStageKey?, selected?`。开启会立即检查本台受控任务，包括普通任务，自动处理已收尾的新增和修改提案。提交前在内核复核全台候选和来源运行的成功状态。多项冲突或结果不明时关闭开关。显式关闭或撤销连接也会取消尚未完成的开启请求。此授权不发起下一阶段，也不批准声明式作业或助手卡。 |
+| `playbookStop` | `id, requestId, focusStageKey?, selected?`。撤销托管、取消等待受理的启动，并仅停止来源明确的在途阶段运行。保留自然结束时已生成的提案。无法核实取消结果时返回 `UNCERTAIN`。本台自动批准开关独立控制。 |
 
-- 单一任务归属与纯摘要确定性状态（无双数据源抖动）：
-  - 内核 `taskList` 的 `taskSummary` 除 `pendingProposals` 外提供只读字段 `currentBasePending`（`baseRevision === board.revision` 的 pending 数）与 `committedProposals`（已落表提案数）。
-  - Runner 内只有一个阶段→任务查找规则 `stageSummaryFor`（`playbook-graph.mjs`：先看 `st.stageTasks.get(stage.key)` 跟踪 ID 命中摘要，否则取该阶段 `[阶段:key]` 标题标签中 `createdAt` 最新的一条）；`startStageRun`、`playbookRun`、`playbookDecide`、`buildStatus` 全部共用它，不再有 `recs` 多字段记录或多套查找逻辑。
-  - `buildStatus` 的 `state`/`canRun`/`pendingProposals`/`stalePendingCount`/`committedCount` **完全由上述摘要字段一次计算**，与 `taskGet` 详情是否拉取无关；`taskGet` 只对当前 `pendingProposals>0` 的阶段拉取用于生成纯展示用 `pendingItems` 预览，绝不影响状态判定。
+开关和停止命令的 `focusStageKey`、`selected` 只用于返回对应预览。重放相同请求可换用当前选择，不会重新执行命令。
 
-- 仅当前版本待批阻塞运行（stale-only pending 不阻塞）：
-  - `state='needs_review'`、`canRun=false`（除 running/queued/缺输入/归档外）与 `startStageRun` 返回 `needs_review` 只看 `currentBasePending > 0`（即 `status==='pending' && baseRevision===board.revision`）。
-  - 基于旧版本残留的 pending 只计入 `stalePendingCount`，不阻塞 `canRun` 与 `playbookRun`（`playbookRun` 直接发起新任务实例）；面板在非 `needs_review` 且有 `stalePendingCount>0` 时并入统一状态块提示（`data-kind='stale-pending'`）。
-  - `playbookRun` 先做同板跨阶段 `queued/running` 在途互斥：本台有其他阶段在途任务时跟随该任务（`lastAction.outcome='already_running'` 并聚焦到它），不另起并行分支；已在自动推进中的再次启动不重置 `runEpoch`/`stepsThisRun`。
+### 身份与授权
 
-- Runner 内部结构与单一 `pump` 单飞循环：
-  - `playbook-graph.mjs`：纯函数模块（`loopVisitKey`、`resolveStageInputs`、`resolvePlaybookTransition`、`stageDefinitionsFor`、任务归属与标题标签工具等，零 Node 内置依赖）；`playbook.mjs` 只做状态持有与调度并原样转出既有纯函数导出（`pickBatchProposals` 由 `task-batch.mjs` 转出）。
-  - Runner 只有一个 `pump(boardId, {force?})` 循环与一把 `st.pumpPromise` 单飞锁、一个定时器（`pollMs` 默认 2500ms）；`runner.tick(boardId, opts)` 只是 `pump(..., force)` 的薄别名。`playbookStatus` 在 `pipelineActive&&mode==='auto'` 或 `autoApprove` 开启时调用同一 `pump`，不再分别跑两套泵。
-  - `pump` 自动推进分支（`mode:'auto' && pipelineActive`）：认领本阶段在途或含当前版本 pending 的任务（无则由 `startStageRun` 发起新任务并在发起成功后返回本轮，模型运行期间靠后续泵推进）→ 任务运行中退出本轮等待 → `failed/cancelled`/`committing|uncertain` 即停并 `haltPipeline` 切回 `mode:'step'` → 有 pending 时若全批旧版本且本任务 0 落表则 `haltPipeline` `STALE` 保护，否则经 `executeTaskBatch({requireCrud:true})` 批 CRUD `chosen` 并关 stale/superseded；遇 `NON_CRUD` 或非提交失败同时关闭本台自动批准并执行 `haltPipeline`（码 `NON_CRUD`/`DECIDE_FAILED`，不自动重试）。0 待批且已收尾（`completed` 或 `paused` 有 commits）后先更新 `pins` 再求值分支/`next` 推进到下一阶段（`st.stageTasks.set(nextKey,null)` 进入下一跳认领/发起）。
+1. 只有 Host 创建阶段任务时可写入 `stage:{key,definition,chainId}`。阶段键、模板键和完整定义摘要须一致。任务标题只作展示。缺少来源的历史任务留在任务面板人工核对。展示时优先未决、在途、当前版本待审，再查本轮跟踪项和最近记录。
+2. 同板串行受理启动和审批。执行内核写入前核查在途阶段、未决结果和当前版本待审项。首阶段使用稳定的启动请求号与原命令摘要，重开后重放仍沿用原任务，不重新激活托管。同号异参返回 `STALE`。开关和停止只在本次 Host 生命周期保留最近的控制命令记录。
+3. 托管只处理本轮实际启动的任务和 Run，提交前复核提案来源。任务排队后、调用模型前会再核对定义与选行，定义改变或缺行时返回 `STALE`。启动失败不能接管旧任务或改变其他连接的授权。托管和本台自动批准独立绑定开启者。开关已开启时重复设置为开不会转移授权。撤权、归档、卸载或重启后均须重新授权。`playbookStatus` 与 `assistantGet` 只供观察。命令、宿主定时器和任务完成通知独立于面板运作。
 
-- 下一跳优先级与回环收口：
-  - 下一跳优先级：`stage.branches` 按数组顺序首个命中分支的 `next` → `stage.next` → 数组顺序下一项。`branches[].when` 用引擎 `materialize`/`makeContext` 在与公式一致的材料化行快照上求值，目标行取 `br.table` 在 `pins` 中的有效行（无 pin 取该阶段单目标输入解析行，再退化为表内仅 1 行的唯一行），无目标行或求值异常视为未命中不抛崩流程。`playbookDecide` `continueNext:true` 同样走该分支解析。
-  - `completed` 但 0 落表提案（良性跳过）：默认 `onNoChange:'continue'` 标历史 `state=no_change` 并照常解析分支/`next` 继续接力；阶段显式 `onNoChange:'pause'` 或连续 `NO_PROGRESS_LIMIT`（3）个阶段均 0 落表则干净暂停（`pipelineActive=false`、`mode='step'`、`error:null`、保留模型说明/连续空转说明文案），再次 `playbookRun` 重置 `zeroCommitStreak`。
-  - `loop.maxVisits` 按目标签名 `loopVisitKey`（阶段必填单目标输入表的当前 `pins` 行组合；无此类 pin 用整链常量键）计数，超过 `maxVisits`（默认 3，定义 1–20）时干净暂停（`mode='step'`、`error:null`、`loopPause={fromStageKey,attemptedStageKey,visits,maxVisits,at}`）；用户再次 `playbookRun` 清 `loopPause`，全新链重置 `loopVisits`，`playbookStop` 同时清两者。总步数保险丝 `maxStepsThisRun` 默认 `max(24, ΣmaxVisits)`，超限报 `LOOP_GUARD` 切手动；手动 `step` 发起与手动 `playbookDecide` 不受 `maxVisits` 拦截。
-  - 自然走完最后阶段（`nextKey` 为空）：`pipelineActive=false`、`loopPause=null`、`error=null`、notice 说明全部流程已走完，按契约保留 `mode:'auto'`。手动 `playbookDecide` `continueNext:true` 仅在任务已 `completed`（或 `paused` 有 commits）且无剩余待批且本轮有 `approvedCount>0` 时进入下一阶段（`mode:'auto'` 起新自动段，否则 `step` 直接发起下一跳并返回 `next.outcome`）；仍在运行或条件不满足返回 `next.outcome='paused_review'`。手动 `playbookDecide` 无论 `continueNext` 与否，批准落表后都立即更新 `pins`。
+### 目标与停止条件
 
-- `playbookAutoApprove`（本台统一自动批准开关）与模型路线：
-  - `autoApprove` 独立于 `pipelineActive`：开启时不自动跳阶段，但在手动步进或链暂停期间，由 `pump` 自动批准分支对本台**全部受控任务**（按 `pendingProposals>0` 与 `awaiting_review/completed/paused` 状态筛选，不看标题是否带 `[阶段:]` 标签、不限于面板发起的任务）经 `executeTaskBatch({requireCrud:true})` 批 CRUD 提案并关闭 stale/superseded；开启动作同步执行一次 `pump(force:true)` 立即清理既有待批。`autoApprove` 泵只跑一轮批处理分支、绝不发起新任务或推进阶段。
-  - `autoApprove` 泵遇 `NON_CRUD` 或非 `stale` 落表失败时自动将开关置回 `false` 并写明原因（保留待批提案交人工处理，绝不后台无限重试）；`playbookStop` 只停托管推进与取消在途任务（不改 `autoApprove` 开关），`revoke`/`dispose`/`dropBoard` 同时停两者。
-  - `playbookStop` 切回 `mode:'step'` 并 `taskCancel` 本阶段/标签活跃任务（最多 12 个）。`playbookRun`/`playbookDecide`/`playbookStop`/`playbookAutoApprove` 绑定发起者 `peer`/`owner`/`stable` 信号供后台 `pump` 使用，单 RPC 完成不中止在跑模型。
-  - 模型路线优先级：显式 `provider/model` → 本次内存 `st.route` → 同模板/本板最近任务路线 → `resolveCatalogRoute`（`catalog(getLlm())` 首项），任务仍经内核 `authorizeModel` 校验。自动链 `taskStart` 请求 ID 由 `pbs_` + `${st.chainId}_${st.runEpoch}_${st.stepsThisRun}_${stage.key}` 生成，`chainId` 在每次全新链/新自动段用 `idFactory()`（UUID）重生成，链内同步重试同一 `requestId`；`taskStart` 因 `STALE` 失败在同一确定性步上原地重试一次（同 `requestId`），再失败带 `stageKey` `haltPipeline`（`buildStatus` 标 `error`）。手动 `step` 发起用 `opts.requestId` 或新 UUID，绝不与持久 `receipts` 碰撞。
-
-- 阶段面板 UI（`client/playbook.mjs`）互斥状态区：
-  - 面板自上而下为：顶栏（标题/模式标签/「自动批准提案」开关/视图切换）→ 阶段网格 → 一行主操作按钮（运行本阶段、托管推进、`no_change` 继续下一阶段、停止）→ 可选单行辅助上下文 `data-playbook-context`（自动输入预览、锁定目标 `targets`、分支去向与预计下一跳合并成一行文本）→ **至多一个**状态块 `data-playbook-status`（`data-kind` 区分 `dirty|error|stale|loop|needs_input|reason|stale-pending|notice`）→ 可选提案操作区 `data-playbook-proposals`。
-  - 纯函数 `resolvePanelNotice` 按固定优先级（`dirty` → 本地 `errMsg` → `data.error.message` → `stale_closed` 结果 → `loopPause` → 输入缺失/`runDisabledReason` → `stale-pending` → 普通 notice）只返回一个状态对象或 `null`，因此同文案去重、不同提示**绝不叠框**；`loop` 与 `stale` 状态块内联各自的操作按钮（`data-playbook-loop-continue`/`dismiss`、`data-playbook-stale-rerun`/`dismiss`），普通错误与 notice 同文案时只出现一次。
+- 单目标优先使用明确选择或已锁定的行。没有指定且仅一行时可默认选中。指定行丢失或多个候选无法唯一确定时，展示行名并等待补选。可选输入和 `allowEmptyInputs` 仅在未指定时可跳过。多目标输入每项上限 8 行。
+- 已提交的输出可成为后续目标。条件分支按配置顺序对同一目标求值。目标失效时暂停。切换目标、角色授权、任务模板、表结构或回环规则会影响预览。运行中定义摘要发生变化时暂停并要求重新确认，普通数据写入可正常接力。
+- `onNoChange` 默认 `continue`，可设 `pause`。连续三个无落表阶段暂停。回环按阶段和必填单目标计数，默认最多三次，可在 `loop.maxVisits` 设为 1 至 20。达到上限后可人工开始新一轮。遇到模型失败、版本冲突或待核对写入时停止托管，禁止盲重试。
 
 ## 声明式 AI 作业、用量预算与显式武装触发器（operations@1）
 
@@ -123,15 +112,16 @@ Host `createStudioHost(ctx,{loadLegacy})` → `{run(request,signal,peerSignal?,i
 - 入口仍只经 `dshomePlatform.run` 的 studio 通道并校验 owner；以下均为严格白名单字段请求，额外键 `INVALID`。`taskStart/taskResume/taskPause/taskCancel/taskStopAll/taskEnable/taskDecide` 属于写动作（`STUDIO_WRITE_ACTIONS`）。旧台（定义未声明 `execution@1` 或省略 `execution`）`taskList` 返回空列表且不创建台账，`taskStart/taskStopAll` 返回 `UNSUPPORTED`，旧台/maker/operations 行为不变。
 - 只读：`{action:'taskList',id}` → `{ok,boardId,boardRevision,archived,halted,haltedAt?,tasks:[TaskSummary],budget}`（摘要含 `status/runCount/openProposals/pendingProposals/currentBasePending/committedProposals/uncertainProposals/draftCount`、最近 Run 的 `id/attempt/status/calls/stepCount/baseRevision/usage/error?` 与任务累计 `usageTotals`，不含草稿正文）；`{action:'taskGet',id,taskId}` → `{ok,task,boardId,boardRevision,archived,halted,haltedAt?,budget}`（完整 owner-only 台账快照，含 `Task.sourceRoot` 供 resume，仅本地台账保存，不向模型工具结果/草稿/提案/来源 locator/Board/分享包写入）；`{action:'taskDraft',id,taskId,draftId,revision?,offset?,limit?}` → `{ok,draftId,revision,sha256,chars,offset,text,nextOffset?,title,label:'AI 草稿'}`（每页 ≤16000 字符）。
 - `{action:'taskStart',id,expectedRevision,requestId,templateKey,inputs?,provider,model,consent:true,root?,title?,limits?}` → `{ok,task,replayed?}`。`inputs` 为 `[{key,rowIds:[rowId]}]` 1–4 项、每项 1–8 行且存在/符合模板 multiple/required；`limits` 中 `maxSteps/maxCalls` 为正整数且只能收紧，`timeoutMs/maxTokensPerRun` 可为 `null`（不限，默认值）或 ≤`TASK_RUN_HARD` 的正整数（显式数值 role 上限请求不可放宽为 null）；`root` 仅模板 `allowRoot:true` 才允许，否则 `DENIED`；`provider/model` 经 Host `authorizeModel` 目录校验；台账/草稿写 `dshome_tasks`/`dshome_task_drafts`，Board 不变。**幂等重放在 Board 修订/归档/halted/定义检查之前**：已成功请求同 requestId 同摘要返回当前任务与 `replayed:true`，不重新执行；同 requestId 不同摘要 `STALE`。
-- `{action:'taskResume',id,taskId,expectedRevision,requestId,limits?}` → `{ok,task,replayed?}`：仅 paused/failed/completed 且无开放提案、未归档/未 halted、模板角色仍存在、任务总预算未耗尽；新建 attempt+1 Run（不恢复旧宿主会话），baseRevision 取当前 Board；`OVER_BUDGET/STALE/UNCERTAIN/CANCELLED/INVALID`。同 requestId 同摘要同样在 Board 修订/归档检查前回执重放返回当前任务 `replayed:true`。**已知 P0 偏离**：resume 按当前定义重新校验模板/角色并使用当前角色 grants（无发起时 grants 快照/摘要），owner 修改定义后新 Run 立即采用新 grants；任务自定义总预算未持久化（固定默认 8 Runs/96 calls/200000 tokens）。
+- `{action:'taskResume',id,taskId,expectedRevision,requestId,limits?}` 仅适用于无开放提案的 `paused/failed/completed` 任务。重放先查持久回执。新一轮按当前修订、当前角色授权和剩余预算执行，保留任务历史，独立创建 Run。显式恢复不会继承之前的托管授权。
 - `{action:'taskPause',id,taskId,requestId}` / `{action:'taskCancel',id,taskId,requestId}` → `{ok,task,replayed?}`；`taskCancel` 置 `cancelled` 并撤回 pending 提案（历史/草稿保留，不可 resume）。`{action:'taskStopAll',id,requestId}`（可无任务预置 halt）→ `{ok,halted,haltedAt?,replayed?}`，中止该板活跃 Run（cancelled/HALTED）、清空队列、`halted=true`，期间拒绝 start/resume/approve（CANCELLED）；`{action:'taskEnable',id,requestId}` 解除，不自动续跑。
 - `{action:'taskDecide',id,expectedRevision,requestId,proposalId,decision:'approve'|'reject'|'reconcile',feedback?}`（feedback 仅 reject，≤2000）→ 审批/对账结果 `{ok,outcome,proposal,task,resultRevision?,reconciled?,stale?,replayed?}`。reject 仅 pending、不调 store、反馈保存并进入下次 resume prompt；approve 仅 owner 且 pending、未归档/未 halted、当前 Board 修订===提案 `baseRevision`===请求 `expectedRevision`；否则前置 `STALE/INVALID/CANCELLED` 不写。待审通过先持久写 `committing + commit{requestId:'tc_'+proposalId,payloadDigest,startedAt} + Approval + 回执`，再由内核从持久化提案与草稿重建同一 actions 调用一次既有 `store.edit`（requestId 幂等、expectedRevision=baseRevision）；成功 `committed+resultRevision`，确定性 `STALE` 标 stale、`INVALID/CAPACITY/DENIED/CANCELLED` 恢复 pending（不改提案内容），结果未知 `uncertain` 并抛 `UNCERTAIN`。重复 approve（同/异 requestId）不双写。
 - reconcile 仅 committing/uncertain：按 `commit.requestId` 调 store `receipt`；匹配（id/revision===base+1 且重建 actions 与回执 Board 效果一致）→ committed 不重发；receipt 不匹配或无法重建 → 保持 uncertain 抛 `UNCERTAIN`；无 receipt 且 Board 已前进/不存在 → 标 stale；无 receipt 且 Board 仍为 baseRevision 且未归档/未 halted/有授权 → 重建 actions、校验 `payloadDigest` 一致后以相同 requestId/expectedRevision/actions 重发一次（store 幂等），否则保持 uncertain。halted 中 reconcile 不重发（CANCELLED），归档不重发（INVALID），失权 DENIED，均保留 uncertain。
-- 断线/降权/显式 revoke/卸载/重载/重启：立即中止活跃 Run 并落 `interrupted`，任务 `paused/awaiting_review`（pauseReason disconnect/revoked/reload/restart）；committing 重开归一 `uncertain`；孤儿活跃 Run 归一 `interrupted`；不自动调用模型/store，恢复只能显式 `taskResume`/`reconcile`。`archive` 前先中止该 board 任务并保留台账/草稿/提案；归档期间禁止 start/approve；`purge` 成功后删除该 board 台账并仅 GC 未被其它台账草稿修订或开放提案 draftRefs 引用的 `dshome_task_drafts` blob；**孤儿 blob GC 只在 purge 触发，trim/reopen/归档不 GC**。未知台账版本/损坏记录 `UNAVAILABLE` 且不覆盖原字节。**审批历史每任务固定上限 64 条且不自动裁剪**：达到 64 后 `taskDecide approve/reject` 返回 `CAPACITY`（reconcile 不加审批），不静默丢弃审计；`trimTaskCollections` 裁剪后保护所有保留提案（含终态历史提案）引用的 Run。
-- **已接受 P0 限制**：`stopAll` 对已有 pending 提案的任务落 `awaiting_review`（`pauseReason:'stop-all'`，`halted:true`）而非 `paused`；approve 的前置/Board/store `STALE` 均持久标 stale 并抛 `STALE`（保留决定回执），reconcile 无 receipt 且 Board 前进/不存在返回 `{ok:true,outcome:'stale',reconciled:true,stale:true}` 并标 stale。S5 任务面板 UI（`client/tasks.mjs`）经 `task*` RPC 操作，不直接写 store；真实桌面、真实模型与重启恢复已在桌面与固定冒烟门禁中验证。
+- 断线、降权、卸载或重启后，孤立运行归为 `interrupted`，任务进入 `paused` 或 `awaiting_review`，提交中提案归为 `uncertain`。重开不会发起模型调用或自动重提。归档保留台账和草稿，彻底删除后按台账全部引用清理孤立草稿。同一存储实例的新旧 Host 共享运行登记和队列，串行处理台账、草稿写入和回收。未知版本和损坏记录返回 `UNAVAILABLE`。每任务审批历史上限 64 条，达到上限后仍可核对已有批准。
+- 暂停与取消在同一次台账写入中保存终态和回执。重启恢复会结束遗留的活跃步骤和工具调用。紧急停止保留目标与待审提案，设置 `halted` 并撤回本台托管和自动批准。解除停止不恢复授权。两种请求都会持久化回执，重放返回当前状态。已确认过期的提案会转为 `stale`。批审预览失效只拒绝本次请求，不据此改写提案状态。核对期间 Store 已无回执且工作台已前进或已删除时，任务结果为 `stale`，无需重发。
 - 模型用量/预算：沿用唯一 `engine/budget.mjs` 共享预算（task 小时步数池默认 `null` 无上限，仍可显式配置）。单轮 `limits` 默认取 `TASK_RUN_DEFAULTS`：`maxSteps:16`、`maxCalls:32`、`timeoutMs:null`（无墙钟硬顶）、`maxTokensPerRun:null`（无 token 硬顶）；硬顶 `TASK_RUN_HARD`：`maxSteps:24`、`maxCalls:64`、`timeoutMs:600000`、`maxTokensPerRun:1000000`（`timeoutMs/maxTokensPerRun` 也可传 `null`）。任务总预算默认 `maxRuns:8`、`maxCalls:96`、`maxTokens:null`。缺失 usage 记 `{available:false}` 不造零；token 计费包含缓存读但单轮比较只按实际新用量（不重复累加 `cacheReadTokens` 进输入比较）；无货币费用字段；除 owner 开启的本台自动批准或托管推进外不自动审批/重试。
 
 ## 固定验收门禁入口
 
 - 离线状态机不变量门禁：`test/studio-host/playbook-invariants.test.mjs`（自动进 `npm test` 与离线门禁；单跑 `npm run test:playbook-invariants`；随机 soak 用 `PB_INV_EXTRA_COUNT`/`PB_INV_SEED_START`/`PB_INV_STEPS` 环境变量显式开启，不进默认套件）。
-- 上线前真模型冒烟门禁：`scripts/playbook-real-model-gate.mjs`（`npm run test:playbook-real-model`，必须显式 `ALLOW_REAL_MODEL_SMOKE=1` 才执行；走正式 `start` 由制作模型真实产出定义并按提示词需求验收，独立合成测试台结束必 `purge` 并恢复普通桌面，绝不混入 `npm test`）。详见 `docs/STUDIO-EXECUTION.md`。
+- `npm run test:integrity` 覆盖 19 条审查回归、2 个正常对照和一次查询成本检查。`npm run test:build` 校验入口与重复构建。两者均不依赖桌面。
+- 真实桌面和模型单独验收。仅在明确允许后设置 `ALLOW_REAL_MODEL_SMOKE=1` 并运行 `npm run test:playbook-real-model`。只清理可核实归属的合成台。桌面、插件链接或活动任务归属不明时保留现场并写恢复状态。详见[受控执行验收](../../../../../docs/STUDIO-EXECUTION.md)。

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveRunLimits, resolveTaskBudget } from '../../src/dshome/platform/studio/execution/contract.mjs';
+import { resolveRunLimits } from '../../src/dshome/platform/studio/execution/contract.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { createHostHarness, scriptRunner, waitAbort, until, boardA } from '../studio-execution/task-fixtures.mjs';
 import { sampleDefinition } from './fixtures.mjs';
@@ -34,8 +34,6 @@ test('run limits null 语义纯校验: 默认 null 不限、role 数值上限不
   assert.doesNotThrow(() => validateDefinition(defWithRoleLimits({ maxSteps: 10, maxCalls: 12, timeoutMs: null, maxTokensPerRun: null })));
   assert.doesNotThrow(() => validateDefinition(defWithRoleLimits({ timeoutMs: 240_000, maxTokensPerRun: 300_000 })));
   assert.throws(() => validateDefinition(defWithRoleLimits({ timeoutMs: 600_001 })));
-  assert.equal(resolveTaskBudget({ maxTokens: null }).maxTokens, null);
-  assert.equal(resolveTaskBudget({ maxTokens: 500_000 }).maxTokens, 500_000);
 });
 
 test('真实内核: 默认 maxTokens=null/timeoutMs=null 时大量重复缓存读取 token 不会触发预算中止且台账 null 可持久化读回', async t => {

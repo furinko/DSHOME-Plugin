@@ -9,6 +9,9 @@ export const STUDIO_WRITE_ACTIONS = Object.freeze([
   'operationConfirm',
   'taskStart', 'taskResume', 'taskPause', 'taskCancel', 'taskStopAll', 'taskEnable', 'taskDecide',
   'playbookRun', 'playbookDecide', 'playbookStop', 'playbookAutoApprove',
+  'assistantOpen', 'assistantSend', 'assistantStop',
+  'assistantConfirmCard', 'assistantDismissCard', 'assistantReset', 'assistantSetApproval',
+  'assistantTaskDecide', 'assistantStopTasks',
   ...STUDIO_LIFECYCLE_ACTIONS,
 ]);
 export function resolveRefresh({ data, conflicts, base }, resolutions = {}) {

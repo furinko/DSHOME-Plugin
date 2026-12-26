@@ -6,10 +6,13 @@ import { createPreflight } from './preflight.mjs';
 import { createAssistantManager } from './assistant.mjs';
 import { createPlaybookRunner } from './playbook.mjs';
 import { catalog } from '../../ai/llm.mjs';
+import { wasPublished } from '../store/index.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../store/resolve.mjs';
 import { createModelBudget } from '../engine/budget.mjs';
 
 const busyMessage = '该工作台有进行中的制作草案，请先停止或确认后再归档/删除。';
+const admissions = new Set(['playbookRun', 'playbookDecide', 'playbookAutoApprove', 'triggerArm',
+  'operationStart', 'operationBatch', 'taskStart', 'taskResume', 'taskEnable']);
 
 function createTaskCommitHub(notifyCommitted, debounceMs = 200) {
   const pending = new Map();
@@ -55,6 +58,11 @@ function createTaskCommitHub(notifyCommitted, debounceMs = 200) {
 // by a client, the model or an imported package.
 export function createController(ports, options) {
   const life = new AbortController(), { store } = ports;
+  const gates = new Map();
+  function gateFor(id) {
+    if (!gates.has(id)) gates.set(id, { id, controller: new AbortController(), users: 0 });
+    return gates.get(id);
+  }
   const budget = options?.budgetInstance ?? createModelBudget(options?.budget, typeof options?.operations?.now === 'function' ? options.operations.now : Date.now);
   const rawTasks = ports.tasks ?? null;
   let assistant;
@@ -114,27 +122,28 @@ export function createController(ports, options) {
         const { confirm, ...command } = r;
         return store.run(command, authorized);
       }
-      case 'archive': {
-        check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
-        if (r.value === true) playbook.dropBoard(r.id);
+      case 'archive': case 'purge': {
+        const idle = () => check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
+        if (!tasks) idle();
+        let stopping = false;
+        const beforeWrite = async () => {
+          idle();
+          if (r.value === false) return;
+          stopping = true;
+          gateFor(r.id).controller.abort();
+          await tasks?.stopBoard(r.id);
+        };
         try {
-          if (tasks && r.value === true) await tasks.stopBoard(r.id, 'archive');
-          const outcome = await store.run(r, authorized);
-          ops.dropTarget(r.id);
+          const outcome = await store.run(r, authorized, { beforeWrite, trackTasks: !!tasks });
+          if (outcome.purged) jobs.dropTarget(r.id);
+          if (outcome.purged || wasPublished(outcome)) ops.dropTarget(r.id);
           return outcome;
-        } finally { if (tasks && r.value === true) tasks.releaseBoard(r.id); }
-      }
-      case 'purge': {
-        check(!jobs.activeFor(r.id).length, 'INVALID', busyMessage);
-        playbook.dropBoard(r.id);
-        try {
-          if (tasks) await tasks.stopBoard(r.id, 'purge');
-          const outcome = await store.run(r, authorized);
-          jobs.dropTarget(r.id);
-          ops.dropTarget(r.id);
-          if (tasks && outcome && Object.hasOwn(outcome, 'purged')) await tasks.purgeBoard(r.id);
-          return outcome;
-        } finally { if (tasks) tasks.releaseBoard(r.id); }
+        } finally {
+          if (stopping) {
+            gates.delete(r.id);
+            tasks?.releaseBoard(r.id);
+          }
+        }
       }
       case 'scenarios': case 'saveScenario': case 'deleteScenario':
       case 'get': return store.run(r, authorized);
@@ -155,8 +164,9 @@ export function createController(ports, options) {
     }
   }
   async function run(request, rpc, peer, owner = () => true) {
+    let gate;
     try {
-      const signal = AbortSignal.any([life.signal, rpc, peer].filter(Boolean));
+      let signal = AbortSignal.any([life.signal, rpc, peer].filter(Boolean));
       const stable = AbortSignal.any([life.signal, peer].filter(Boolean));
       function authorized() {
         let stillOwner = false;
@@ -168,8 +178,19 @@ export function createController(ports, options) {
       }
       check(authorized(), 'DENIED');
       const r = parse(request);
+      if (admissions.has(r.action) && r.enabled !== false) {
+        // Invalidate commands still awaiting a read or model authorization.
+        // The kernel revokes established playbook grants in every overlapping Host.
+        gate = gateFor(r.id);
+        gate.users++;
+        check(!gate.controller.signal.aborted, 'INVALID', '工作台正在归档或清理。');
+        signal = AbortSignal.any([signal, gate.controller.signal]);
+      }
       const result = await dispatch(r, {authorized, owner, signal, peer, stable});
       const writing = STUDIO_WRITE_ACTIONS.includes(r.action);
+      if (tasks && (writing || r.action === 'list')) {
+        await store.recoverTasks(tasks.purgeBoard, authorized, result?.purged?.id);
+      }
       if (!authorized()) {
         // A task that never delivered its ticket must not outlive the caller.
         if (result?.jobId && !r.jobId && !peer?.aborted) {
@@ -180,6 +201,9 @@ export function createController(ports, options) {
       check(result && bytes(result) <= 64 * 1024 * 1024, writing ? 'UNCERTAIN' : 'CAPACITY');
       return structuredClone(result);
     } catch (error) { throw failure(error); }
+    finally {
+      if (gate && --gate.users === 0 && !gate.controller.signal.aborted) gates.delete(gate.id);
+    }
   }
   function dispose() {
     if (!shutdown) {
@@ -196,5 +220,6 @@ export function createController(ports, options) {
   function cancelLegacy(ids) {
     try { jobs.cancelLegacy(ids); } catch { /* best-effort memory cleanup only */ }
   }
-  return { run, revoke, dispose, cancelLegacy, triggerTick: () => ops.triggerTick() };
+  return { run, revoke, dispose, cancelLegacy, triggerTick: () => ops.triggerTick(),
+    playbookTick: (boardId, opts) => playbook.tick(boardId, opts) };
 }

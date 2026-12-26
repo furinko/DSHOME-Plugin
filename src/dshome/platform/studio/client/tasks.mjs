@@ -1,9 +1,11 @@
 import { usageText, budgetText } from './operations.mjs';
-import { DRAFT_LABEL, TASK_BUDGET_DEFAULTS, TASK_RUN_DEFAULTS } from '../execution/contract.mjs';
+import { EXECUTION_LIMITS, TASK_BUDGET_DEFAULTS } from '../execution/contract.mjs';
+import { createTaskReview, isOpenProposal } from './task-review.mjs';
+import { renderTaskStart } from './task-start.mjs';
+import { codeText, errorInfo, format, timeText } from './task-text.mjs';
 
 const TASK_ACTIVE = new Set(['queued', 'running']);
 const TASK_TERMINAL = new Set(['completed', 'failed', 'cancelled']);
-const PROPOSAL_OPEN = new Set(['pending', 'committing', 'uncertain']);
 const CANCELABLE = new Set(['queued', 'running', 'awaiting_review', 'paused', 'failed']);
 const RESUMABLE = new Set(['paused', 'failed', 'completed']);
 // Only explicit, pre-creation Host rejections may release a start requestId.
@@ -12,13 +14,10 @@ const RESUMABLE = new Set(['paused', 'failed', 'completed']);
 const DETERMINISTIC_START_REJECT = new Set([
   'STALE', 'INVALID', 'DENIED', 'CANCELLED', 'CAPACITY', 'NO_MODEL', 'ROUTE', 'UNSUPPORTED', 'OVER_BUDGET',
 ]);
-const HINTS = {
-  STALE: 'TaskStaleHint', UNCERTAIN: 'TaskUncertainHint', DENIED: 'TaskDeniedHint',
-  CANCELLED: 'TaskCancelledHint', CAPACITY: 'TaskCapacityHint', NO_MODEL: 'TaskNoModelHint',
-  ROUTE: 'TaskNoModelHint', UNSUPPORTED: 'TaskUnsupportedHint', OVER_BUDGET: 'TaskOverBudgetHint',
-  INVALID: 'TaskInvalidHint', NOT_FOUND: 'TaskNotFoundHint',
+const INITIAL_FORM = {
+  open: false, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
+  models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, uncertain: false, checking: false,
 };
-const CODE_RE = /^[A-Z][A-Z0-9_]{1,39}$/;
 let localId = 0;
 function newRequestId() {
   try {
@@ -26,42 +25,7 @@ function newRequestId() {
   } catch { /* fall through */ }
   return `task-${Date.now().toString(36)}-${++localId}`;
 }
-const format = (template, values) => String(template).replace(/%([a-z]+)%/g, (match, key) => (key in values ? String(values[key]) : match));
-const pad2 = value => String(value).padStart(2, '0');
-function timeText(at) {
-  if (!Number.isFinite(at)) return '—';
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return '—';
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
-}
-function codeLabel(t, code) {
-  const name = CODE_RE.test(String(code ?? '')) ? String(code) : 'FAILED';
-  const opKey = `Op${name}`;
-  let text = t(opKey);
-  if (!text || text === opKey) {
-    let ownKey = `TaskCode_${name}`;
-    text = t(ownKey);
-    if (!text || text === ownKey) {
-      ownKey = `TaskError_${name}`;
-      text = t(ownKey);
-    }
-    if (!text || text === ownKey) text = t('TaskErrorGeneric');
-  }
-  return text;
-}
-function codeText(t, code) {
-  const name = CODE_RE.test(String(code ?? '')) ? String(code) : 'FAILED';
-  return `${codeLabel(t, name)} [${name}]`;
-}
-function hintText(t, code) {
-  const key = HINTS[code] || 'TaskHintGeneric';
-  const text = t(key);
-  return text && text !== key ? text : '';
-}
-function errorInfo(t, error) {
-  const raw = typeof error?.code === 'string' && CODE_RE.test(error.code) ? error.code : 'FAILED';
-  return { code: raw, text: codeText(t, raw), help: hintText(t, raw) };
-}
+
 // Ledger usage summaries keep provider fields under `totals`; step usage is
 // already flat. Reuse the single usageText formatter for both, never zero-fill.
 function usageSummaryText(t, usage) {
@@ -69,128 +33,30 @@ function usageSummaryText(t, usage) {
   if (usage.available !== true) return usageText(t, { available: false });
   return usageText(t, { available: true, ...(usage.totals ?? {}) });
 }
-function isDraftRef(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    && typeof value.draftId === 'string' && Number.isSafeInteger(value.revision);
-}
-function isObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
-// Locators and evidence never carry the authorized root or a receipt capability. The
-// ledger already enforces this; strip them again at the render boundary and refuse
-// to print any absolute/traversing path, receipt/root-like key or unexpected value.
-const UNSAFE_LOCATOR_KEY = /root|receipt/i;
-function unsafeLocatorString(value) {
-  return value.length > 4096 || value.includes('\0') || /^[A-Za-z]:/.test(value) || /^[\\/]/.test(value);
-}
-function safeLocator(value, depth = 0) {
-  if (depth > 8) return undefined;
-  if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
-  if (typeof value === 'string') return unsafeLocatorString(value) ? undefined : value;
-  if (Array.isArray(value)) {
-    return value.slice(0, 64).map(item => safeLocator(item, depth + 1)).filter(item => item !== undefined);
+
+function taskOverview(tasks = []) {
+  const activeTasks = [], historyTasks = [];
+  let pendingOverviewTotal = 0, uncertainOverviewTotal = 0, firstReviewTask;
+  for (const task of tasks) {
+    (TASK_TERMINAL.has(task.status) ? historyTasks : activeTasks).push(task);
+    if (Number.isSafeInteger(task.pendingProposals)) pendingOverviewTotal += task.pendingProposals;
+    if (Number.isSafeInteger(task.uncertainProposals)) uncertainOverviewTotal += task.uncertainProposals;
+    if (task.pendingProposals > 0 || task.uncertainProposals > 0) firstReviewTask ??= task;
   }
-  if (!isObject(value)) return undefined;
-  const out = {};
-  for (const [key, item] of Object.entries(value).slice(0, 64)) {
-    if (UNSAFE_LOCATOR_KEY.test(key)) continue;
-    if (key === 'path') {
-      if (typeof item === 'string' && item.length > 0 && item.length <= 4096 && !item.includes('\0')
-        && !item.startsWith('/') && !item.startsWith('\\')
-        && !/^[A-Za-z]:/.test(item) && !item.split(/[\\/]/).includes('..')) out.path = item;
-      continue;
-    }
-    const clean = safeLocator(item, depth + 1);
-    if (clean !== undefined) out[key] = clean;
-  }
-  return out;
-}
-function literalNode(h, value, t) {
-  if (value === null || value === undefined) return h('span', { className: 'wsc-note' }, t('TaskNone'));
-  if (typeof value === 'string') return h('pre', { className: 'wsc-code' }, value);
-  if (typeof value === 'number' || typeof value === 'boolean') return h('span', null, String(value));
-  return h('pre', { className: 'wsc-code' }, JSON.stringify(value));
+  const order = { awaiting_review: 0, running: 1, queued: 2, paused: 3 };
+  const newest = (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+  activeTasks.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || newest(a, b));
+  historyTasks.sort(newest);
+  return { activeTasks, historyTasks, pendingOverviewTotal, uncertainOverviewTotal, firstReviewTask };
 }
 
 export function createTasks(React, ui, options = {}) {
-  const { h, box, row, stack, note, btn, field, input, area, select, check, progress } = ui;
+  const { h, row, note, btn, progress } = ui;
+  const TaskReview = createTaskReview(React, ui);
   const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 5 ? options.pollMs : 750;
-  const labelOf = (t, prefix, value) => t(prefix ? `${prefix}_${value}` : String(value));
+  const labelOf = (t, prefix, value) => t(`${prefix}_${value}`);
   const runStatusLabel = (t, runLike) => runLike && runLike.status === 'budget_exhausted' && runLike.error?.code === 'LIMIT'
     ? t('TaskError_LIMIT') : labelOf(t, 'TaskRunStatus', runLike?.status);
-
-  function DraftContent({ api, t, boardId, taskId, draftId, revision, limit, compact, onOpen, linkLost }) {
-    const [state, setState] = React.useState({ status: 'loading', text: '', nextOffset: null, chars: null, sha: null, title: '', label: DRAFT_LABEL, issue: null });
-    const [retryTick, setRetryTick] = React.useState(0);
-    const alive = React.useRef(true);
-    const flight = React.useRef(null);
-    const more = React.useRef(false);
-    React.useEffect(() => {
-      alive.current = true;
-      if (linkLost) { setState(current => ({ ...current, status: current.text ? 'ready' : 'blocked' })); return () => { alive.current = false; }; }
-      const ctrl = flight.current = new AbortController();
-      setState(current => ({
-        ...current, status: 'loading', issue: null, text: '', nextOffset: null, chars: null, sha: null,
-        title: '', label: DRAFT_LABEL,
-      }));
-      Promise.resolve().then(() => api.studio({
-        action: 'taskDraft', id: boardId, taskId, draftId, revision, offset: 0, limit: Math.min(limit ?? 16000, 16000),
-      }, ctrl.signal)).then(result => {
-        if (!alive.current || ctrl.signal.aborted) return;
-        if (!result || result.ok !== true || typeof result.text !== 'string') throw Object.assign(Error('INVALID'), { code: 'INVALID' });
-        setState({
-          status: 'ready', text: result.text, nextOffset: result.nextOffset ?? null, chars: result.chars ?? null,
-          sha: result.sha256 ?? null, title: result.title || '', label: result.label || DRAFT_LABEL, issue: null,
-        });
-      }).catch(error => {
-        if (!alive.current || ctrl.signal.aborted || linkLost) return;
-        setState(current => ({ ...current, status: 'error', issue: errorInfo(t, error) }));
-      }).finally(() => {
-        if (flight.current === ctrl) flight.current = null;
-      });
-      return () => {
-        alive.current = false;
-        ctrl.abort();
-        flight.current?.abort();
-        if (flight.current === ctrl) flight.current = null;
-      };
-    }, [api, boardId, taskId, draftId, revision, linkLost, retryTick]);
-    const loadMore = () => {
-      if (more.current || linkLost || !state.nextOffset) return;
-      more.current = true;
-      const ctrl = new AbortController();
-      flight.current = ctrl;
-      Promise.resolve().then(() => api.studio({
-        action: 'taskDraft', id: boardId, taskId, draftId, revision, offset: state.nextOffset, limit: 16000,
-      }, ctrl.signal)).then(result => {
-        if (!alive.current || ctrl.signal.aborted) return;
-        if (!result || result.ok !== true || typeof result.text !== 'string') throw Object.assign(Error('INVALID'), { code: 'INVALID' });
-        setState(current => ({ ...current, status: 'ready', text: current.text + result.text, nextOffset: result.nextOffset ?? null, issue: null }));
-      }).catch(error => {
-        if (!alive.current || ctrl.signal.aborted) return;
-        setState(current => ({ ...current, issue: errorInfo(t, error) }));
-      }).finally(() => {
-        more.current = false;
-        if (flight.current === ctrl) flight.current = null;
-      });
-    };
-    const name = state.title || t('TaskDraftTitle');
-    return stack(
-      row(h('strong', null, `${name} · ${state.label || DRAFT_LABEL}`),
-        note(state.status === 'ready' && revision !== undefined ? format(t('TaskDraftRevision'), { n: revision }) : '—'),
-        note(`${t('TaskDraftChars')} ${state.chars ?? '—'}`)),
-      state.sha && note(`${t('TaskDraftSha')} ${state.sha}`),
-      state.status === 'loading' && !state.text && h('div', { role: 'status', className: 'wsc-status' }, progress(t('TaskDraftLoading')), t('TaskDraftLoading')),
-      state.status === 'blocked' && note(t('TasksDisconnected')),
-      state.issue && h('div', { role: 'alert', className: 'wsc-alert' }, state.issue.text, state.issue.help ? ` · ${state.issue.help}` : ''),
-      state.status === 'error' && btn(t('TaskDraftRetry'), () => setRetryTick(value => value + 1), linkLost, 'plain', {
-        'aria-label': `${t('TaskDraftRetry')} · ${name}`,
-      }),
-      state.text && h('pre', { className: 'wsc-code', 'aria-label': `${t('TaskDraftPreview')} · ${name} · ${t('TaskDraftLabel')}` }, state.text),
-      state.nextOffset && compact && note(t('TaskDraftTruncated')),
-      state.nextOffset && !compact && btn(t('TaskDraftMore'), loadMore, linkLost || !state.nextOffset, 'plain', { 'aria-label': `${t('TaskDraftMore')} · ${name}` }),
-      !state.nextOffset && state.status === 'ready' && !compact && note(t('TaskDraftNoMore')),
-      onOpen && btn(t('TaskDraftOpen'), onOpen, false, 'plain', { 'aria-label': `${t('TaskDraftOpen')} · ${name}` }),
-    );
-  }
 
   return function Tasks({ x, board }) {
     const { t, api, snap } = x;
@@ -212,23 +78,15 @@ export function createTasks(React, ui, options = {}) {
     const [busy, setBusy] = React.useState('');
     const [issue, setIssue] = React.useState(null);
     const [notice, setNotice] = React.useState('');
-    const [accounts, setAccounts] = React.useState({
-      startOpen: false, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
-      models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, startUncertain: false, startChecking: false,
-    });
+    const [form, setForm] = React.useState(INITIAL_FORM);
     const [confirm, setConfirm] = React.useState(null);
     const [decide, setDecide] = React.useState(null);
-    const [draftSel, setDraftSel] = React.useState(null);
 
     const disposed = React.useRef(false);
     const linkRef = React.useRef(linkLost);
     linkRef.current = linkLost;
     const selectedRef = React.useRef(null);
     selectedRef.current = selectedId;
-    const listDataRef = React.useRef(null);
-    listDataRef.current = listData;
-    const detailRef = React.useRef(null);
-    detailRef.current = detailData;
     const listFlight = React.useRef(null);
     const detailFlight = React.useRef(null);
     const writeFlight = React.useRef(null);
@@ -237,11 +95,12 @@ export function createTasks(React, ui, options = {}) {
     const startReq = React.useRef(null);
     const checkFlight = React.useRef(null);
     const lockedRef = React.useRef(false);
-    lockedRef.current = accounts.startUncertain === true;
+    lockedRef.current = form.uncertain === true;
     const boardIdLive = React.useRef(board.id);
     boardIdLive.current = board.id;
     const boardGen = React.useRef(0);
-    const setAccount = patch => setAccounts(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }));
+    const onCurrentBoard = generation => !disposed.current && boardIdLive.current === board.id && boardGen.current === generation;
+    const updateForm = patch => setForm(current => ({ ...current, ...patch }));
     const lockedNow = () => disposed.current || linkRef.current || lockedRef.current;
 
     // Board revision and safety flags come from both snapshots defensively:
@@ -258,8 +117,8 @@ export function createTasks(React, ui, options = {}) {
     const busyNow = !!busy;
     const writesBlocked = archived || linkLost || busyNow;
 
-    async function loadList({ quiet = false } = {}) {
-      if (disposed.current || linkRef.current || listFlight.current) return null;
+    async function loadList({ quiet = false, writer = null } = {}) {
+      if (disposed.current || linkRef.current || listFlight.current || writeFlight.current !== writer) return null;
       const ctrl = new AbortController();
       listFlight.current = ctrl;
       let settleDone;
@@ -276,7 +135,6 @@ export function createTasks(React, ui, options = {}) {
           selectedRef.current = null;
           setSelectedId(null);
           setDetailData(null);
-          setDraftSel(null);
           setDecide(null);
         }
         return result;
@@ -291,8 +149,8 @@ export function createTasks(React, ui, options = {}) {
         if (!disposed.current && !ctrl.signal.aborted && !quiet) setListLoading(false);
       }
     }
-    async function loadDetail(id, { quiet = false } = {}) {
-      if (!id || disposed.current || linkRef.current || detailFlight.current) return null;
+    async function loadDetail(id, { quiet = false, writer = null } = {}) {
+      if (!id || disposed.current || linkRef.current || detailFlight.current || writeFlight.current !== writer) return null;
       const ctrl = new AbortController();
       detailFlight.current = ctrl;
       if (!quiet) setDetailLoading(true);
@@ -307,7 +165,10 @@ export function createTasks(React, ui, options = {}) {
         return result;
       } catch (error) {
         if (disposed.current || ctrl.signal.aborted || linkRef.current) return null;
-        if (selectedRef.current === id) setDetailIssue(errorInfo(t, error));
+        if (selectedRef.current === id) {
+          if (writer) setDetailData(null);
+          setDetailIssue(errorInfo(t, error));
+        }
         return null;
       } finally {
         if (detailFlight.current === ctrl) detailFlight.current = null;
@@ -319,26 +180,35 @@ export function createTasks(React, ui, options = {}) {
       const listed = await loadList();
       if (listed && selectedRef.current) await loadDetail(selectedRef.current);
     }
-    async function refreshAfterWrite(id) {
-      if (disposed.current || linkRef.current) return;
-      await loadList({ quiet: true });
-      const want = id ?? selectedRef.current;
-      if (want && !disposed.current && !linkRef.current) await loadDetail(want, { quiet: true });
-    }
     async function write(label, request) {
-      if (disposed.current || linkRef.current || writeFlight.current) return { ok: false, skipped: true };
+      if (disposed.current || linkRef.current || writeFlight.current) return;
+      const generation = boardGen.current;
       const ctrl = writeFlight.current = new AbortController();
+      const current = () => onCurrentBoard(generation) && !ctrl.signal.aborted && !linkRef.current;
+      // A task can change without a board revision. Only reads issued after the
+      // write may re-enable controls, even when an old transport ignores abort.
+      if (checkFlight.current) updateForm({ checking: false });
+      abortRequests({ readsOnly: true });
+      setListLoading(false);
+      setDetailLoading(false);
       setBusy(label);
       setIssue(null);
       setNotice('');
       try {
-        const result = await api.studio(request, ctrl.signal);
-        if (disposed.current || ctrl.signal.aborted) return { ok: false, aborted: true };
-        return { ok: true, result };
-      } catch (error) {
-        if (disposed.current || ctrl.signal.aborted || linkRef.current) return { ok: false, aborted: true };
-        setIssue(errorInfo(t, error));
-        return { ok: false, error };
+        let outcome;
+        try { outcome = { ok: true, result: await api.studio(request, ctrl.signal) }; }
+        catch (error) { outcome = { ok: false, error }; }
+        if (!current()) return;
+        if (!outcome.ok) setIssue(errorInfo(t, outcome.error));
+        const refresh = { quiet: true, writer: ctrl };
+        const listed = await loadList(refresh);
+        const selected = selectedRef.current;
+        const target = outcome.result?.task;
+        const switchTask = request.action === 'taskStart' && target?.id && target.id !== selected;
+        const detail = current() && selected && !switchTask ? await loadDetail(selected, refresh) : null;
+        if (!current()) return;
+        const latest = target && (detail?.task?.id === target.id ? detail.task : listed?.tasks.find(item => item.id === target.id));
+        return { ...outcome, status: latest?.status ?? target?.status };
       } finally {
         if (writeFlight.current === ctrl) {
           writeFlight.current = null;
@@ -347,34 +217,33 @@ export function createTasks(React, ui, options = {}) {
       }
     }
 
-    // Unmount and disconnect both abort in-flight reads/writes and freeze actions.
-    React.useEffect(() => {
-      disposed.current = false;
-      return () => {
-        disposed.current = true;
-        for (const current of [listFlight.current, detailFlight.current, writeFlight.current, modelsFlight.current]) {
-          try { current?.abort(); } catch { /* best effort */ }
-        }
-        listFlight.current = detailFlight.current = writeFlight.current = modelsFlight.current = null;
-      };
-    }, []);
-    React.useEffect(() => {
-      if (!linkLost) return undefined;
-      for (const current of [listFlight.current, detailFlight.current, writeFlight.current, modelsFlight.current]) {
-        try { current?.abort(); } catch { /* best effort */ }
+    function abortRequests({ readsOnly = false } = {}) {
+      const flights = [listFlight, detailFlight];
+      if (!readsOnly) flights.push(writeFlight, modelsFlight);
+      for (const flight of flights) {
+        flight.current?.abort();
+        flight.current = null;
       }
-      listFlight.current = detailFlight.current = writeFlight.current = modelsFlight.current = null;
+      listFlightDone.current = checkFlight.current = null;
+    }
+    React.useEffect(() => {
+      if (!linkLost) return;
+      // The host may have accepted the request even if the transport never acknowledges abort.
+      const lostStart = busy === 'task:start' && startReq.current;
+      abortRequests();
       setBusy('');
       setListLoading(false);
       setDetailLoading(false);
-      setAccounts(current => ({ ...current, modelsBusy: false }));
-      return undefined;
+      updateForm({ modelsBusy: false, checking: false, ...(lostStart && { uncertain: true }) });
     }, [linkLost]);
     // Reset board-scoped view state only when switching boards. A disconnect
     // keeps the last snapshot visible and frozen instead of clearing selection.
     React.useEffect(() => {
       disposed.current = false;
       boardGen.current += 1;
+      setBusy('');
+      setListLoading(false);
+      setDetailLoading(false);
       setListData(null);
       setListIssue(null);
       setSelectedId(null);
@@ -385,19 +254,11 @@ export function createTasks(React, ui, options = {}) {
       setNotice('');
       setConfirm(null);
       setDecide(null);
-      setDraftSel(null);
-      setAccounts({
-        startOpen: false, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
-        models: null, modelIndex: null, modelsBusy: false, modelsIssue: null, startUncertain: false, startChecking: false,
-      });
+      setForm(INITIAL_FORM);
       startReq.current = null;
-      checkFlight.current = null;
       return () => {
-        boardGen.current += 1;
-        listFlight.current?.abort();
-        detailFlight.current?.abort();
-        listFlight.current = null;
-        detailFlight.current = null;
+        disposed.current = true;
+        abortRequests();
       };
     }, [board.id]);
     // Load on mount/board change and reload only after an explicit reconnect.
@@ -435,170 +296,86 @@ export function createTasks(React, ui, options = {}) {
       };
     }, [active, linkLost, board.id, pollMs]);
 
-    function loadModels() {
+    async function loadModels() {
       // While an UNCERTAIN start is locked, loading the catalog must not clear
       // the chosen route, consent or the saved idempotent start request.
-      if (disposed.current || linkRef.current || modelsFlight.current || lockedRef.current) return;
+      if (lockedNow() || modelsFlight.current) return;
       const ctrl = modelsFlight.current = new AbortController();
-      setAccount({ modelsBusy: true, modelsIssue: null });
-      let call;
+      updateForm({ modelsBusy: true, modelsIssue: null });
       try {
-        call = api.ai ? api.ai({ action: 'models' }) : Promise.reject(Object.assign(Error('NO_MODEL'), { code: 'NO_MODEL' }));
-      } catch (error) { call = Promise.reject(error); }
-      Promise.resolve(call).then(result => {
-        if (disposed.current || ctrl.signal.aborted || linkRef.current || modelsFlight.current !== ctrl) return;
+        if (!api.ai) throw Object.assign(Error('NO_MODEL'), { code: 'NO_MODEL' });
+        const result = await api.ai({ action: 'models' }, ctrl.signal);
+        if (ctrl.signal.aborted || lockedNow()) return;
         if (!Array.isArray(result?.models)) throw Object.assign(Error('INVALID'), { code: 'INVALID' });
-        setAccount(current => current.startUncertain
+        setForm(current => current.uncertain
           ? current
           : { ...current, models: result.models, modelIndex: null, consent: false });
-      }).catch(error => {
-        if (disposed.current || ctrl.signal.aborted || linkRef.current || modelsFlight.current !== ctrl) return;
-        setAccount(current => current.startUncertain
+      } catch (error) {
+        if (ctrl.signal.aborted || lockedNow()) return;
+        setForm(current => current.uncertain
           ? current
           : { ...current, models: [], modelsIssue: errorInfo(t, error), modelIndex: null });
-      }).finally(() => {
-        if (modelsFlight.current === ctrl) modelsFlight.current = null;
-        if (!disposed.current && !ctrl.signal.aborted) setAccount({ modelsBusy: false });
-      });
+      } finally {
+        if (modelsFlight.current === ctrl) {
+          modelsFlight.current = null;
+          updateForm({ modelsBusy: false });
+        }
+      }
     }
 
-    const template = templates.find(item => item.key === accounts.templateKey) || null;
-    const templateInputs = Array.isArray(template?.inputs) ? template.inputs : [];
-    const rowsFor = inputDef => Array.isArray(board.data?.[inputDef.table]) ? board.data[inputDef.table] : [];
-    const inputProblems = {};
-    for (const inputDef of templateInputs) {
-      const rows = rowsFor(inputDef);
-      const chosen = Array.isArray(accounts.selections[inputDef.key]) ? accounts.selections[inputDef.key] : [];
-      const required = inputDef.required !== false;
-      const multiple = inputDef.multiple === true;
-      let problem = '';
-      if (required && chosen.length === 0) problem = t('TaskInputMissing');
-      else if (chosen.some(id => !rows.some(rowData => rowData._id === id))) problem = t('TaskInputRowMissing');
-      else if (!multiple && chosen.length > 1) problem = t('TaskInputSingle');
-      else if (chosen.length > 8) problem = t('TaskInputTooMany');
-      if (problem) inputProblems[inputDef.key] = problem;
-    }
-    const chosenModel = accounts.modelIndex !== null && Array.isArray(accounts.models) ? accounts.models[accounts.modelIndex] : null;
-    const rootValue = accounts.root.trim();
-    const rootNeedsConsent = Boolean(template?.allowRoot === true && rootValue);
-    const startLocked = accounts.startUncertain === true;
-    const formValid = Boolean(template && chosenModel && accounts.consent
-      && (!rootNeedsConsent || accounts.rootConsent)
-      && Object.keys(inputProblems).length === 0
-      && !startLocked);
-    const startDisabled = !formValid || !!(busy || accounts.modelsBusy || accounts.startChecking) || archived || halted || linkLost;
-    function startKey(request) {
-      // expectedRevision is server state, not form input: when the board moved
-      // while an UNCERTAIN start awaited explicit verification, an unchanged
-      // form still replays the original request body and requestId.
-      const { expectedRevision, ...rest } = request;
-      return JSON.stringify(rest);
-    }
-    function buildStartRequest() {
-      if (!template || !chosenModel) return null;
-      const chosenInputs = [];
-      for (const inputDef of templateInputs) {
-        const ids = Array.isArray(accounts.selections[inputDef.key]) ? accounts.selections[inputDef.key] : [];
-        if (!ids.length) {
-          if (inputDef.required !== false) return null;
-          continue;
-        }
-        const rows = rowsFor(inputDef);
-        if (ids.length > 8 || (inputDef.multiple !== true && ids.length !== 1) || ids.some(id => !rows.some(rowData => rowData._id === id))) return null;
-        chosenInputs.push({ key: inputDef.key, rowIds: [...ids] });
-      }
-      const request = {
-        action: 'taskStart', id: board.id, expectedRevision: boardRevision,
-        templateKey: template.key,
-        ...(chosenInputs.length ? { inputs: chosenInputs } : {}),
-        provider: chosenModel.provider, model: chosenModel.model, consent: true,
-      };
-      const taskTitle = accounts.title.trim();
-      if (taskTitle) request.title = taskTitle.slice(0, 160);
-      if (template.allowRoot === true && rootValue) {
-        if (!accounts.rootConsent) return null;
-        request.root = rootValue;
-      }
-      return request;
-    }
-    function openStart() {
-      // An unconfirmed start keeps the form (and its original request) locked:
-      // closing/reopening is not an escape hatch that drops the requestId.
-      if (writesBlocked || !templates.length || lockedNow()) return;
-      if (accounts.startOpen) { setAccount({ startOpen: false }); setConfirm(null); return; }
-      setIssue(null);
-      setNotice('');
-      setConfirm(null);
-      setDecide(null);
-      setAccount({
-        startOpen: true, templateKey: '', selections: {}, title: '', root: '', consent: false, rootConsent: false,
-        modelIndex: null, startChecking: false,
-      });
+    function editStart(patch) {
+      if (lockedNow() || writeFlight.current || busy) return;
       startReq.current = null;
-      if (accounts.models === null) loadModels();
+      updateForm(patch);
+      if ('templateKey' in patch) setIssue(null);
     }
-    function openStartFor(key) {
-      if (writesBlocked || !templates.length || lockedNow()) return;
-      if (!templates.some(tp => tp.key === key)) return;
-      setIssue(null);
-      setNotice('');
+
+    function openStart(templateKey = '') {
+      // A pending receipt locks every entry point to the form.
+      if (writesBlocked || halted || lockedNow() || !templates.length) return;
+      if (templateKey && !templates.some(tp => tp.key === templateKey)) return;
       setConfirm(null);
+      if (!templateKey && form.open) { updateForm({ open: false }); return; }
+      setNotice('');
       setDecide(null);
-      setAccount({
-        startOpen: true, templateKey: key, selections: {}, root: '', rootConsent: false, consent: false,
+      editStart({
+        open: true, templateKey, selections: {}, root: '', rootConsent: false, consent: false, checking: false,
+        ...(!templateKey && { title: '', modelIndex: null }),
       });
-      startReq.current = null;
-      if (accounts.models === null) loadModels();
+      if (!form.models) loadModels();
     }
-    async function submitStart() {
-      if (disposed.current || linkRef.current || writeFlight.current || busy || lockedNow() || !formValid || !template) return;
-      if (archived || halted) return;
-      const base = buildStartRequest();
-      if (!base) return;
-      const key = startKey(base);
-      let stored = startReq.current;
-      if (!stored || stored.key !== key) stored = { key, requestId: newRequestId(), base };
-      startReq.current = stored;
-      // Reuse the exact original body (including its expectedRevision) and
-      // requestId so the Host can replay its receipt instead of creating a
-      // second task when the first start actually succeeded.
-      const outcome = await write('task:start', { ...stored.base, requestId: stored.requestId });
-      if (outcome.ok) {
-        const started = outcome.result?.task;
-        if (!started?.id) {
-          // ok:true without a task id is not proof that nothing was created;
-          // keep the idempotent request and make the human verify.
-          startReq.current = stored;
-          setAccount({ startUncertain: true });
-          setIssue(errorInfo(t, { code: 'INVALID' }));
-          return;
-        }
+
+    async function submitStart(fields) {
+      if (lockedNow() || writeBlockedNow() || halted || !form.open) return;
+      // An unchanged form reuses the original revision even after the board moves.
+      const key = JSON.stringify(fields);
+      if (startReq.current?.key !== key) {
+        const request = { action: 'taskStart', id: board.id, expectedRevision: boardRevision, requestId: newRequestId(), ...fields };
+        startReq.current = { key, request };
+      }
+      const outcome = await write('task:start', startReq.current.request);
+      if (!outcome) return;
+      const started = outcome.result?.task;
+      if (started?.id) {
         startReq.current = null;
-        setAccount({ startOpen: false, startUncertain: false, startChecking: false });
-        selectedRef.current = started.id;
-        setSelectedId(started.id);
-        setDetailData(null);
-        setDraftSel(null);
+        updateForm({ open: false, uncertain: false, checking: false });
+        if (selectedRef.current !== started.id) {
+          selectedRef.current = started.id;
+          setSelectedId(started.id);
+          setDetailData(null);
+        }
         setDecide(null);
         setConfirm(null);
-        setNotice(t('TaskNoticeStarted'));
-        await refreshAfterWrite(started.id);
-      } else if (outcome.aborted) {
-        // Unmount discards everything; a disconnect/abort after dispatch may
-        // already have been accepted by the Host, so keep the original
-        // request and require explicit verification after reconnect.
-        if (disposed.current) return;
-        startReq.current = stored;
-        setAccount({ startUncertain: true });
-      } else if (outcome.error) {
-        const code = typeof outcome.error?.code === 'string' ? outcome.error.code : 'FAILED';
-        if (DETERMINISTIC_START_REJECT.has(code)) {
-          startReq.current = null;
-        } else {
-          startReq.current = stored;
-          setAccount({ startUncertain: true });
-        }
-        await refreshAfterWrite(null);
+        if (TASK_ACTIVE.has(outcome.status)) setNotice(t('TaskNoticeStarted'));
+        return;
+      }
+      if (DETERMINISTIC_START_REJECT.has(outcome.error?.code)) {
+        startReq.current = null;
+      } else {
+        // A success response without a task ID cannot prove that nothing was created.
+        lockedRef.current = true;
+        updateForm({ uncertain: true });
+        if (outcome.ok) setIssue(errorInfo(t, { code: 'INVALID' }));
       }
     }
     async function checkUncertain() {
@@ -607,13 +384,11 @@ export function createTasks(React, ui, options = {}) {
       // disconnected, superseded or unmounted check keeps the form locked and
       // preserves the original requestId.
       if (disposed.current || linkRef.current || checkFlight.current) return;
-      const startedBoard = board.id;
       const startedGen = boardGen.current;
-      const token = { boardId: startedBoard, gen: startedGen };
-      const sameBoard = () => !disposed.current && !linkRef.current
-        && boardIdLive.current === startedBoard && boardGen.current === startedGen;
+      const token = {};
+      const sameBoard = () => checkFlight.current === token && !linkRef.current && onCurrentBoard(startedGen);
       checkFlight.current = token;
-      setAccount({ startChecking: true });
+      updateForm({ checking: true });
       try {
         for (let attempt = 0; attempt < 8 && listFlightDone.current; attempt++) {
           const pending = listFlightDone.current;
@@ -627,22 +402,21 @@ export function createTasks(React, ui, options = {}) {
           await loadDetail(selectedRef.current, { quiet: true });
           if (!sameBoard()) return;
         }
-        setAccount(current => (current.startUncertain ? { ...current, startUncertain: false } : current));
+        setForm(current => (current.uncertain ? { ...current, uncertain: false } : current));
       } finally {
-        if (checkFlight.current === token) checkFlight.current = null;
-        if (!disposed.current && boardIdLive.current === startedBoard && boardGen.current === startedGen) {
-          setAccount({ startChecking: false });
+        if (checkFlight.current === token) {
+          checkFlight.current = null;
+          if (onCurrentBoard(startedGen)) updateForm({ checking: false });
         }
       }
     }
     function selectTask(id) {
-      if (disposed.current || linkLost) return;
+      if (disposed.current || linkLost || writeFlight.current) return;
       const changed = selectedRef.current !== id;
       selectedRef.current = id;
       setSelectedId(id);
       if (changed) {
         setDetailData(null);
-        setDraftSel(null);
         setDecide(null);
         setConfirm(null);
         setIssue(null);
@@ -651,34 +425,32 @@ export function createTasks(React, ui, options = {}) {
       setDetailIssue(null);
       if (!changed) void loadDetail(id);
     }
-    function currentTask() {
-      if (detailData?.task && detailData.task.id === selectedId) return detailData;
-      return null;
+    const detail = detailData?.task?.id === selectedId ? detailData : null;
+    const task = detail?.task;
+    const canPause = item => !writesBlocked && !halted && TASK_ACTIVE.has(item.status);
+    const canResume = item => !writesBlocked && !halted && RESUMABLE.has(item.status)
+      && !item.proposals?.some(isOpenProposal)
+      && templates.some(tp => tp.key === item.templateKey && tp.role === item.roleKey)
+      && roles.some(role => role.key === item.roleKey);
+    const canCancel = item => !writesBlocked && CANCELABLE.has(item.status);
+
+    function canDecide(proposal, kind) {
+      if (writesBlocked) return false;
+      if (kind === 'reconcile') return proposal.status === 'committing' || proposal.status === 'uncertain';
+      if (proposal.status !== 'pending') return false;
+      return kind === 'reject' || (kind === 'approve' && !halted && proposal.baseRevision === boardRevision);
     }
-    const detail = currentTask();
-    const task = detail?.task ?? null;
-    const openProposalsOf = taskData => (taskData?.proposals ?? []).filter(item => PROPOSAL_OPEN.has(item.status));
-    const templateExistsFor = taskData => Boolean(templates.find(item => item.key === taskData.templateKey && item.role === taskData.roleKey));
-    const roleExistsFor = taskData => Boolean(roles.find(item => item.key === taskData.roleKey));
-    const canPause = taskData => !archived && !halted && !writesBlocked && TASK_ACTIVE.has(taskData.status);
-    const canResume = taskData => !archived && !halted && !writesBlocked && RESUMABLE.has(taskData.status)
-      && openProposalsOf(taskData).length === 0 && templateExistsFor(taskData) && roleExistsFor(taskData);
-    const canCancel = taskData => !archived && !writesBlocked && CANCELABLE.has(taskData.status);
-    const canDecideApprove = proposal => !archived && !halted && !writesBlocked && proposal.status === 'pending'
-      && proposal.baseRevision === boardRevision;
-    const canDecideReject = proposal => !archived && !writesBlocked && proposal.status === 'pending';
-    const canDecideReconcile = proposal => !archived && !writesBlocked
-      && (proposal.status === 'committing' || proposal.status === 'uncertain');
+
     const askControl = (kind, taskId) => {
       if (writesBlocked) return;
       setDecide(null);
-      setConfirm({ kind, taskId, proposalId: null });
+      setConfirm({ kind, taskId });
       setIssue(null);
       setNotice('');
     };
     async function performControl() {
       const pending = confirm;
-      if (!pending || writedBlockedNow()) return;
+      if (!pending || writeBlockedNow()) return;
       const kind = pending.kind;
       let request;
       if (kind === 'pause') request = { action: 'taskPause', id: board.id, taskId: pending.taskId, requestId: newRequestId() };
@@ -689,21 +461,22 @@ export function createTasks(React, ui, options = {}) {
       if (!request) return;
       setConfirm(null);
       const outcome = await write(`task:${kind}`, request);
-      if (outcome.ok) {
-        const key = { pause: 'TaskNoticePaused', resume: 'TaskNoticeResumed', cancel: 'TaskNoticeCancelled', stopAll: 'TaskNoticeHalted', enable: 'TaskNoticeEnabled' }[kind];
-        if (key) setNotice(t(key));
-      }
-      await refreshAfterWrite(kind === 'stopAll' || kind === 'enable' ? selectedRef.current : pending.taskId);
+      if (!outcome?.ok) return;
+      const key = {
+        pause: outcome.status === 'paused' && 'TaskNoticePaused',
+        resume: TASK_ACTIVE.has(outcome.status) && 'TaskNoticeResumed',
+        cancel: outcome.status === 'cancelled' && 'TaskNoticeCancelled',
+        stopAll: outcome.result?.halted === true && 'TaskNoticeHalted',
+        enable: outcome.result?.halted === false && 'TaskNoticeEnabled',
+      }[kind];
+      if (key) setNotice(t(key));
     }
-    function writedBlockedNow() {
-      return disposed.current || linkRef.current || !!writeFlight.current || archived;
+    function writeBlockedNow() {
+      return disposed.current || linkRef.current || !!writeFlight.current || writesBlocked;
     }
     async function submitDecision(proposal, decision, feedback) {
-      if (disposed.current || linkRef.current || writeFlight.current || busy || archived) return;
-      if (decision === 'approve' && !canDecideApprove(proposal)) return;
-      if (decision === 'reject' && !canDecideReject(proposal)) return;
-      if (decision === 'reconcile' && !canDecideReconcile(proposal)) return;
-      if (decision === 'reject' && typeof feedback === 'string' && feedback.length > 2000) return;
+      if (writeBlockedNow() || !canDecide(proposal, decision)) return;
+      if (decision === 'reject' && typeof feedback === 'string' && feedback.length > EXECUTION_LIMITS.approvalFeedbackChars) return;
       setDecide(null);
       const request = {
         action: 'taskDecide', id: board.id, expectedRevision: boardRevision, requestId: newRequestId(),
@@ -711,6 +484,7 @@ export function createTasks(React, ui, options = {}) {
       };
       if (decision === 'reject' && typeof feedback === 'string' && feedback.length > 0) request.feedback = feedback;
       const outcome = await write(`task:decide:${decision}`, request);
+      if (!outcome) return;
       if (outcome.ok) {
         const result = outcome.result ?? {};
         if (result.outcome === 'committed') {
@@ -719,19 +493,16 @@ export function createTasks(React, ui, options = {}) {
         } else if (result.outcome === 'rejected') setNotice(t('TaskNoticeRejected'));
         else if (result.outcome === 'stale') setNotice(t('TaskNoticeStale'));
       }
-      await refreshAfterWrite(selectedRef.current);
     }
-    function askDecide(proposal, kind) {
-      if (writesBlocked) return;
-      if (kind === 'approve' && !canDecideApprove(proposal)) return;
-      if (kind === 'reject' && !canDecideReject(proposal)) return;
-      setConfirm(null);
-      setIssue(null);
-      setNotice('');
-      setDecide({ proposalId: proposal.id, kind, feedback: '' });
-    }
-    function openDraft(draftId, revision) {
-      setDraftSel({ draftId, revision });
+
+    function changeDecision(next) {
+      if (next && writesBlocked) return;
+      if (next && !decide) {
+        setConfirm(null);
+        setIssue(null);
+        setNotice('');
+      }
+      setDecide(next);
     }
 
     function renderConfirm() {
@@ -747,7 +518,7 @@ export function createTasks(React, ui, options = {}) {
       const context = taskRow?.title || board.name || '';
       // Disconnection/archive must be visible on the confirmation button too;
       // performControl keeps its own synchronous guard as the write boundary.
-      const confirmDisabled = writesBlocked || linkLost || archived;
+      const confirmDisabled = writesBlocked;
       return h('div', { className: 'wsc-confirm', role: 'group', 'aria-label': t('TaskConfirmGroup'),
         onKeyDown: event => {
           if (event.key !== 'Escape' || busy) return;
@@ -761,250 +532,13 @@ export function createTasks(React, ui, options = {}) {
           }), btn(t('TaskConfirmCancel'), () => setConfirm(null), !!busy, 'plain'))));
     }
 
-    function renderStartForm() {
-      if (!accounts.startOpen) return null;
-      const templateOptions = [['', t('TaskTemplateChoose')], ...templates.map(tp => [tp.key, tp.label])];
-      const modelChoices = accounts.models?.map((item, index) => [String(index), `${item.name || item.model} · ${item.provider} / ${item.model}`]);
-      const tokText = v => (v === null ? t('OpsUnlimited') : `${v} tokens`);
-      const budgetTextValue = format(t('TaskBudgetNote'), {
-        runs: TASK_BUDGET_DEFAULTS.maxRuns, calls: TASK_BUDGET_DEFAULTS.maxCalls,
-        tokens: tokText(TASK_BUDGET_DEFAULTS.maxTokens), steps: TASK_RUN_DEFAULTS.maxSteps,
-        runcalls: TASK_RUN_DEFAULTS.maxCalls, runtokens: tokText(TASK_RUN_DEFAULTS.maxTokensPerRun),
-        timeout: TASK_RUN_DEFAULTS.timeoutMs === null ? t('OpsUnlimited') : `${Math.round(TASK_RUN_DEFAULTS.timeoutMs / 1000)}s`,
-      });
-      return h('div', { className: 'wsc-card wsc-stack', role: 'group', 'aria-label': t('TasksStartTitle') },
-        row(h('strong', null, t('TasksStartTitle')), h('div', { className: 'wsc-grow' }),
-          btn(t('TasksStartClose'), () => { if (lockedNow() || busy) return; setAccount({ startOpen: false }); }, !!busy || startLocked, 'plain')),
-        field(t('TaskTemplate'), select(accounts.templateKey, templateOptions, value => {
-          if (lockedNow() || busy) return;
-          startReq.current = null;
-          setAccount({
-            templateKey: value, selections: {}, root: '', rootConsent: false, consent: false,
-          });
-          setIssue(null);
-        }, { 'aria-label': t('TaskTemplate'), disabled: !!busy || linkLost || startLocked })),
-        template && h('div', { className: 'wsc-stack' },
-          note(`${t('TaskRole')} · ${roleLabel(template.role)}`),
-          note(`${t('TaskGoal')} · ${template.goal}`),
-          templateInputs.length > 0 && h('div', { className: 'wsc-stack' },
-            h('strong', null, t('TaskInputs')),
-            ...templateInputs.map(inputDef => {
-              const rows = rowsFor(inputDef);
-              const chosen = Array.isArray(accounts.selections[inputDef.key]) ? accounts.selections[inputDef.key] : [];
-              const problem = inputProblems[inputDef.key];
-              const tableDef = board.definition?.tables?.find(item => item.key === inputDef.table);
-              const primary = tableDef?.primary;
-              const rowName = rowData => {
-                const value = primary ? rowData[primary] : (rowData.name ?? rowData.title ?? rowData.code);
-                return `${value !== undefined && value !== null && value !== '' ? value : rowData._id} · ${rowData._id}`;
-              };
-              if (inputDef.multiple === true) {
-                return h('fieldset', { className: 'wsc-field', key: inputDef.key },
-                  h('legend', null, `${inputDef.label}${inputDef.required !== false ? ` · ${t('TaskInputRequired')}` : ''} · ${t('TaskInputMultiple')}`),
-                  rows.length === 0 && note(t('TaskInputRowMissing')),
-                  ...rows.map(rowData => h('div', { key: rowData._id, className: 'wsc-check-row' },
-                    check(rowName(rowData), chosen.includes(rowData._id), checked => {
-                    if (lockedNow() || busy) return;
-                    const next = checked ? [...chosen, rowData._id] : chosen.filter(id => id !== rowData._id);
-                    if (next.length > 8) return;
-                    setAccount({ selections: { ...accounts.selections, [inputDef.key]: next } });
-                    startReq.current = null;
-                  }, { disabled: !!busy || linkLost || startLocked, 'aria-label': `${inputDef.label} · ${rowName(rowData)}` }))),
-                  problem && h('div', { role: 'alert', className: 'wsc-alert' }, problem));
-              }
-              return h('div', { className: 'wsc-field', key: inputDef.key },
-                field(`${inputDef.label}${inputDef.required !== false ? ` · ${t('TaskInputRequired')}` : ''}`,
-                  select(chosen[0] ?? '', [['', t('TaskInputChoose')], ...rows.map(rowData => [rowData._id, rowName(rowData)])], value => {
-                    if (lockedNow() || busy) return;
-                    setAccount({ selections: { ...accounts.selections, [inputDef.key]: value ? [value] : [] } });
-                    startReq.current = null;
-                  }, { 'aria-label': inputDef.label, disabled: !!busy || linkLost || startLocked })),
-                problem && h('div', { role: 'alert', className: 'wsc-alert' }, problem));
-            })),
-          field(t('TaskTitle'), input(accounts.title, value => {
-            if (lockedNow() || busy) return;
-            startReq.current = null;
-            setAccount({ title: value });
-          }, { maxLength: 160, placeholder: t('TaskTitlePlaceholder'), 'aria-label': t('TaskTitle'), disabled: !!busy || linkLost || startLocked })),
-          template.allowRoot === true && h('div', { className: 'wsc-stack' },
-            field(t('TaskRoot'), input(accounts.root, value => {
-              if (lockedNow() || busy) return;
-              startReq.current = null;
-              // Consent is bound to the exact directory text the user saw:
-              // every root change (including clearing it) revokes prior consent.
-              setAccount({ root: value, rootConsent: false });
-            }, { maxLength: 2048, 'aria-label': t('TaskRoot'), disabled: !!busy || linkLost || startLocked })),
-            note(t('TaskRootHint')),
-            check(t('TaskRootConsent'), accounts.rootConsent, checked => {
-              if (lockedNow() || busy || !rootValue) return;
-              startReq.current = null;
-              setAccount({ rootConsent: checked });
-            }, { disabled: !!busy || linkLost || !rootValue || startLocked })),
-          h('div', { className: 'wsc-stack' },
-            h('strong', null, t('TaskModel')),
-            accounts.models === null && note(t('TaskModelsNeeded')),
-            accounts.models !== null && accounts.models.length === 0 && note(t('TaskNoModels')),
-            accounts.models !== null && accounts.models.length > 0 && select(accounts.modelIndex === null ? '' : String(accounts.modelIndex),
-              [['', t('TaskInputChoose')], ...modelChoices], value => {
-                if (lockedNow() || busy || accounts.modelsBusy) return;
-                startReq.current = null;
-                setAccount({ modelIndex: value === '' ? null : Number(value), consent: false });
-              }, { 'aria-label': t('TaskModel'), disabled: !!busy || accounts.modelsBusy || linkLost || startLocked }),
-            row(
-              accounts.models === null
-                ? btn(t('TaskLoadModels'), loadModels, accounts.modelsBusy || !!busy || linkLost || startLocked)
-                : btn(t('TaskReloadModels'), loadModels, accounts.modelsBusy || !!busy || linkLost || startLocked, 'plain'),
-              accounts.modelsBusy && progress(t('TaskModelsLoading'))),
-            accounts.modelsIssue && h('div', { role: 'alert', className: 'wsc-alert' }, accounts.modelsIssue.text, accounts.modelsIssue.help ? ` · ${accounts.modelsIssue.help}` : '')),
-          note(t('TaskStartPrivacy')),
-          note(budgetTextValue),
-          check(t('TaskConsent'), accounts.consent, checked => {
-            if (lockedNow() || busy) return;
-            startReq.current = null;
-            setAccount({ consent: checked });
-          }, { disabled: !!busy || linkLost || startLocked }),
-          accounts.startUncertain && h('div', { role: 'alert', className: 'wsc-alert' },
-            note(t('TaskStartUncertain')),
-            row(btn(t('TaskStartCheck'), () => { void checkUncertain(); }, !!busy || linkLost || accounts.startChecking),
-              accounts.startChecking && progress(t('TaskStartChecking')))),
-          row(btn(t('TaskStartConsent'), submitStart, startDisabled || !!busy, 'primary', {
-            'aria-label': t('TaskStartConsent'),
-          }), busy === 'task:start' && row(progress(t('TaskStartBusy')), note(t('TaskStartBusy'))))),
-        listData?.archived || archived ? note(t('TasksArchived')) : null);
-    }
-
-    function renderProposalOperations(taskData, proposal) {
-      const previews = Array.isArray(proposal.beforePreviews) ? proposal.beforePreviews : [];
-      const ops = Array.isArray(proposal.operations) ? proposal.operations : [];
-      function valueNode(value) {
-        if (isDraftRef(value)) {
-          return h('div', { className: 'wsc-stack' },
-            note(`${t('TaskDraftRef')} · ${format(t('TaskDraftRefValue'), { id: value.draftId, n: value.revision })}`),
-            h(DraftContent, {
-              api, t, boardId: board.id, taskId: taskData.id, draftId: value.draftId, revision: value.revision,
-              limit: 2000, compact: true, linkLost,
-              onOpen: () => openDraft(value.draftId, value.revision),
-            }));
-        }
-        return literalNode(h, value, t);
-      }
-      if (!ops.length) return note(t('TaskNoProposals'));
-      return stack(...ops.map((operation, index) => {
-        if (operation.op === 'create') {
-          const fields = Object.entries(operation.fields ?? {});
-          return h('div', { className: 'wsc-card wsc-stack', key: `${proposal.id}:${index}` },
-            h('strong', null, `${t('TaskOperationCreate')} · ${operation.table} · ${operation.rowId}`),
-            ...fields.map(([name, value]) => h('div', { className: 'wsc-stack', key: name },
-              note(`${t('TaskAfter')} · ${name}`), valueNode(value))));
-        }
-        const before = previews.find(item => item.table === operation.table && item.id === operation.id && item.field === operation.field);
-        const label = operation.actionType === 'transition' ? t('TaskOperationTransition') : t('TaskOperationUpdate');
-        return h('div', { className: 'wsc-card wsc-stack', key: `${proposal.id}:${index}` },
-          h('strong', null, `${label} · ${operation.table} · ${operation.id} · ${operation.field}`),
-          h('div', { className: 'wsc-stack' },
-            note(`${t('TaskBefore')}${before ? ` · ${format(t('TaskOldChars'), { n: before.chars })}` : ''}`),
-            before ? literalNode(h, before.preview, t) : note(t('TaskNoBefore')),
-            note(t('TaskAfter')),
-            valueNode(operation.value)));
-      }));
-    }
-    function renderProposal(taskData, proposal) {
-      const statusText = labelOf(t, 'TaskProposalStatus', proposal.status);
-      const isPending = proposal.status === 'pending';
-      const staleBase = proposal.baseRevision !== boardRevision;
-      const approvals = (taskData.approvals ?? []).filter(item => item.proposalId === proposal.id);
-      const sourceRun = (taskData.runs ?? []).find(item => item.id === proposal.runId);
-      const deciding = decide && decide.proposalId === proposal.id ? decide : null;
-      const locators = (Array.isArray(proposal.sourceLocators) ? proposal.sourceLocators : [])
-        .map(locator => safeLocator(locator)).filter(locator => locator !== undefined);
-      const rejectAllowed = canDecideReject(proposal);
-      const approveAllowed = canDecideApprove(proposal);
-      const reconcileAllowed = canDecideReconcile(proposal);
-      const decisionLabel = proposal.status === 'committed' ? t('TaskProvenanceApproved')
-        : proposal.status === 'rejected' ? t('TaskProvenanceRejected')
-          : proposal.status === 'pending' ? t('TaskProvenancePending')
-            : (proposal.status === 'committing' || proposal.status === 'uncertain') ? t('TaskProvenanceUnconfirmed')
-              : t('TaskProvenanceUncommitted');
-      return h('div', { className: 'wsc-card wsc-stack', key: proposal.id, 'data-proposal': proposal.id },
-        row(h('strong', null, `${t('TaskProposal')} · ${statusText}`),
-          note(`${t('TaskBaseRevision')} v${proposal.baseRevision}`), h('div', { className: 'wsc-grow' }),
-          note(proposal.id)),
-        h('div', { className: 'wsc-stack' },
-          h('div', null, `${t('TaskProposalSummary')}: ${proposal.summary}`),
-          proposal.reason && h('div', null, `${t('TaskProposalReason')}: ${proposal.reason}`)),
-        renderProposalOperations(taskData, proposal),
-        h('div', { className: 'wsc-stack' },
-          h('strong', null, t('TaskSources')),
-          locators.length === 0 ? note(t('TaskSourceNone'))
-            : h('pre', { className: 'wsc-code', 'aria-label': t('TaskSources') },
-              locators.map(locator => JSON.stringify(safeLocator(locator), null, 2)).join('\n'))),
-        h('div', { className: 'wsc-stack' },
-          h('strong', null, t('TaskProvenance')),
-          note(`${format(t('TaskProvenanceRun'), { id: proposal.runId })}${sourceRun ? ` · ${sourceRun.provider} / ${sourceRun.model}` : ''}`),
-          note(`${t('TaskDraftLabel')} · ${decisionLabel}`)),
-        approvals.length > 0 && h('div', { className: 'wsc-stack' },
-          h('strong', null, t('TaskApprovalHistory')),
-          ...approvals.map(approval => h('div', { key: approval.id }, note([
-            `${labelOf(t, 'TaskApproval', approval.decision)} · ${approval.actor}`,
-            timeText(approval.decidedAt),
-            Number.isFinite(approval.resultRevision) ? `v${approval.resultRevision}` : '',
-            approval.error?.code ? `[${approval.error.code}]` : '',
-            approval.feedback ? `${t('TaskFeedback')}: ${approval.feedback}` : '',
-          ].filter(Boolean).join(' · '))))),
-        isPending && staleBase && box('flag', t('TaskApproveStale')),
-        isPending && (approvingDisabledHint(proposal)),
-        (proposal.status === 'committing' || proposal.status === 'uncertain') && box('flag',
-          `${t('TaskProposalStatus_' + proposal.status)} · ${t('TaskReconcileHint')}`),
-        proposal.status === 'stale' && note(t('TaskStaleHint')),
-        deciding?.kind === 'approve' && h('div', {
-          className: 'wsc-flag', role: 'group', 'aria-label': `${t('TaskApprove')} · ${proposal.summary}`,
-          onKeyDown: event => { if (event.key === 'Escape') { event.preventDefault?.(); setDecide(null); } },
-        }, h('div', { className: 'wsc-stack' },
-          h('strong', null, format(t('TaskApproveChanges'), { n: (proposal.operations ?? []).length, rev: proposal.baseRevision })),
-          note(t('TaskApproveHint')),
-          h('ul', { 'aria-label': t('TaskApproveChanges') }, ...(proposal.operations ?? []).map((operation, index) => h('li', { key: index },
-            `${operation.op === 'create' ? t('TaskOperationCreate') : operation.actionType === 'transition' ? t('TaskOperationTransition') : t('TaskOperationUpdate')} · ${operation.table} · ${operation.op === 'create' ? operation.rowId : `${operation.id} · ${operation.field}`}`))),
-          row(btn(t('TaskApproveConfirm'), () => submitDecision(proposal, 'approve', ''), !approveAllowed, 'primary', {
-            'aria-label': `${t('TaskApproveConfirm')} · ${proposal.summary}`,
-          }), btn(t('TaskConfirmCancel'), () => setDecide(null), false, 'plain')))),
-        deciding?.kind === 'reject' && h('div', {
-          className: 'wsc-flag', role: 'group', 'aria-label': `${t('TaskReject')} · ${proposal.summary}`,
-          onKeyDown: event => { if (event.key === 'Escape') { event.preventDefault?.(); setDecide(null); } },
-        }, h('div', { className: 'wsc-stack' },
-          note(t('TaskRejectHint')),
-          field(t('TaskFeedback'), area(deciding.feedback, value => setDecide(current => current ? { ...current, feedback: value } : current), {
-            rows: 3, maxLength: 2000, 'aria-label': t('TaskFeedback'), disabled: !!busy || linkLost,
-          })),
-          note(format(t('TaskFeedbackCount'), { n: deciding.feedback.length })),
-          row(btn(t('TaskRejectConfirm'), () => submitDecision(proposal, 'reject', deciding.feedback), !rejectAllowed || deciding.feedback.length > 2000, 'primary', {
-            'aria-label': `${t('TaskRejectConfirm')} · ${proposal.summary}`,
-          }), btn(t('TaskConfirmCancel'), () => setDecide(null), false, 'plain')))),
-        isPending && row(
-          btn(t('TaskApprove'), () => askDecide(proposal, 'approve'), !approveAllowed, 'primary', {
-            'aria-label': format(t('TaskApproveAria'), { summary: proposal.summary }),
-          }),
-          btn(t('TaskReject'), () => askDecide(proposal, 'reject'), !rejectAllowed, 'danger', {
-            'aria-label': format(t('TaskRejectAria'), { summary: proposal.summary }),
-          })),
-        (proposal.status === 'committing' || proposal.status === 'uncertain') && row(
-          btn(t('TaskReconcile'), () => submitDecision(proposal, 'reconcile', ''), !reconcileAllowed, 'primary', {
-            'aria-label': format(t('TaskReconcileAria'), { summary: proposal.summary }),
-          })),
-        (proposal.status === 'committed' || proposal.status === 'rejected' || proposal.status === 'stale' || proposal.status === 'withdrawn')
-          && note(t('TaskNoActions')));
-    }
-    function approvingDisabledHint(proposal) {
-      if (proposal.status !== 'pending' || archived) return null;
-      if (halted) return box('flag', t('TaskHint_HALTED'));
-      return null;
-    }
     function renderTaskCard(taskSummary) {
       const last = taskSummary.lastRun;
       const title = taskSummary.title || templateLabel(taskSummary.templateKey) || taskSummary.id;
       const summaryNote = `${labelOf(t, 'TaskStatus', taskSummary.status)} · ${roleLabel(taskSummary.roleKey)}`;
       const steps = last && Number.isSafeInteger(last.stepCount) ? last.stepCount : t('TaskUnavailable');
       return h('div', { className: 'wsc-card wsc-stack', key: taskSummary.id, 'data-task-card': taskSummary.id },
-        row(btn(`${t('TaskSelect')} · ${title}`, () => selectTask(taskSummary.id), linkLost, 'plain', {
+        row(btn(`${t('TaskSelect')} · ${title}`, () => selectTask(taskSummary.id), linkLost || busyNow, 'plain', {
           'aria-label': format(t('TaskSelectAria'), { name: title }), 'aria-pressed': selectedId === taskSummary.id,
         }), h('strong', null, title)),
         note(summaryNote),
@@ -1027,20 +561,12 @@ export function createTasks(React, ui, options = {}) {
       const title = task.title || templateLabel(task.templateKey) || task.id;
       const plan = Array.isArray(task.plan?.items) ? task.plan.items : [];
       const runs = Array.isArray(task.runs) ? task.runs : [];
-      const drafts = Array.isArray(task.drafts) ? task.drafts : [];
-      const proposals = Array.isArray(task.proposals) ? task.proposals : [];
-      const open = proposals.filter(item => PROPOSAL_OPEN.has(item.status));
-      const history = proposals.filter(item => !PROPOSAL_OPEN.has(item.status));
       const callsUsed = runs.reduce((sum, run) => sum + (Number.isSafeInteger(run.calls) ? run.calls : 0), 0);
       const totalTokText = TASK_BUDGET_DEFAULTS.maxTokens === null ? t('OpsUnlimited') : `≤ ${TASK_BUDGET_DEFAULTS.maxTokens}`;
       const budgetLine = `${t('TaskBudget')}: ${t('TaskBudgetRuns')} ${runs.length}/${TASK_BUDGET_DEFAULTS.maxRuns} (${t('TaskBudgetRemaining')} ${Math.max(0, TASK_BUDGET_DEFAULTS.maxRuns - runs.length)}) · ${t('TaskBudgetCalls')} ${callsUsed}/${TASK_BUDGET_DEFAULTS.maxCalls} (${t('TaskBudgetRemaining')} ${Math.max(0, TASK_BUDGET_DEFAULTS.maxCalls - callsUsed)}) · ${t('TaskBudgetTokens')} ${totalTokText}`;
       const taskPauseDisabled = !canPause(task);
       const taskResumeDisabled = !canResume(task);
       const taskCancelDisabled = !canCancel(task);
-      const openDraftData = drafts.find(item => item.draftId === draftSel?.draftId);
-      const draftRevision = draftSel && openDraftData
-        ? (openDraftData.revisions?.some(rev => rev.revision === draftSel.revision) ? draftSel.revision : openDraftData.currentRevision)
-        : draftSel?.revision;
       return h('div', { className: 'wsc-card wsc-stack', 'aria-label': t('TaskDetail'), 'data-task-detail': task.id },
         row(h('strong', null, `${t('TaskDetail')} · ${title}`), note(statusText), note(task.id)),
         note(`${t('TaskGoal')}: ${task.goalSnapshot}`),
@@ -1053,7 +579,7 @@ export function createTasks(React, ui, options = {}) {
           btn(t('TaskPause'), () => askControl('pause', task.id), taskPauseDisabled, '', { 'aria-label': `${t('TaskPause')} · ${title}` }),
           btn(t('TaskResume'), () => askControl('resume', task.id), taskResumeDisabled, 'primary', { 'aria-label': `${t('TaskResume')} · ${title}` }),
           btn(t('TaskCancel'), () => askControl('cancel', task.id), taskCancelDisabled, 'danger', { 'aria-label': `${t('TaskCancel')} · ${title}` })),
-        (RESUMABLE.has(task.status) && !taskResumeDisabled && halted) ? note(t('TaskHint_HALTED')) : null,
+        (RESUMABLE.has(task.status) && halted) ? note(t('TaskHint_HALTED')) : null,
         h('div', { className: 'wsc-stack' },
           h('strong', null, t('TaskPlan')),
           plan.length === 0 ? note(t('TaskNoPlan'))
@@ -1073,52 +599,23 @@ export function createTasks(React, ui, options = {}) {
                   step.usage && note(`${t('TaskRunUsage')}: ${usageText(t, step.usage)}`),
                   ...(step.toolCalls ?? []).map(call => h('div', { key: call.callId },
                     note(`${t('TaskToolCall')}: ${call.name} · ${labelOf(t, 'TaskRunStatus', call.status)}${call.code ? ` · ${call.code}` : ''}${call.startedAt ? ` · ${timeText(call.startedAt)}${call.endedAt ? ` → ${timeText(call.endedAt)}` : ''}` : ''}`))))))))),
-        h('div', { className: 'wsc-stack' },
-          h('strong', null, t('TaskDraftSection')),
-          drafts.length === 0 ? note(t('TaskNoDrafts'))
-            : drafts.map(draft => h('div', { key: draft.draftId, className: 'wsc-stack' },
-              row(h('strong', null, draft.title), note(`${draft.label || DRAFT_LABEL} · ${draft.kind} · ${format(t('TaskDraftRevision'), { n: draft.currentRevision })}`)),
-              row(...(draft.revisions ?? []).map(rev => btn(`${t('TaskDraftPreview')} · ${format(t('TaskDraftRevision'), { n: rev.revision })}`, () => openDraft(draft.draftId, rev.revision), linkLost, '', {
-                'aria-label': format(t('TaskDraftPreviewAria'), { title: `${draft.title} · r${rev.revision}` }),
-                'aria-pressed': draftSel?.draftId === draft.draftId && draftRevision === rev.revision,
-              }))),
-              draftSel?.draftId === draft.draftId && h(DraftContent, {
-                api, t, boardId: board.id, taskId: task.id, draftId: draft.draftId, revision: draftRevision,
-                limit: 16000, compact: false, linkLost,
-              })))),
-        h('div', { className: 'wsc-stack' },
-          h('strong', null, t('TaskProposals')),
-          proposals.length === 0 ? note(t('TaskNoProposals'))
-            : stack(
-              ...open.map(proposal => renderProposal(task, proposal)),
-              history.length > 0 && h('details', { className: 'wsc-details' },
-                h('summary', null, format(t('TaskHistoryProposals'), { n: history.length })),
-                stack(...history.map(proposal => renderProposal(task, proposal)))))),
+        h(TaskReview, {
+          key: task.id, api, t, boardId: board.id, task, boardRevision, linkLost, archived, halted, busy,
+          decision: decide, onDecision: changeDecision, canDecide, onSubmit: submitDecision,
+        }),
         task.archived === true ? note(t('TasksArchived')) : null);
     }
 
-    const activeTasks = Array.isArray(listData?.tasks)
-      ? listData.tasks.filter(item => !TASK_TERMINAL.has(item.status)).sort((a, b) => {
-        const order = { awaiting_review: 0, running: 1, queued: 2, paused: 3 };
-        const delta = (order[a.status] ?? 9) - (order[b.status] ?? 9);
-        return delta || (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-      })
-      : [];
-    const historyTasks = Array.isArray(listData?.tasks)
-      ? listData.tasks.filter(item => TASK_TERMINAL.has(item.status)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      : [];
-    const boardTaskSummaries = Array.isArray(listData?.tasks) ? listData.tasks : [];
-    const pendingOverviewTotal = boardTaskSummaries.reduce((sum, item) => sum + (Number.isSafeInteger(item.pendingProposals) ? item.pendingProposals : 0), 0);
-    const uncertainOverviewTotal = boardTaskSummaries.reduce((sum, item) => sum + (Number.isSafeInteger(item.uncertainProposals) ? item.uncertainProposals : 0), 0);
-    const firstReviewTask = boardTaskSummaries.find(item => (item.pendingProposals ?? 0) > 0 || (item.uncertainProposals ?? 0) > 0);
+    const { activeTasks, historyTasks, pendingOverviewTotal, uncertainOverviewTotal, firstReviewTask } =
+      React.useMemo(() => taskOverview(listData?.tasks), [listData?.tasks]);
     return h('section', { className: 'wsc-card wsc-stack', 'aria-label': t('TasksTitle'), 'data-tasks-panel': 'true' },
       row(h('h3', { className: 'wsc-title' }, t('TasksTitle')),
         note(`${t('TaskBoardRevision')} · v${boardRevision}`),
         halted && h('strong', { className: 'wsc-flag' }, `${t('TasksHalted')}${haltedAt ? ` · ${t('TasksHaltedAt')} ${timeText(haltedAt)}` : ''}`),
         h('div', { className: 'wsc-grow' }),
         btn(t('TasksReload'), () => { void refreshBoth(); }, listLoading || !!busy || linkLost, '', { 'aria-label': t('TasksReload') }),
-        btn(t('TasksStartOpen'), openStart, archived || halted || !!busy || linkLost || templates.length === 0 || accounts.startUncertain, 'primary', {
-          'aria-label': t('TasksStartOpen'), 'aria-expanded': accounts.startOpen,
+        btn(t('TasksStartOpen'), () => openStart(), archived || halted || !!busy || linkLost || templates.length === 0 || form.uncertain, 'primary', {
+          'aria-label': t('TasksStartOpen'), 'aria-expanded': form.open,
         }),
         btn(t('TasksStopAll'), () => askControl('stopAll', null), archived || halted || !!busy || linkLost, 'danger', {
           'aria-label': t('TasksStopAll'),
@@ -1130,7 +627,7 @@ export function createTasks(React, ui, options = {}) {
       (pendingOverviewTotal > 0 || uncertainOverviewTotal > 0) && h('div', { className: 'wsc-flag wsc-stack', 'data-pending-overview': 'true' },
         pendingOverviewTotal > 0 && note(format(t('TaskPendingOverview'), { n: pendingOverviewTotal })),
         uncertainOverviewTotal > 0 && note(format(t('TaskUncertainOverview'), { m: uncertainOverviewTotal })),
-        row(btn(t('TaskViewPending'), () => { if (firstReviewTask) selectTask(firstReviewTask.id); }, !firstReviewTask || linkLost, 'primary', {
+        row(btn(t('TaskViewPending'), () => { if (firstReviewTask) selectTask(firstReviewTask.id); }, !firstReviewTask || linkLost || busyNow, 'primary', {
           'aria-label': t('TaskViewPending'),
         }))),
       templates.length > 0 && h('details', { className: 'wsc-details', 'aria-label': t('TasksTemplates'), open: true },
@@ -1138,7 +635,7 @@ export function createTasks(React, ui, options = {}) {
         h('div', { className: 'wsc-stack' },
           ...templates.map(tp => h('div', { key: tp.key, className: 'wsc-stack' },
             row(h('strong', null, tp.label), h('div', { className: 'wsc-grow' }),
-              btn(t('TaskStartThis'), () => openStartFor(tp.key), archived || halted || !!busy || linkLost || accounts.startUncertain, 'plain', {
+              btn(t('TaskStartThis'), () => openStart(tp.key), archived || halted || !!busy || linkLost || form.uncertain, 'plain', {
                 'aria-label': `${t('TaskStartThis')} · ${tp.label}`,
               })),
             note(`${t('TaskRole')} · ${roleLabel(tp.role)} · ${t('TaskGoal')} · ${tp.goal}`))))),
@@ -1149,7 +646,10 @@ export function createTasks(React, ui, options = {}) {
         h('div', null, issue.text), issue.help && h('div', null, issue.help)),
       notice && h('div', { role: 'status', className: 'wsc-status' }, notice),
       renderConfirm(),
-      renderStartForm(),
+      form.open && renderTaskStart(ui, {
+        t, board, templates, roleLabel, form, busy, archived, halted, linkLost,
+        onEdit: editStart, loadModels, checkUncertain, onSubmit: submitStart,
+      }),
       listIssue && h('div', { role: 'alert', className: 'wsc-alert' },
         `${listIssue.text}${listIssue.help ? ` · ${listIssue.help}` : ''}`,
         btn(t('TasksReload'), () => { void refreshBoth(); }, !!busy || linkLost, '', { 'aria-label': t('TasksReload') })),

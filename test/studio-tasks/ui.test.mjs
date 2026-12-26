@@ -4,8 +4,8 @@ import { createStudio } from '../../src/dshome/platform/studio/client/index.mjs'
 import { createStudioSession } from '../../src/dshome/platform/studio/client/session.mjs';
 import { emptyDefinition } from '../../src/dshome/platform/studio/editor/index.mjs';
 import {
-  makeBoard, makeTask, makeRun, makeDraft, makeProposal, makeApi, mountTasks,
-  listOk, getOk, defaultModels, clone, budgetSnapshot,
+  makeBoard, makeTask, makeRun, makeDraft, makeProposal, makeApi, mountTasks, listOk, getOk,
+  defaultModels, clone,
 } from './fixtures.mjs';
 import { createRuntime, tick, wait } from './runtime.mjs';
 
@@ -194,7 +194,7 @@ test('tasks home lists active and folded history with real usage, budget and saf
   assert.match(text, /工作台修订 · v1/);
   assert.match(text, /活动任务/);
   assert.match(text, /审阅合同甲/);
-  assert.match(text, /待人工审批/);
+  assert.match(text, /待审批/);
   assert.match(text, /待审 1/);
   assert.match(text, /草稿 1/);
   assert.match(text, /补货计划乙/);
@@ -655,7 +655,7 @@ test('drafts are safely paged and pending proposals show diff, draft content, re
   assert.match(text, /变更后 · content/);
   assert.match(text, /仅显示前 2000 字符/);
   assert.match(text, /来源 Run run-1 · fixture \/ model-a/);
-  assert.match(text, /AI 草稿 · 等待人工批准/);
+  assert.match(text, /AI 草稿 · 等待批准/);
   assert.equal(text.includes('AI 草稿 · AI 草稿'), false, 'the fixed draft label is never duplicated');
   assert.match(text, /旧反馈请保留/);
   assert.match(text, /contracts\/acme-nda\.md/);
@@ -720,7 +720,8 @@ test('drafts are safely paged and pending proposals show diff, draft content, re
   text = runtime.text();
   assert.match(text, /已提交，生成修订 v2/);
   assert.match(text, /提案 · 已提交/);
-  assert.match(text, /AI 草稿 · 人工批准/);
+  assert.match(text, /AI 草稿 · 已批准/);
+  assert.doesNotMatch(text, /AI 草稿 · 人工批准/);
   assert.equal(runtime.text().includes('AI 草稿 · AI 草稿'), false);
   assert.equal(byAria(runtime, approveLabel), undefined, 'committed proposal exposes no approve action');
   assert.equal(byAria(runtime, rejectLabel), undefined);
@@ -843,7 +844,7 @@ test('uncertain and committing proposals explain reconcile, send it explicitly a
   assert.match(text, /已撤回/);
   assert.match(text, /AI 草稿 · 提交结果未确认/);
   assert.match(text, /AI 草稿 · 未提交/);
-  assert.equal(text.includes('AI 草稿 · 等待人工批准'), false, 'non-pending proposals never claim to await approval');
+  assert.equal(text.includes('AI 草稿 · 等待批准'), false, 'non-pending proposals never claim to await approval');
   assert.equal(text.includes('AI 草稿 · AI 草稿'), false, 'the fixed draft label is never duplicated');
   for (const summary of ['未知提案', '提交中提案', '已提交提案', '已驳回提案', '已过期提案', '已撤回提案']) {
     assert.equal(byAria(runtime, `批准提案 · ${summary}`), undefined, `no approve for ${summary}`);
@@ -2002,4 +2003,227 @@ test('a model catalog reload that finishes after a start becomes UNCERTAIN leave
   assert.equal(inputAria(runtime, '任务标题（可选）').props.value, '原始路线标题');
   assert.equal(taskButton(runtime, '同意并开始').props.disabled, true);
   assert.equal(api.calls.filter(call => call.action === 'taskStart').length, 1);
+});
+
+test('a start ignoring abort locks immediately on disconnect and cannot relock the verified form on late completion', async t => {
+  const board = makeBoard();
+  const start = deferred();
+  const api = makeApi({ board, onStudio: request => request.action === 'taskStart' ? start.promise : undefined });
+  const { runtime, setIssue } = mountTasks(t, { board, api: api.api });
+  await runtime.settle();
+  await openReviewForm(runtime);
+  runtime.click(taskButton(runtime, '同意并开始'));
+  await runtime.settle();
+  setIssue({ code: 'DISCONNECTED' });
+  await runtime.settle();
+  setIssue(null);
+  await runtime.settle();
+  assert.match(runtime.text(), /发起结果未确认/);
+  assert.equal(taskButton(runtime, '同意并开始').props.disabled, true);
+  runtime.click(taskButton(runtime, '我已核对，刷新任务列表'));
+  await runtime.settle();
+  assert.equal(taskButton(runtime, '同意并开始').props.disabled, false);
+  start.resolve({ ok: true, task: { id: 'late' } });
+  await runtime.settle();
+  assert.equal(taskButton(runtime, '同意并开始').props.disabled, false);
+  assert.equal(api.calls.filter(c => c.action === 'taskStart').length, 1);
+});
+
+test('switching boards detaches an in-flight start and model reload from the new form', async t => {
+  const first = makeBoard({ id: 'old-start' });
+  const second = makeBoard({ id: 'new-start' });
+  const models = deferred(), start = deferred();
+  const api = makeApi({
+    board: first,
+    onAi: (_, calls) => calls.length === 2 ? models.promise : { models: defaultModels },
+    onStudio(request) {
+      if (request.action === 'taskStart') return start.promise;
+      if (request.action === 'taskList' && request.id === second.id) return listOk(second, []);
+    },
+  });
+  const { runtime, setBoard } = mountTasks(t, { board: first, api: api.api });
+  await runtime.settle();
+  await openReviewForm(runtime);
+  runtime.click(taskButton(runtime, '重新加载模型'));
+  runtime.click(taskButton(runtime, '同意并开始'));
+  await runtime.settle();
+  assert.equal(api.aiCalls.length, 2);
+  assert.equal(api.calls.filter(c => c.action === 'taskStart').length, 1);
+  setBoard(second);
+  await runtime.settle();
+  assert.equal(taskButton(runtime, '发起任务').props.disabled, false);
+  await openReviewForm(runtime, { title: '新工作台任务' });
+
+  start.resolve({ ok: true, task: { id: 'old-task' } });
+  models.resolve({ models: [{ provider: 'fixture', model: 'old-catalog' }] });
+  await runtime.settle();
+  assert.doesNotMatch(runtime.text(), /old-catalog|任务已发起|发起结果未确认/);
+  assert.equal(inputAria(runtime, '任务标题（可选）').props.value, '新工作台任务');
+  assert.equal(selectAria(runtime, '任务模型').props.value, '0');
+  assert.equal(taskButton(runtime, '同意并开始').props.disabled, false);
+  assert.equal(api.calls.some(c => c.action === 'taskGet' && c.taskId === 'old-task'), false);
+});
+
+test('停止应答显示本板已被重新启用时不提示停止成功', async t => {
+  const board = makeBoard();
+  const api = makeApi({ board, tasks: [], onStudio: async request => {
+    if (request.action === 'taskStopAll') return { ok: true, halted: false };
+  } });
+  const { runtime } = mountTasks(t, { board, api: api.api });
+  await runtime.settle();
+  runtime.click(byAria(runtime, '紧急停止'));
+  await runtime.settle();
+  runtime.click(taskButton(runtime, '确认紧急停止'));
+  await runtime.settle();
+  assert.equal(api.calls.some(c => c.action === 'taskStopAll'), true);
+  assert.doesNotMatch(runtime.text(), /已紧急停止本板任务/);
+  assert.equal(byAria(runtime, '紧急停止').props.disabled, false);
+});
+
+test('驳回时撤销旧详情请求，写后刷新完成前禁止再次审批，迟到快照不能复活提案', async t => {
+  const board = makeBoard();
+  const task = makeTask({ status: 'awaiting_review' });
+  const proposal = singleUpdateProposal(task, { summary: '驳回后不再审批' });
+  task.proposals = [proposal];
+  const stale = getOk(board, task);
+  const before = deferred(), after = deferred();
+  let gets = 0, oldSignal;
+  const api = makeApi({ board, tasks: [task], onStudio(request, signal) {
+    if (request.action === 'taskGet') {
+      if (++gets === 2) { oldSignal = signal; return before.promise; }
+      if (gets === 3) return after.promise;
+    }
+    if (request.action === 'taskDecide') {
+      proposal.status = 'rejected';
+      task.status = 'paused';
+      return { ok: true, outcome: 'rejected' };
+    }
+  } });
+  const { runtime } = mountTasks(t, { board, api: api.api });
+  await runtime.settle();
+  for (const label of ['查看待处理任务', '刷新任务', '驳回提案 · 驳回后不再审批', '确认驳回']) {
+    assert.ok(runtime.click(byAria(runtime, label) ?? taskButton(runtime, label)), label);
+    await runtime.settle();
+  }
+  assert.equal(oldSignal.aborted, true);
+  assert.equal(gets, 3);
+  const approve = () => byAria(runtime, '批准提案 · 驳回后不再审批');
+  assert.equal(runtime.click(approve()), false);
+  after.resolve(getOk(board, task));
+  await runtime.settle();
+  before.resolve(stale);
+  await runtime.settle();
+  assert.match(runtime.text(), /已驳回，未写入工作台/);
+  assert.equal(approve(), undefined);
+  assert.equal(byAria(runtime, '刷新任务').props.disabled, false);
+  assert.equal(api.calls.filter(c => c.action === 'taskDecide').length, 1);
+});
+
+test('解除停止后重新读取列表和详情，迟到的已停止标记不能锁死任务页', async t => {
+  for (const delayed of ['taskList', 'taskGet']) {
+    const board = makeBoard();
+    const task = makeTask({ title: '已停任务', status: 'paused', proposals: [] });
+    const old = deferred();
+    let halted = true, gate = false, oldSignal;
+    const api = makeApi({ board, onStudio(request, signal) {
+      if (request.action === 'taskEnable') { halted = false; return { ok: true, halted }; }
+      const snapshot = request.action === 'taskList' ? listOk(board, [task], { halted }) : getOk(board, task, { halted });
+      if (gate && request.action === delayed) {
+        gate = false;
+        oldSignal = signal;
+        return old.promise.then(() => snapshot);
+      }
+      return snapshot;
+    } });
+    const { runtime } = mountTasks(t, { board, api: api.api });
+    await runtime.settle();
+    runtime.click(byAria(runtime, '查看任务 · 已停任务'));
+    await runtime.settle();
+    gate = true;
+    for (const label of ['刷新任务', '解除停止', '确认解除停止']) {
+      assert.ok(runtime.click(taskButton(runtime, label)), label);
+      await runtime.settle();
+    }
+    old.resolve();
+    await runtime.settle();
+    assert.equal(oldSignal.aborted, true, delayed);
+    assert.match(runtime.text(), /已解除停止/);
+    assert.doesNotMatch(runtime.text(), /已紧急停止/);
+    assert.equal(byAria(runtime, '发起任务').props.disabled, false);
+    assert.equal(byAria(runtime, '刷新任务').props.disabled, false);
+  }
+});
+
+test('后台轮询不穿插到写入中，写后详情不可用时收起旧操作并允许刷新', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const board = makeBoard();
+  const task = makeTask({ title: '轮询暂停', status: 'running', proposals: [] });
+  const pause = deferred();
+  let failRead = false;
+  const api = makeApi({ board, tasks: [task], onStudio(request) {
+    if (request.action === 'taskPause') return pause.promise;
+    if (request.action === 'taskGet' && failRead) throw Object.assign(new Error(), { code: 'UNAVAILABLE' });
+  } });
+  const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 100 });
+  await runtime.settle();
+  for (const label of ['查看任务 · 轮询暂停', '暂停 · 轮询暂停', '确认暂停 · 轮询暂停']) {
+    assert.ok(runtime.click(byAria(runtime, label)), label);
+    await runtime.settle();
+  }
+  t.mock.timers.tick(200);
+  await runtime.settle();
+  assert.deepEqual(api.calls.map(req => req.action), ['taskList', 'taskGet', 'taskPause']);
+  failRead = true;
+  task.status = 'paused';
+  pause.resolve({ ok: true, task: clone(task) });
+  await runtime.settle();
+  assert.deepEqual(api.calls.slice(-2).map(req => req.action), ['taskList', 'taskGet']);
+  assert.match(runtime.text(), /\[UNAVAILABLE\]/);
+  assert.equal(byAria(runtime, '暂停 · 轮询暂停'), undefined);
+  failRead = false;
+  assert.ok(runtime.click(byAria(runtime, '刷新任务')));
+  await runtime.settle();
+  assert.doesNotMatch(runtime.text(), /\[UNAVAILABLE\]/);
+  assert.equal(byAria(runtime, '暂停 · 轮询暂停').props.disabled, true);
+});
+
+test('暂停、取消、继续的迟到回执不显示与最新任务状态冲突的成功提示', async t => {
+  for (const [label, confirm, action, initial, reply, latest, misleading] of [
+    ['暂停', '确认暂停', 'taskPause', 'running', 'cancelled', 'cancelled', /暂停已确认/],
+    ['取消任务', '确认取消任务', 'taskCancel', 'running', 'paused', 'paused', /待审提案已撤回/],
+    ['继续任务', '确认继续（新 Run）', 'taskResume', 'paused', 'queued', 'completed', /已发起新的 Run/],
+  ]) {
+    const board = makeBoard();
+    const task = makeTask({ title: '状态核对', status: initial, proposals: [] });
+    const api = makeApi({ board, tasks: [task], onStudio(request) {
+      if (request.action !== action) return;
+      task.status = latest;
+      return { ok: true, task: { ...clone(task), status: reply } };
+    } });
+    const { runtime } = mountTasks(t, { board, api: api.api, pollMs: 60000 });
+    await runtime.settle();
+    for (const button of ['查看任务', label, confirm]) {
+      assert.ok(runtime.click(byAria(runtime, button + ' · 状态核对')), button);
+      await runtime.settle();
+    }
+    assert.equal(api.calls.filter(c => c.action === action).length, 1);
+    assert.doesNotMatch(runtime.text(), misleading);
+  }
+});
+
+test('发起应答到达时任务已结束，显示最新详情且不再提示刚发起', async t => {
+  const board = makeBoard(), tasks = [];
+  const api = makeApi({ board, tasks, onStudio(request) {
+    if (request.action !== 'taskStart') return;
+    const task = makeTask({ title: '快速结束', status: 'completed', proposals: [] });
+    tasks.push(task);
+    return { ok: true, task: { ...clone(task), status: 'queued' } };
+  } });
+  const { runtime } = mountTasks(t, { board, api: api.api });
+  await runtime.settle();
+  await openReviewForm(runtime);
+  assert.ok(runtime.click(taskButton(runtime, '同意并开始')));
+  await runtime.settle();
+  assert.match(runtime.text(), /任务详情 · 快速结束已完成/);
+  assert.doesNotMatch(runtime.text(), /任务已发起/);
 });

@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  createHostHarness, scriptRunner, boardB, until,
-} from '../studio-execution/task-fixtures.mjs';
-import { makeApi, mountTasks, clone } from './fixtures.mjs';
+import { createHostHarness, scriptRunner, boardB } from '../studio-execution/task-fixtures.mjs';
+import { makeApi, mountTasks } from './fixtures.mjs';
 import { wait } from './runtime.mjs';
 
 async function waitFor(runtime, predicate, message) {
@@ -71,7 +69,7 @@ test('Studio task panel drives the real Host controller end-to-end: start -> pol
   assert.equal(before.data.purchase_orders.length, 0);
   assert.equal(invocations, 1);
   const text = runtime.text();
-  assert.match(text, /待人工审批/);
+  assert.match(text, /待审批/);
   assert.match(text, /补货采购单提案/);
   assert.match(text, /补货采购单/);
   assert.match(text, /AI 草稿/);
@@ -110,7 +108,7 @@ test('Studio task panel drives the real Host controller end-to-end: start -> pol
   const listedTask = (await harness.host.run({ action: 'taskList', id: board.id })).tasks[0];
   assert.equal(decideCall.proposalId, (await harness.host.run({ action: 'taskGet', id: board.id, taskId: listedTask.id })).task.proposals[0].id);
   const finalText = await waitFor(runtime, rt => rt.text().includes('提案 · 已提交'), 'committed proposal in UI');
-  assert.match(finalText, /AI 草稿 · 人工批准/);
+  assert.match(finalText, /AI 草稿 · 已批准/);
   assert.match(finalText, /已完成/);
   const history = await harness.host.run({ action: 'history', id: board.id });
   assert.equal(history.boards.length, 2, 'Board history keeps revision 1 and revision 2');

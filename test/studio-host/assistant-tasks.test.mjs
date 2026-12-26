@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
 import { createAssistantManager } from '../../src/dshome/platform/studio/host/assistant.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
-import { createTaskLinkage, cardHasRemove, cardAutoEligible } from '../../src/dshome/platform/studio/host/assistant-tasks.mjs';
+import { cardHasRemove, cardAutoEligible } from '../../src/dshome/platform/studio/host/assistant-cards.mjs';
+import { createTaskLinkage } from '../../src/dshome/platform/studio/host/assistant-tasks.mjs';
 import { isCrudTaskProposal } from '../../src/dshome/platform/studio/host/task-batch.mjs';
 import { seedBoard, taskMemory } from '../studio-execution/task-fixtures.mjs';
 import { novelDef, seedData } from './assistant-fixtures.mjs';
@@ -49,23 +50,21 @@ function fakeTasks(boardRev) {
   const tasksById = new Map();
   const order = [];
   let n = 0, curRev = boardRev;
-  const staleIds = new Set();
-  const errIds = new Set();
   const calls = { taskStart: [], taskGet: [], taskList: [], taskDecide: [], taskCancel: [] };
 
   function summary(t) {
-    const pending = t.proposals.filter(p => p.status === 'pending').length;
+    const pending = t.proposals.filter(p => p.status === 'pending').map(p => p.id);
     const lastRun = t.runs.at(-1);
     return {
       id: t.id, title: t.title, templateKey: t.templateKey, status: t.status,
-      pendingProposals: pending, runCount: t.runs.length,
+      pendingProposals: pending.length, pendingProposalIds: pending, runCount: t.runs.length,
       ...(lastRun ? { lastRun: { status: lastRun.status } } : {}),
     };
   }
 
   const api = {
     actions: ['taskList', 'taskGet', 'taskDraft', 'taskStart', 'taskCancel', 'taskDecide'],
-    calls, staleIds, errIds,
+    calls,
     seedTask(boardId, { title = '已有任务', templateKey = 'gen_ideas', status = 'running' } = {}) {
       const id = 't_existing_' + (++n);
       const t = { id, boardId, title, templateKey, status, proposals: [], runs: [{ status }] };
@@ -96,7 +95,7 @@ function fakeTasks(boardRev) {
       }
       if (req.action === 'taskGet') {
         const t = tasksById.get(req.taskId);
-        if (!t) throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
+        if (!t || t.boardId !== req.id) throw Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
         return { ok: true, task: structuredClone(t), boardRevision: curRev, sourceRoot: 'SECRET_ROOT_SHOULD_NOT_LEAK' };
       }
       if (req.action === 'taskStart') {
@@ -117,14 +116,13 @@ function fakeTasks(boardRev) {
         const p = t.proposals.find(item => item.id === req.proposalId);
         assert.ok(p, 'proposal found');
         assert.equal(req.expectedRevision, p.baseRevision, 'taskDecide uses proposal baseRevision');
-        if (errIds.has(p.id)) throw Object.assign(new Error('simulated storage failure'), { code: 'FAILED' });
         if (req.decision === 'reject') {
           if (p.status !== 'pending') return { ok: true, outcome: 'rejected', proposal: structuredClone(p), task: structuredClone(t) };
           p.status = 'rejected';
           t.status = 'paused';
           return { ok: true, outcome: 'rejected', proposal: structuredClone(p), task: structuredClone(t) };
         }
-        if (staleIds.has(p.id) || p.status !== 'pending') {
+        if (p.baseRevision !== curRev || p.status !== 'pending') {
           if (p.status === 'pending') { p.status = 'stale'; t.status = t.proposals.some(x => x.status === 'pending') ? 'awaiting_review' : 'completed'; }
           return { ok: true, outcome: p.status === 'committed' ? 'committed' : 'stale', proposal: structuredClone(p), task: structuredClone(t) };
         }
@@ -267,7 +265,6 @@ test('B 方案：抽屉三档 pump 都不自动批任务提案、模型无 wb_de
   await e.manager.run({ action: 'assistantSetApproval', sessionId: sid, mode: 'manual' }, e.access);
   const st = await tool(e, sid, 'wb_start_task', { templateKey: 'gen_ideas', provider: 'p', model: 'm' });
   const p1 = e.ft.stageProposal(st.taskId, { summary: '提案一' });
-  const p2 = e.ft.stageProposal(st.taskId, { summary: '提案二' });
 
   await e.manager.pumpTasks(sid);
   assert.equal(e.ft.calls.taskDecide.length, 0, 'task proposals never auto-approved by drawer pump in any card mode');
@@ -278,7 +275,11 @@ test('B 方案：抽屉三档 pump 都不自动批任务提案、模型无 wb_de
   assert.equal(one.approvalMode, 'data', 'user manual task approve does not change card approvalMode');
   assert.equal(e.ft.getTask(st.taskId).proposals.find(p => p.id === p1).status, 'committed');
 
-  const all = await e.manager.run({ action: 'assistantTaskDecide', sessionId: sid, decision: 'approve', allPending: true, boardId: e.board.id, requestId: 'u-all' }, e.access);
+  const p2 = e.ft.stageProposal(st.taskId, { summary: '提案二' });
+  await tool(e, sid, 'wb_task_detail', { taskId: st.taskId });
+  const expectedRevision = one.decisionResult.results[0].resultRevision;
+  const batches = [{ taskId: st.taskId, proposalIds: [p2] }];
+  const all = await e.manager.run({ action: 'assistantTaskDecide', sessionId: sid, decision: 'approve', batches, expectedRevision, boardId: e.board.id, requestId: 'u-all' }, e.access);
   assert.equal(all.decisionResult.approvedCount, 1);
   assert.equal(all.trackedTasks.find(w => w.taskId === st.taskId)?.pendingProposals, 0, 'tracked pending count synced exactly from task snapshot');
   assert.ok(all.linkageNotice?.text.includes('批准'), 'linkageNotice shows approve result');
@@ -295,6 +296,143 @@ test('B 方案：抽屉三档 pump 都不自动批任务提案、模型无 wb_de
 
   await e.manager.notifyBoardTaskCommitted(e.board.id, { revision: revNow + 2, count: 2, titles: ['提案一'] });
   assert.equal(e.sc.calls.prompt.filter(x => x.req.content?.[0]?.text?.startsWith('[工作台回执]')).length, 1, 'same board revision dedupe never sends duplicate model wake');
+});
+
+test('抽屉仅批准本台展示的提案，跨台、未跟踪、错配任务或过期集合在整批首次落表前被拒绝', async t => {
+  const e = await makeEnv(t);
+  const sessionId = await openBound(e);
+  const boardId = e.board.id;
+  const start = async (id = boardId) => {
+    const { taskId } = await tool(e, sessionId, 'wb_start_task', { boardId: id, templateKey: 'gen_ideas' });
+    return { taskId, proposalIds: [e.ft.stageProposal(taskId)] };
+  };
+  const first = await start();
+  const second = await start();
+  const other = await seedBoard(e.store, novelDef(), seedData());
+  const foreign = await start(other.id);
+  const taskId = e.ft.seedTask(boardId);
+  const unrelated = { taskId, proposalIds: [e.ft.stageProposal(taskId)] };
+  await e.manager.pumpTasks(sessionId);
+  const decide = selection => e.manager.run({
+    action: 'assistantTaskDecide', sessionId, boardId, decision: 'approve',
+    ...(selection.batches && { expectedRevision: e.board.revision }), ...selection,
+  }, e.access);
+  const reject = selection => assert.rejects(decide(selection), { code: 'STALE' });
+  assert.equal(e.manager.snapshotForTest(sessionId).trackedTasks.some(w => w.taskId === foreign.taskId), false);
+  await reject({ boardId: other.id, batches: [foreign] });
+  await reject({ expectedRevision: e.board.revision + 1, batches: [first] });
+  await reject({ boardId: other.id, proposalId: foreign.proposalIds[0] });
+  await reject({ batches: [first, foreign] });
+  await reject({ proposalId: unrelated.proposalIds[0] });
+  await reject({ batches: [first, unrelated] });
+  await reject({ batches: [{ ...first, proposalIds: second.proposalIds }] });
+  await assert.rejects(decide({ batches: [first, second] }), { code: 'INVALID', message: /单独批准/ });
+  e.ft.getTask(second.taskId).proposals[0].status = 'rejected';
+  const replacement = e.ft.stageProposal(second.taskId);
+  await reject({ batches: [first, second] });
+  await reject({ batches: [first, { ...second, proposalIds: [replacement] }] });
+  assert.equal(e.ft.calls.taskDecide.length, 0, 'even valid first task is untouched when second changed');
+
+  const res = await decide({ batches: [first] });
+  assert.equal(res.decisionResult.approvedCount, 1);
+  assert.deepEqual(e.ft.calls.taskDecide.map(c => c.review), [{ ...first, boardRevision: e.board.revision }]);
+  assert.equal(e.ft.getTask(second.taskId).proposals.at(-1).status, 'pending');
+  assert.equal(e.ft.getTask(unrelated.taskId).proposals[0].status, 'pending');
+  assert.equal(e.ft.getTask(foreign.taskId).proposals[0].status, 'pending');
+});
+
+test('同任务当前候选须单选，随后批审先关闭多项旧提案再落表唯一当前候选', async t => {
+  const e = await makeEnv(t);
+  const sessionId = await openBound(e);
+  const start = async () => (await tool(e, sessionId, 'wb_start_task', { templateKey: 'gen_ideas' })).taskId;
+  const taskId = await start();
+  const proposalIds = Array.from({ length: 3 }, () => e.ft.stageProposal(taskId));
+  await e.manager.pumpTasks(sessionId);
+  const approve = selection => e.manager.run({
+    action: 'assistantTaskDecide', sessionId, boardId: e.board.id, decision: 'approve', ...selection,
+  }, e.access);
+  await assert.rejects(approve({
+    expectedRevision: e.board.revision, batches: [{ taskId, proposalIds }],
+  }), { code: 'INVALID', message: /单独批准/ });
+  assert.equal(e.ft.calls.taskDecide.length, 0);
+
+  const [old, chosen, newer] = proposalIds;
+  const one = await approve({ proposalId: chosen });
+  assert.deepEqual(e.ft.getTask(taskId).proposals.map(p => p.status), ['pending', 'committed', 'pending']);
+  const nextTask = await start();
+  const latest = e.ft.stageProposal(nextTask);
+  await e.manager.pumpTasks(sessionId);
+  const result = await approve({
+    expectedRevision: one.decisionResult.results[0].resultRevision,
+    batches: [{ taskId: nextTask, proposalIds: [latest] }, { taskId, proposalIds: [old, newer] }],
+  });
+  assert.equal(result.decisionResult.approvedCount, 1);
+  assert.equal(result.decisionResult.staleClosedCount, 2);
+  assert.deepEqual(e.ft.calls.taskDecide.map(c => c.proposalId), [chosen, old, newer, latest]);
+  assert.equal(e.ft.calls.taskDecide.some(c => c.decision === 'reject'), false);
+  assert.match(result.linkageNotice.text, /关闭 2 项失效提案/);
+});
+
+test('批审预检后追加提案，执行时重新校验并停止，原提案与新增提案都留待核对', async t => {
+  const e = await makeEnv(t);
+  const sessionId = await openBound(e);
+  const { taskId } = await tool(e, sessionId, 'wb_start_task', { templateKey: 'gen_ideas' });
+  const proposalIds = [e.ft.stageProposal(taskId)];
+  await e.manager.pumpTasks(sessionId);
+  const run = e.ft.run;
+  e.ft.run = async (req, access) => {
+    const res = await run(req, access);
+    if (req.action === 'taskList') {
+      e.ft.stageProposal(taskId);
+      e.ft.run = run;
+    }
+    return res;
+  };
+  const result = await e.manager.run({
+    action: 'assistantTaskDecide', sessionId, boardId: e.board.id, decision: 'approve', expectedRevision: e.board.revision,
+    batches: [{ taskId, proposalIds }],
+  }, e.access);
+  assert.equal(result.decisionResult.approvedCount, 0);
+  assert.match(result.linkageNotice.text, /STALE/);
+  assert.equal(result.trackedTasks[0].pendingProposals, 2);
+  assert.equal(e.ft.calls.taskDecide.length, 0);
+});
+
+test('跟踪刷新只读且合并并发读取，自动写卡重新核对审批档位，未知回执暂停自动写入', async t => {
+  const tasks = fakeTasks(1), boardId = 'board';
+  const card = { cardId: 'c1', kind: 'data', title: '改标题', status: 'pending' };
+  const s = { sessionId: 's1', boardId, cards: new Map([[card.cardId, card]]) };
+  let confirms = 0;
+  const linkage = createTaskLinkage({
+    tasks, now: Date.now, isAlive: () => true,
+    confirmCardById: async () => { confirms++; card.status = 'uncertain'; },
+  }, { manualOnly: true, pumpThrottleMs: 0 });
+  t.after(() => linkage.dispose());
+  linkage.setMode(s, 'data');
+  const taskId = tasks.seedTask(boardId);
+  s.taskLink.watched.set(taskId, { taskId, boardId, status: 'running' });
+  const proposalId = tasks.stageProposal(taskId);
+  await Promise.all([linkage.refreshTasksIfDue(s), linkage.refreshTasksIfDue(s)]);
+  assert.equal(tasks.calls.taskList.length, 1);
+  assert.equal(linkage.publicState(s).trackedTasks[0].pendingItems[0].proposalId, proposalId);
+  assert.equal(confirms, 0);
+  assert.equal(tasks.calls.taskDecide.length, 0);
+
+  const running = linkage.pumpSession(s);
+  linkage.setMode(s, 'manual');
+  await running;
+  assert.equal(confirms, 0, 'switch to manual while refreshing cancels auto-approval');
+  assert.equal(tasks.calls.taskGet.length, 1, 'unchanged IDs reuse the displayed preview');
+  linkage.setMode(s, 'data');
+  await linkage.pumpSession(s);
+  const result = linkage.publicState(s);
+  assert.equal(result.approvalMode, 'manual');
+  assert.match(result.linkageNotice.text, /核对回执/);
+  assert.doesNotMatch(result.linkageNotice.text, /失败|未成功|重试/);
+  assert.equal(result.linkageNotice.isError, false);
+  linkage.setMode(s, 'all');
+  await linkage.pumpSession(s);
+  assert.equal(confirms, 1, 'unknown receipts are never applied automatically');
 });
 
 test('确认卡自动写未成功时只切回确认卡手动档，不触碰任务提案', async t => {
@@ -358,6 +496,7 @@ test('删行数据卡永不自动批（含 data/all 档）；data 档自动批�
   assert.equal(cardAutoEligible('data', rmCard), false);
   assert.equal(cardAutoEligible('data', okCard), true);
   assert.equal(cardAutoEligible('all', okCard), true);
+  assert.equal(cardAutoEligible('all', { ...okCard, status: 'uncertain' }), false);
   assert.equal(cardAutoEligible('data', dsCard), false);
   assert.equal(cardAutoEligible('all', dsCard), true);
   assert.equal(cardAutoEligible('manual', okCard), false);
@@ -378,14 +517,26 @@ test('assistantStopTasks 只取消本会话发起的活跃任务且不重置确�
 
 test('新审批相关 RPC 的 peer 隔离与 wire 参数白名单校验', async t => {
   assert.throws(() => parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'yolo' }));
-  assert.throws(() => parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'purge' }));
-  assert.throws(() => parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'approve', proposalId: 'bad id with space' }));
-  assert.throws(() => parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'approve', hack: true }));
+  const base = { action: 'assistantTaskDecide', sessionId: 's1', boardId: 'b1', decision: 'approve' };
+  const batch = { taskId: 't1', proposalIds: ['p_1', 'p_2'] };
+  for (const invalid of [
+    { batches: [batch], expectedRevision: '1' }, { batches: [batch], expectedRevision: -1 },
+    { proposalId: 'p_1', expectedRevision: 1.5 },
+    {}, { allPending: true }, { batches: [] }, { batches: [batch, batch] },
+    { batches: [{ ...batch, proposalIds: [] }] }, { batches: [{ ...batch, proposalIds: ['p_1', 'p_1'] }] },
+    { batches: Array.from({ length: 13 }, (_, i) => ({ ...batch, taskId: 't' + i })) },
+    { batches: [{ ...batch, proposalIds: Array.from({ length: 9 }, (_, i) => 'p' + i) }] },
+    { batches: [batch], proposalId: 'p_1' }, { batches: [batch], decision: 'reject' },
+    { batches: [batch], boardId: '' }, { proposalId: 'p_1', boardId: '' },
+    { proposalId: 'p_1', decision: 'purge' }, { proposalId: 'bad id with space' }, { proposalId: 'p_1', hack: true },
+  ]) assert.throws(() => parse({ ...base, ...(invalid.batches && { expectedRevision: 1 }), ...invalid }), JSON.stringify(invalid));
+  assert.throws(() => parse({ ...base, batches: [batch] }), { code: 'STALE' });
+  assert.deepEqual(parse({ ...base, batches: [batch], expectedRevision: 1 }).batches, [batch]);
   assert.throws(() => parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'batch' }));
   assert.throws(() => parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'auto' }));
   const ok = parse({ action: 'assistantSetApproval', sessionId: 's1', mode: 'data' });
   assert.equal(ok.mode, 'data');
-  const okDecide = parse({ action: 'assistantTaskDecide', sessionId: 's1', decision: 'reject', proposalId: 'p_1', feedback: '改得更紧凑' });
+  const okDecide = parse({ ...base, decision: 'reject', proposalId: 'p_1', feedback: '改得更紧凑' });
   assert.equal(okDecide.feedback, '改得更紧凑');
 
   const e = await makeEnv(t);
@@ -394,14 +545,14 @@ test('新审批相关 RPC 的 peer 隔离与 wire 参数白名单校验', async 
   const otherAccess = { peer: stranger.signal, owner: () => true, authorized: () => true };
   for (const req of [
     { action: 'assistantSetApproval', sessionId: sid, mode: 'all' },
-    { action: 'assistantTaskDecide', sessionId: sid, decision: 'approve', proposalId: 'p_1' },
+    { ...base, sessionId: sid, boardId: e.board.id, proposalId: 'p_1' },
     { action: 'assistantStopTasks', sessionId: sid },
   ]) {
     await assert.rejects(e.manager.run(req, otherAccess), err => err.code === 'NOT_FOUND' || err.code === 'DENIED');
   }
 });
 
-test('unit helpers isCrudTaskProposal and projectTaskProposal pure checks', () => {
+test('isCrudTaskProposal accepts only create and update operations', () => {
   assert.equal(isCrudTaskProposal({ operations: [{ op: 'create' }, { op: 'update' }] }), true);
   assert.equal(isCrudTaskProposal({ operations: [{ op: 'remove' }] }), false);
   assert.equal(isCrudTaskProposal({ operations: [] }), false);

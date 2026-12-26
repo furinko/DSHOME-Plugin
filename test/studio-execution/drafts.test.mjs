@@ -208,14 +208,18 @@ test('content-addressed blobs dedupe identical text; orphan GC deletes only unre
   assert.equal(referenced.has(orphan.sha256), false);
   assert.deepEqual(orphanDraftShas({ referenced, candidates: [orphan.sha256, sharedSha, uniqueSha, orphan.sha256] }),
     [orphan.sha256]);
-  const deleted = await garbageCollectDrafts({ storage, ledgers: [ledger1, ledger2] });
+  const blobs = {
+    listBlobKeys: () => [...storage.map.keys()],
+    deleteBlobs: keys => keys.forEach(key => storage.map.delete(key)),
+  };
+  const deleted = await garbageCollectDrafts({ storage: blobs, ledgers: [ledger1, ledger2] });
   assert.deepEqual(deleted, [orphan.sha256]);
   assert.equal(storage.map.has(sharedSha), true);
   assert.equal(storage.map.has(uniqueSha), true);
   assert.equal(storage.map.has(orphan.sha256), false);
 
   // Purge of board one alone must keep the shared blob still referenced by board two.
-  const deletedOne = await garbageCollectDrafts({ storage, ledgers: [ledger2] });
+  const deletedOne = await garbageCollectDrafts({ storage: blobs, ledgers: [ledger2] });
   assert.deepEqual(deletedOne, [uniqueSha]);
   assert.equal(storage.map.has(sharedSha), true);
   assert.equal(storage.map.has(uniqueSha), false);

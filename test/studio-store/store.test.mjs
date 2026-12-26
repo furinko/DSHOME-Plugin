@@ -211,6 +211,47 @@ test('lost acknowledgements before/after publish are resolved through receipt; i
   }
 });
 
+for (const phase of ['staging', 'chunk', 'publication']) {
+  test(`a silently ignored ${phase} write leaves the old board readable and no new receipt`, async () => {
+    const db = memory(), store = createStore(db);
+    const board = await store.run(create()), command = edit(board);
+    db.before = (table, key, value) => {
+      const step = table === 'chunks' ? 'chunk' : value.pending.length ? 'staging' : 'publication';
+      if (step === phase) db[table].set = () => false;
+    };
+    await assert.rejects(store.run(command), { code: phase === 'publication' ? 'UNCERTAIN' : 'UNAVAILABLE' });
+    delete db.before;
+    delete db.manifests.set;
+    delete db.chunks.set;
+    await store.close();
+
+    const fresh = createStore(db);
+    assert.deepEqual(await fresh.run(latest(board.id)), board);
+    assert.equal(await fresh.run(receipt(command.requestId)), null);
+    const published = await fresh.run(command);
+    assert.equal(published.revision, 2);
+    assert.deepEqual(await fresh.run(receipt(command.requestId)), published);
+    assert.deepEqual(db.manifests.get('owner').pending, []);
+    await fresh.close();
+  });
+}
+
+test('an ignored rollback delete keeps staged chunks journaled until verified recovery', async () => {
+  const db = memory(), store = createStore(db);
+  const board = await store.run(create()), command = edit(board);
+  db.after = name => { if (name === 'chunks') throw Error('lost chunk acknowledgement'); };
+  db.chunks.delete = () => false;
+  await assert.rejects(store.run(command), { code: 'UNAVAILABLE' });
+  delete db.after;
+  assert.ok(db.manifests.get('owner').pending.some(id => db.chunks.has(id)));
+  assert.deepEqual(await store.run(latest(board.id)), board);
+  assert.equal(await store.run(receipt(command.requestId)), null);
+  await assert.rejects(store.run(command), { code: 'UNCERTAIN' });
+  delete db.chunks.delete;
+  assert.equal((await store.run(command)).revision, 2);
+  assert.deepEqual(db.manifests.get('owner').pending, []);
+});
+
 test('denial, cancellation during staging, invalid paths and unsupported values never publish', async () => {
   const db = memory(), store = createStore(db);
   await assert.rejects(store.run(create(),() => false),denied);

@@ -1,6 +1,7 @@
 // Persistent task ledger and content-addressed draft blobs. Two dedicated
 // DSH storage-domain units keep task governance isolated from board storage
 // (dshome_studio / dshome_studio_pages) and from every board document format.
+import { sameData } from '../../core/data.mjs';
 import { validateBoardLedger, openBoardLedger } from './ledger.mjs';
 import { validateDraftBlob } from './drafts.mjs';
 
@@ -16,8 +17,8 @@ function plainSchema(validator) {
     },
   });
 }
-const ledgerSchema = plainSchema(value => validateBoardLedger(value));
-const blobSchema = plainSchema(value => validateDraftBlob(value));
+const ledgerSchema = plainSchema(validateBoardLedger);
+const blobSchema = plainSchema(validateDraftBlob);
 
 export const TASKS_DOMAIN = Object.freeze({
   name: 'dshome_tasks', version: 1, layout: 'single',
@@ -82,6 +83,11 @@ export function createTaskStorage(facility) {
     }));
   }
 
+  async function putChecked(table, id, value) {
+    await table.put(id, value);
+    if (!sameData(table.get(id), value)) throw storageProblem('UNCERTAIN');
+  }
+
   async function writeLedger(ledger) {
     let valid;
     try { valid = validateBoardLedger(ledger); }
@@ -91,7 +97,7 @@ export function createTaskStorage(facility) {
     }
     return exclusive(() => withDomain(TASKS_DOMAIN, async domain => {
       try {
-        await domain.table('ledgers').put(valid.boardId, valid);
+        await putChecked(domain.table('ledgers'), valid.boardId, valid);
       } catch (error) { throw writeError(error); }
       return valid;
     }));
@@ -162,7 +168,7 @@ export function createTaskStorage(facility) {
           }
           return checked;
         }
-        await table.put(sha, valid);
+        await putChecked(table, sha, valid);
       } catch (error) {
         if (error?.code === 'UNAVAILABLE') throw error;
         throw writeError(error, true);

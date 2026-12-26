@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  sampleDefinition, boardA, boardB, createKernelHarness, seedBoard, until, waitTask,
-  scriptRunner, startRequest, restockRequest,
-} from './task-fixtures.mjs';
+import { sampleDefinition, boardA, createKernelHarness, waitTask, scriptRunner, startRequest } from './task-fixtures.mjs';
 import { createTaskStorage } from '../../src/dshome/platform/studio/execution/storage.mjs';
 
 const clone = value => structuredClone(value);
@@ -559,4 +556,62 @@ test('taskSummary 只读摘要提供 currentBasePending 与 committedProposals�
   assert.equal(sum2.committedProposals, 1);
   assert.equal(sum2.currentBasePending, 0);
   assert.ok(proposal.id !== p2.id);
+});
+
+test('正式表已发布而台账确认写入失败，重读后仅核对回执，不重发写入或重复通知', async t => {
+  const { h, setIntercept, taskId, proposal } = await taskWithProposal(t);
+  const { id } = h.board;
+  let edits = 0;
+  setIntercept(({ request, pass }) => {
+    if (request.action === 'edit') edits++;
+    return pass();
+  });
+  h.facility.hooks.beforePut = (name, _table, _key, ledger) => {
+    if (name !== 'dshome_tasks' || ledger.tasks[0].proposals[0].status !== 'committed') return;
+    delete h.facility.hooks.beforePut;
+    throw Error('simulated ledger storage failure');
+  };
+  const command = { action: 'taskDecide', id, expectedRevision: 1, proposalId: proposal.id, requestId: 'approve', decision: 'approve' };
+  await assert.rejects(h.run(command), { code: 'UNCERTAIN' });
+  assert.equal((await h.store.run({ action: 'get', id })).revision, 2);
+  assert.equal((await h.run({ action: 'taskGet', id, taskId })).task.proposals[0].status, 'uncertain');
+  const verify = { ...command, requestId: 'verify', expectedRevision: 2, decision: 'reconcile' };
+  const confirmed = await h.run(verify);
+  assert.equal(confirmed.resultRevision, 2);
+  assert.equal(confirmed.outcome, 'committed');
+  for (const request of [command, verify]) {
+    const replay = await h.run(request);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.resultRevision, undefined);
+    assert.equal(replay.proposal.resultRevision, 2);
+  }
+  assert.equal(edits, 1);
+});
+
+test('历史已满时仍能依次驳回待审提案并按回执重放，保留最近处理的八项', async t => {
+  const h = await createKernelHarness(t, { runTask: proposalRunner() });
+  const id = h.board.id;
+  const { task } = await h.run(startRequest(id, 1));
+  await waitTask(h, id, task.id);
+  const ledger = await readLedger(h.facility, id);
+  const pending = ledger.tasks[0].proposals[0];
+  ledger.tasks[0].proposals = [
+    { ...pending, id: 'first', createdAt: 1, updatedAt: 1 },
+    ...Array.from({ length: 8 }, (_, n) => ({ ...pending, id: 'done-' + n, status: 'rejected', createdAt: 10 + n, updatedAt: 10 + n })),
+    pending,
+  ];
+  const storage = createTaskStorage(h.facility);
+  await storage.writeLedger(ledger);
+  await storage.close();
+  for (const proposalId of ['first', pending.id]) {
+    const reject = () => h.run({ action: 'taskDecide', id, proposalId, decision: 'reject', requestId: 'reject-' + proposalId, expectedRevision: 1 });
+    assert.equal((await reject()).outcome, 'rejected');
+    assert.equal((await reject()).replayed, true);
+  }
+  const result = await h.run({ action: 'taskGet', id, taskId: task.id });
+  assert.equal(result.task.status, 'paused');
+  assert.equal(result.task.proposals.length, 8);
+  assert.ok(result.task.proposals.some(p => p.id === 'first'));
+  assert.ok(!result.task.proposals.some(p => ['done-0', 'done-1'].includes(p.id)));
+  assert.equal(result.boardRevision, 1);
 });

@@ -1,3 +1,5 @@
+import { matchesPending } from '../execution/model.mjs';
+
 export function isCrudTaskProposal(proposal) {
   const ops = Array.isArray(proposal?.operations) ? proposal.operations : [];
   return ops.length > 0 && ops.every(op => op && (op.op === 'create' || op.op === 'update'));
@@ -5,14 +7,17 @@ export function isCrudTaskProposal(proposal) {
 
 export function pickBatchProposals(pending = [], boardRev) {
   const list = Array.isArray(pending) ? pending.filter(p => p && p.status === 'pending') : [];
-  const stale = list.filter(p => p.baseRevision !== boardRev).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-  const committable = list.filter(p => p.baseRevision === boardRev).reverse()
-    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-  return { stale, superseded: committable.slice(1), chosen: committable[0] ?? null };
+  const current = list.filter(p => p.baseRevision === boardRev);
+  return {
+    stale: list.filter(p => p.baseRevision !== boardRev),
+    chosen: current.length === 1 ? current[0] : null,
+    choiceRequired: current.length > 1,
+  };
 }
 
 export function batchOutcomeFor(decision, summary) {
   if (summary.stoppedReason === 'NOT_PENDING') return 'not_pending';
+  if (summary.stoppedReason === 'UNCERTAIN') return 'uncertain';
   if (summary.failedCount) return 'failed';
   if (decision === 'approve' && summary.approvedCount === 0 && summary.staleClosedCount > 0) return 'stale_closed';
   return decision;
@@ -20,6 +25,8 @@ export function batchOutcomeFor(decision, summary) {
 
 export function formatBatchMessage(decision, summary, { feedback = '', noun = '提案' } = {}) {
   const label = noun || '提案';
+  if (summary.stoppedReason === 'UNCERTAIN') return '提交结果尚不明确，请在任务面板核对回执，暂勿重试。';
+  if (summary.stoppedReason === 'CHOICE_REQUIRED') return '有多份基于当前版本的提案，请核对后选择其中一份。';
   if (summary.failedCount) {
     const count = decision === 'reject' ? summary.rejectedCount : summary.approvedCount;
     return `本次${decision === 'reject' ? '驳回' : '批准'}了 ${count} 项${label}，操作已停止（${summary.stoppedReason}）。请核对提案状态。`;
@@ -31,7 +38,6 @@ export function formatBatchMessage(decision, summary, { feedback = '', noun = '�
   if (summary.approvedCount > 0) {
     return `已批准落表 ${summary.approvedCount} 项${label}`
       + (summary.staleClosedCount ? `，同时关闭 ${summary.staleClosedCount} 项旧版本失效提案` : '')
-      + (summary.supersededClosedCount ? `，清理 ${summary.supersededClosedCount} 项被覆盖提案` : '')
       + '。';
   }
   if (summary.staleClosedCount > 0) {
@@ -42,10 +48,11 @@ export function formatBatchMessage(decision, summary, { feedback = '', noun = '�
 }
 
 export async function executeTaskBatch({
-  tasks, boardId, taskId, access, requestIdFor, decision, proposalId = null, feedback = '', requireCrud = false,
+  tasks, boardId, taskId, access, requestIdFor, decision, proposalId = null, expectedProposalIds, expectedRevision, expectedRunId,
+  feedback = '', requireCrud = false, uniqueOnBoard = false,
 }) {
   const summary = {
-    approvedCount: 0, staleClosedCount: 0, supersededClosedCount: 0, rejectedCount: 0, failedCount: 0,
+    approvedCount: 0, staleClosedCount: 0, rejectedCount: 0, failedCount: 0,
     results: [], skipped: [], remainingPending: 0, task: null, boardRevision: null, stoppedReason: null,
   };
   async function refresh() {
@@ -59,33 +66,47 @@ export async function executeTaskBatch({
   // Freeze the selection before the first decision. A later proposal needs a fresh approval.
   try {
     await refresh();
+    if ((expectedRunId && summary.task.currentRunId !== expectedRunId)
+      || (expectedRevision != null && summary.boardRevision !== expectedRevision)
+      || (expectedProposalIds && !matchesPending(summary.task, expectedProposalIds))) {
+      summary.stoppedReason = 'STALE';
+      summary.failedCount = 1;
+      return summary;
+    }
     const pending = summary.task.proposals.filter(p => p.status === 'pending' && (!proposalId || p.id === proposalId));
     if (!pending.length) {
       summary.stoppedReason = 'NOT_PENDING';
       return summary;
     }
     const batch = decision === 'approve' ? pickBatchProposals(pending, summary.boardRevision) : null;
+    if (batch?.choiceRequired) {
+      summary.stoppedReason = 'CHOICE_REQUIRED';
+      summary.failedCount = 1;
+      return summary;
+    }
     if (requireCrud && batch?.chosen && !isCrudTaskProposal(batch.chosen)) {
       summary.stoppedReason = 'NON_CRUD';
       return summary;
     }
-    const plan = batch ? [...batch.stale, ...batch.superseded] : pending;
+    const plan = batch?.stale ?? pending;
     if (batch?.chosen) plan.push(batch.chosen);
 
+    const remaining = !proposalId && new Set(expectedProposalIds ?? pending.map(p => p.id));
     for (const p of plan) {
-      const superseded = batch?.superseded.includes(p);
-      const action = superseded ? 'reject' : decision;
-      const note = superseded ? '同一任务有更新的完整提案' : feedback;
       let out;
       try {
         out = await tasks.run({
           action: 'taskDecide', id: boardId, expectedRevision: p.baseRevision,
-          requestId: requestIdFor(action, p.id), proposalId: p.id, decision: action,
-          ...(action === 'reject' && note ? { feedback: String(note).slice(0, 2000) } : {}),
+          ...(remaining && { review: {
+            taskId, proposalIds: [...remaining], boardRevision: summary.boardRevision,
+            ...(expectedRunId && { runId: expectedRunId }), ...(uniqueOnBoard && { uniqueOnBoard: true }),
+          } }),
+          requestId: requestIdFor(decision, p.id), proposalId: p.id, decision,
+          ...(decision === 'reject' && feedback ? { feedback: String(feedback).slice(0, 2000) } : {}),
         }, access);
       } catch (err) {
         out = { code: err?.code || 'FAILED' };
-        if (action === 'approve' && out.code === 'STALE') {
+        if (decision === 'approve' && out.code === 'STALE') {
           // A request ID conflict can also raise STALE without closing the proposal.
           await refresh();
           if (summary.task.proposals.some(item => item.id === p.id && item.status === 'stale')) out.outcome = 'stale';
@@ -94,13 +115,13 @@ export async function executeTaskBatch({
       const outcome = out?.outcome ?? out?.proposal?.status ?? out?.code ?? 'FAILED';
       const result = { proposalId: p.id, ok: true, outcome };
       summary.results.push(result);
-      if (action === 'reject' && outcome === 'rejected') {
+      if (remaining) remaining.delete(p.id);
+      if (decision === 'reject' && outcome === 'rejected') {
         summary.rejectedCount++;
-        if (superseded) summary.supersededClosedCount++;
-      } else if (action === 'approve' && outcome === 'committed') {
+      } else if (decision === 'approve' && outcome === 'committed') {
         summary.approvedCount++;
         result.resultRevision = out.resultRevision ?? out.proposal?.resultRevision ?? null;
-      } else if (action === 'approve' && outcome === 'stale') {
+      } else if (decision === 'approve' && outcome === 'stale') {
         summary.staleClosedCount++;
         result.ok = false;
         result.closed = true;
@@ -108,7 +129,7 @@ export async function executeTaskBatch({
       } else {
         result.ok = false;
         if (out?.code) result.code = out.code;
-        summary.stoppedReason = outcome;
+        summary.stoppedReason = ['uncertain', 'committing'].includes(outcome) ? 'UNCERTAIN' : outcome;
         break;
       }
     }

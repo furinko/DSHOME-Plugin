@@ -162,6 +162,13 @@ test('Host wire rejects task request shape violations and enforces owner authori
   const base = restockRequest(board.id, 1, { requestId: 'wire-1' });
   const bad = [
     { ...base, actions: [] },
+    { ...base, stage: { key: 'stock', definition: 'forged', chainId: 'forged' } },
+    { ...base, launchDigest: 'forged' },
+    { ...base, allowMissingInputs: [] },
+    { action: 'taskList', id: board.id, board },
+    { action: 'taskList', id: board.id, launch: { id: 'forged', digest: 'forged' } },
+    { action: 'taskCancel', id: board.id, taskId: 't', requestId: 'stop', expectedRunId: 'forged' },
+    { action: 'taskDecide', id: board.id, expectedRevision: 1, requestId: 'review', proposalId: 'p', decision: 'approve', review: {} },
     { ...base, consent: false },
     { ...base, extra: true },
     { action: 'taskStart', id: board.id, expectedRevision: 1, requestId: 'wire-2', templateKey: 'plan_restock', provider: 'fixture', model: 'model-a' },
@@ -272,6 +279,147 @@ function draftOnlyRunner() {
     return '草稿已写好';
   });
 }
+
+test('archive revokes pending and overlapping approval grants without tying valid grants to the RPC',
+  { timeout: 5000 }, async t => {
+    const started = Promise.withResolvers(), stopping = Promise.withResolvers(), resume = Promise.withResolvers();
+    const { host, board, run } = await createHostHarness(t, {
+      playbook: { timer: false },
+      async runTask(_ctx, { signal }) {
+        started.resolve();
+        try { await waitAbort(signal); }
+        finally { stopping.resolve(); await resume.promise; }
+      },
+    });
+    const { id } = board;
+    const rpc = new AbortController(), peer = new AbortController();
+    const enable = { action: 'playbookAutoApprove', id, enabled: true, requestId: 'enable' };
+    const status = () => run({ action: 'playbookStatus', id }, peer.signal);
+    await host.run(enable, rpc.signal, peer.signal);
+    rpc.abort();
+    await host.playbookTick(id);
+    assert.equal((await status()).autoApprove, true);
+    const archive = { action: 'archive', id, value: true, expectedRevision: 1, requestId: 'archive' };
+    await run(startRequest(id, 1));
+    await started.promise;
+    const archiving = run(archive);
+    const crossed = run({ ...enable, requestId: 'crossed' }).then(() => 'accepted', err => err.code);
+    try {
+      await stopping.promise;
+      await assert.rejects(run({ ...enable, requestId: 'during-stop' }), { code: 'INVALID' });
+      assert.equal((await status()).autoApprove, false);
+    } finally { resume.resolve(); }
+    assert.equal((await archiving).revision, 2);
+    assert.ok(['DENIED', 'CANCELLED'].includes(await crossed));
+    assert.equal((await status()).autoApprove, false);
+    await run({ ...archive, value: false, expectedRevision: 2, requestId: 'restore' });
+    assert.equal((await status()).autoApprove, false);
+    assert.equal((await run({ ...enable, requestId: 'explicit' })).autoApprove, true);
+  });
+
+test('stale or conflicting purge requests leave live work alone and a failed publish releases the board', async t => {
+  let signal;
+  const { run, board, facility } = await createHostHarness(t, { runTask: waitingRunner(options => { signal = options.signal; }) });
+  const { task } = await run(startRequest(board.id, 1));
+  await waitTask({ run }, board.id, task.id, item => item.status === 'running' && !!signal);
+  const command = { action: 'purge', id: board.id, expectedRevision: 1, requestId: 'purge', confirm: true };
+  const original = facility.domains.get('dshome_studio').get('owner').entries[0];
+  await assert.rejects(run({ ...command, expectedRevision: 2 }), { code: 'STALE' });
+  await assert.rejects(run({ ...command, requestId: original.requestId }), { code: 'STALE' });
+  assert.equal(signal.aborted, false);
+  facility.hooks.beforePut = name => { if (name === 'dshome_studio') throw Error('manifest write failed'); };
+  await assert.rejects(run(command), { code: 'UNCERTAIN' });
+  delete facility.hooks.beforePut;
+  assert.equal(signal.aborted, true);
+  assert.equal((await run({ action: 'get', id: board.id })).revision, 1);
+  const restarted = await run(startRequest(board.id, 1, { requestId: 'after-failed-purge' }));
+  assert.notEqual(restarted.task.id, task.id);
+});
+
+test('explicit replay upgrades a legacy purge receipt and journals failed task cleanup', async t => {
+  const { run, board, facility } = await createHostHarness(t, { runTask: draftOnlyRunner() });
+  const { task } = await run(startRequest(board.id, 1));
+  await waitTask({ run }, board.id, task.id, item => item.status === 'completed');
+  const command = { action: 'purge', id: board.id, expectedRevision: 1, requestId: 'legacy', confirm: true };
+  const receipt = { action: 'receipt', requestId: command.requestId };
+  const legacy = createStore(facility);
+  await legacy.run(command);
+  await legacy.close();
+  await run({ action: 'list' });
+  assert.ok(await readLedger(facility, board.id), 'legacy tombstones are not scanned for tasks');
+  facility.hooks.beforeDelete = name => { if (name === 'dshome_tasks') throw Error('offline'); };
+  await assert.rejects(run(command), { code: 'UNCERTAIN' });
+  assert.equal((await run(receipt)).cleanup, 'pending');
+  delete facility.hooks.beforeDelete;
+  await run({ action: 'list' });
+  assert.equal((await run(receipt)).cleanup, 'done');
+  assert.equal(await readLedger(facility, board.id), null);
+  assert.equal(facility.domains.get('dshome_task_drafts').size, 0);
+});
+
+for (const domain of ['dshome_tasks', 'dshome_task_drafts']) {
+  test(`a silently ignored delete in ${domain} keeps the purge pending until verified`, async t => {
+    const { run, board, facility } = await createHostHarness(t, { runTask: draftOnlyRunner() });
+    const { task } = await run(startRequest(board.id, 1));
+    await waitTask({ run }, board.id, task.id, item => item.status === 'completed');
+    const target = facility.domains.get(domain);
+    const receipt = { action: 'receipt', requestId: 'silent' };
+    target.delete = () => false;
+    await assert.rejects(run({ action: 'purge', requestId: receipt.requestId, id: board.id, expectedRevision: 1, confirm: true }),
+      { code: 'UNCERTAIN' });
+    assert.ok(target.size);
+    assert.equal((await run(receipt)).cleanup, 'pending');
+    delete target.delete;
+    await run({ action: 'list' });
+    assert.equal(target.size, 0);
+    assert.equal((await run(receipt)).cleanup, 'done');
+  });
+}
+
+for (const [step, hook, hit] of [
+  ['logical commit', 'afterPut', (name, head) => name === 'dshome_studio' && head.garbage],
+  ['chunks', 'beforeDelete', name => name === 'dshome_studio_pages'],
+  ['page acknowledgement', 'beforePut', (name, head) => name === 'dshome_studio' && !head.garbage && head.purges[0].tasksPending],
+  ['ledger', 'beforeDelete', name => name === 'dshome_tasks'],
+  ['draft', 'beforeDelete', name => name === 'dshome_task_drafts'],
+  ['task acknowledgement', 'beforePut', (name, head) => name === 'dshome_studio' && head.purges[0].tasksPending === false],
+  ['lost final reply', 'afterPut', (name, head) => name === 'dshome_studio' && head.purges[0].tasksPending === false],
+]) test(`purge recovery after interruption at ${step} retains cross-board drafts after restart`, async t => {
+  const { host, board, facility, run } = await createHostHarness(t, { runTask: draftOnlyRunner() });
+  const seed = createStore(facility);
+  const other = await seedBoard(seed, sampleDefinition(), boardB());
+  await seed.close();
+  for (const request of [startRequest(board.id, 1), restockRequest(other.id, 1)]) {
+    const { task } = await run(request);
+    await waitTask({ run }, request.id, task.id, item => item.status === 'completed');
+  }
+  const blobs = facility.domains.get('dshome_task_drafts');
+  const shared = (await readLedger(facility, other.id)).tasks[0].drafts[0].revisions[0].sha256;
+  assert.equal(blobs.size, 2);
+  const command = { action: 'purge', id: board.id, expectedRevision: 1, requestId: 'purge', confirm: true };
+  const receipt = { action: 'receipt', requestId: command.requestId };
+  facility.hooks[hook] = (name, _table, _id, head) => { if (hit(name, head)) throw Error(step); };
+  await assert.rejects(run(command), { code: 'UNCERTAIN' });
+  await host.dispose();
+  delete facility.hooks[hook];
+
+  const reopened = createStudioHost({ storageDomain: facility });
+  t.after(() => reopened.dispose());
+  const before = facility.log.length;
+  const proof = await reopened.run(receipt);
+  assert.equal(proof.cleanup, step === 'lost final reply' ? 'done' : 'pending');
+  assert.equal(facility.log.length, before, 'receipt reads do not write');
+  if (step === 'ledger') {
+    await reopened.run({ action: 'archive', id: other.id, value: true, expectedRevision: 1, requestId: 'next-write' });
+  } else assert.deepEqual((await reopened.run({ action: 'list' })).boards.map(item => item.id), [other.id]);
+  assert.deepEqual(await reopened.run(receipt), { ...proof, cleanup: 'done' });
+  assert.equal(await readLedger(facility, board.id), null);
+  assert.ok(await readLedger(facility, other.id));
+  assert.deepEqual([...blobs.keys()], [shared]);
+  const settled = facility.log.length;
+  assert.deepEqual(await reopened.run(command), { purged: proof.purged });
+  assert.equal(facility.log.length, settled, 'fully acknowledged replays perform no extra writes');
+});
 
 test('Host purge stops/removes the board task ledger and garbage-collects only its unreferenced draft blobs; other boards stay intact', async t => {
   const harness = await createHostHarness(t, { data: boardA(), runTask: draftOnlyRunner() });
@@ -403,4 +551,60 @@ test('Host dispose interrupts active task work and persists it; a reloaded Host 
   const done = await waitTask({ run: request => hostRun(host2, request) }, board.id, started.task.id, task => task.status === 'completed');
   assert.equal(done.task.runs[1].finalText, 'reloaded-result');
   assert.equal(secondInvocations, 1);
+});
+
+test('卸载期间的草稿清理不会越过新 Host 的写入，重开后仍能读取新草稿', { timeout: 5000 }, async t => {
+  const old = await createHostHarness(t);
+  const { facility } = old;
+  const fresh = await createHostHarness(t, { facility, data: boardB(), runTask: draftOnlyRunner() });
+  const paused = Promise.withResolvers(), resume = Promise.withResolvers();
+  const open = facility.open;
+  const overlap = [];
+  facility.open = async spec => {
+    if (spec.name !== 'dshome_task_drafts') return open(spec);
+    facility.open = next => {
+      if (next.name === 'dshome_tasks') overlap.push(next.name);
+      return open(next);
+    };
+    paused.resolve();
+    await resume.promise;
+    return open(spec);
+  };
+  const removing = old.run({ action: 'purge', id: old.board.id, expectedRevision: 1, requestId: 'overlap', confirm: true })
+    .catch(error => error.code);
+  await paused.promise;
+  const closing = old.host.dispose();
+  const { id } = fresh.board;
+  const starting = fresh.run(restockRequest(id, 1));
+  // Let all unblocked storage calls drain while the old collector holds its snapshot.
+  await new Promise(resolve => setImmediate(resolve));
+  facility.open = open;
+  resume.resolve();
+  const [{ task }] = await Promise.all([starting, closing, removing]);
+  assert.deepEqual(overlap, []);
+  const done = await waitTask(fresh, id, task.id);
+  const draftId = done.task.drafts[0].draftId;
+  assert.equal((await fresh.run({ action: 'taskDraft', id, taskId: task.id, draftId })).text, '共享草稿正文');
+  assert.equal((await fresh.run({ action: 'receipt', requestId: 'overlap' })).cleanup, 'done');
+});
+
+test('共享台账的宿主按同一队列调度，卸载仅中断自己执行的任务', async t => {
+  const calls = [];
+  const old = await createHostHarness(t, { runTask: waitingRunner(() => calls.push('old')) });
+  const { id } = old.board;
+  const next = await createHostHarness(t, {
+    facility: old.facility, execution: { noBoard: true }, runTask: waitingRunner(() => calls.push('new')),
+  });
+  const { task } = await old.run(startRequest(id, 1));
+  await waitTask(old, id, task.id, t => t.status === 'running');
+  const queued = await next.run(startRequest(id, 1, { requestId: 'second' }));
+  assert.equal((await next.run({ action: 'taskGet', id, taskId: queued.task.id })).task.status, 'queued');
+  assert.deepEqual(calls, ['old']);
+  const abandoned = await old.run(startRequest(id, 1, { requestId: 'third' }));
+  const cancelled = await next.run({ action: 'taskCancel', id, taskId: abandoned.task.id, requestId: 'skip' });
+  assert.equal(cancelled.task.status, 'cancelled');
+  await old.host.dispose();
+  await waitTask(next, id, queued.task.id, t => t.status === 'running');
+  assert.deepEqual(calls, ['old', 'new']);
+  assert.equal((await next.run({ action: 'taskGet', id, taskId: task.id })).task.status, 'paused');
 });

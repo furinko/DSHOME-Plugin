@@ -18,6 +18,8 @@
   "scripts": {
     "build": "node scripts/build-dshome.mjs",
     "test": "node --test \"test/platform-*/*.test.mjs\" \"test/studio-*/*.test.mjs\"",
+    "test:integrity": "node --test --test-name-pattern=\"^[ACLMUP][0-9] \" \"test/studio-host/*-integrity.test.mjs\" test/studio-client/playbook-panel.test.mjs",
+    "test:build": "node --test test/platform-host/retired-entry-removal.test.mjs",
     "test:platform": "node --test \"test/platform-*/*.test.mjs\"",
     "test:studio": "node --test \"test/studio-*/*.test.mjs\"",
     "test:studio-cross-check": "node --test test/studio-acceptance/cross-check.mjs",

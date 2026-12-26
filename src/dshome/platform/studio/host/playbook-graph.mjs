@@ -37,28 +37,28 @@ export function stageTaskTitle(stage) {
   return `${TITLE_TAG}${stage.key}] ${stage.label}`.slice(0, 160);
 }
 
-export function stageKeyFromTitle(title) {
-  if (typeof title !== 'string' || !title.startsWith(TITLE_TAG)) return null;
-  const end = title.indexOf(']');
-  if (end <= TITLE_TAG.length) return null;
-  return title.slice(TITLE_TAG.length, end);
+// Only the runner can supply stage metadata. Display titles are never authority.
+export function belongsToStage(task, stage, definition) {
+  return task?.stage?.key === stage.key && task.templateKey === stage.taskKey
+    && task.stage.definition === definition;
 }
 
-export function findStageTaskSummary(summaries, stage) {
-  const list = Array.isArray(summaries) ? summaries : [];
-  return list
-    .filter(s => s && stageKeyFromTitle(s.title) === stage?.key)
-    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || String(b.id ?? '').localeCompare(String(a.id ?? '')))[0] ?? null;
+export function needsReconciliation(summary) {
+  return summary?.uncertainProposals > 0 || summary?.openProposals > summary?.pendingProposals;
 }
 
-export function stageSummaryFor(stageTasks, stage, summaries) {
-  const list = Array.isArray(summaries) ? summaries : [];
-  const trackedId = stageTasks instanceof Map ? stageTasks.get(stage?.key) : null;
-  if (trackedId) {
-    const hit = list.find(s => s && s.id === trackedId);
-    if (hit) return hit;
-  }
-  return findStageTaskSummary(list, stage);
+export function currentPending(summary) {
+  return summary?.currentBasePending ?? summary?.pendingProposals ?? 0;
+}
+
+export function stageSummaryFor(stageTasks, stage, summaries, definition) {
+  const trackedId = stageTasks.get(stage.key);
+  const matches = summaries.filter(s => belongsToStage(s, stage, definition));
+  return matches.find(needsReconciliation)
+    ?? matches.find(s => s.status === 'queued' || s.status === 'running')
+    ?? matches.find(currentPending)
+    ?? matches.find(s => s.id === trackedId)
+    ?? matches.at(-1) ?? null;
 }
 
 export function nextStageKey(stages, stage) {
@@ -68,56 +68,73 @@ export function nextStageKey(stages, stage) {
   return i >= 0 && i + 1 < stages.length ? stages[i + 1].key : null;
 }
 
-export function resolveStageInputs({ board, template, stage, selected = {}, pins = null }) {
-  const tableLabels = new Map((board?.definition?.tables ?? []).map(t => [t.key, t.label]));
-  const allowEmpty = new Set(Array.isArray(stage?.allowEmptyInputs) ? stage.allowEmptyInputs : []);
-  const declared = Array.isArray(template?.inputs) ? template.inputs : [];
+// Preview and launch merge an explicit selection identically. A running chain
+// keeps its pinned outputs until the next deliberate start.
+export function selectedPins(board, pins, selected) {
+  const next = Object.assign(Object.create(null), pins);
+  for (const [table, ids] of Object.entries(selected ?? {})) {
+    if (board.data?.[table] && ids.length) next[table] = [...new Set(ids)];
+  }
+  return next;
+}
+
+// A missing selection and a lost target carry different intent. Never substitute
+// a different row for a selection that has disappeared, even for optional inputs.
+function targets(rows, requested, multiple = false, optional = false) {
+  const ids = [...new Set(requested ?? [])];
+  if (ids.length) {
+    const available = new Set(rows.map(row => row._id));
+    if (ids.some(id => !available.has(id))) return { reason: 'lost' };
+    if (ids.length > (multiple ? 8 : 1)) return { reason: 'ambiguous' };
+    return { ids };
+  }
+  if (optional) return { ids: [] };
+  if (!multiple && rows.length > 1) return { reason: 'ambiguous' };
+  return { ids: rows.slice(0, 8).map(row => row._id) };
+}
+
+export function rowLabels(board, table, ids) {
+  const primary = board.definition.tables.find(t => t.key === table)?.primary;
+  return ids.slice(0, 3).map(id => {
+    const row = board.data[table]?.find(r => r._id === id);
+    return String((primary && row?.[primary]) || id).slice(0, 40);
+  });
+}
+
+function targetMessage(board, table, reason) {
+  const label = board.definition.tables.find(t => t.key === table)?.label ?? table;
+  const rows = board.data[table] ?? [];
+  if (!rows.length) return `「${label}」表当前无记录，请先补齐数据`;
+  const names = rowLabels(board, table, rows.slice(0, 3).map(r => r._id));
+  const detail = reason === 'lost' ? '原目标已不存在' : '存在多个候选';
+  return `「${label}」${detail}，请重新选择目标（${names.join('、')}${rows.length > names.length ? '…' : ''}）`;
+}
+
+export function resolveStageInputs({ board, template, stage, selected = {}, pins = {} }) {
+  const allowEmpty = new Set(stage.allowEmptyInputs);
   const inputs = [], skipped = [], missing = [];
-  for (const inp of declared) {
-    const rows = Array.isArray(board?.data?.[inp.table]) ? board.data[inp.table] : [];
-    const ids = [];
-    const seenId = new Set();
-    for (const r of rows) {
-      const id = r?._id;
-      if (typeof id === 'string' && id && !seenId.has(id)) { seenId.add(id); ids.push(id); }
-    }
-    const idSet = new Set(ids);
-    const selRaw = selected && typeof selected === 'object' && Array.isArray(selected[inp.table]) ? selected[inp.table] : [];
-    const sel = [];
-    const seenSel = new Set();
-    for (const id of selRaw) {
-      if (typeof id === 'string' && idSet.has(id) && !seenSel.has(id)) { seenSel.add(id); sel.push(id); }
-    }
-    const pinRaw = inp.multiple !== true && pins && Array.isArray(pins[inp.table]) ? pins[inp.table] : [];
-    const pin = [];
-    const seenPin = new Set();
-    for (const id of pinRaw) {
-      if (typeof id === 'string' && idSet.has(id) && !seenPin.has(id)) { seenPin.add(id); pin.push(id); }
-    }
-    const fallbackPool = inp.required === false ? [] : ids;
-    const pool = inp.multiple === true
-      ? (sel.length ? sel : fallbackPool)
-      : (pin.length ? pin : (sel.length ? sel : fallbackPool));
-    const picked = inp.multiple === true ? pool.slice(0, 8) : pool.slice(0, 1);
-    if (picked.length) {
-      inputs.push({ key: inp.key, rowIds: picked });
-    } else if (inp.required === false) {
-      skipped.push({ key: inp.key, label: inp.label, optional: true });
-    } else if (allowEmpty.has(inp.key)) {
-      skipped.push({ key: inp.key, label: inp.label, optional: false });
+  for (const inp of template.inputs ?? []) {
+    const rows = board.data?.[inp.table] ?? [];
+    const requested = (!inp.multiple && pins?.[inp.table]) || selected?.[inp.table];
+    const { ids, reason } = targets(rows, requested, inp.multiple, inp.required === false);
+    if (ids?.length) {
+      inputs.push({ key: inp.key, rowIds: ids });
+    } else if (!reason && (inp.required === false || allowEmpty.has(inp.key))) {
+      skipped.push({ key: inp.key, label: inp.label, optional: inp.required === false });
     } else {
-      missing.push({ key: inp.key, label: inp.label, table: inp.table, tableLabel: tableLabels.get(inp.table) ?? inp.table });
+      const tableLabel = board.definition.tables.find(t => t.key === inp.table)?.label ?? inp.table;
+      missing.push({ key: inp.key, label: inp.label, table: inp.table, tableLabel, reason: reason ?? 'empty' });
     }
   }
   const message = missing.length
-    ? `阶段「${stage.label}」缺少必填输入：${missing.map(m => `${m.label}（「${m.tableLabel}」表当前无记录）`).join('、')}。请先补齐对应表数据或调整该阶段输入配置。`
+    ? `阶段「${stage.label}」需要补选输入。${missing.map(m => targetMessage(board, m.table, m.reason)).join('。')}。`
     : null;
   return { ok: missing.length === 0, inputs, skipped, missing, message };
 }
 
-export function resolvePlaybookTransition({ board, stages, stage, template = null, pins = {} }) {
+export function resolvePlaybookTransition({ board, stages, stage, pins = {} }) {
   const fallback = nextStageKey(stages, stage);
-  if (!board?.definition || !stage) return { nextKey: fallback, matchedBranch: null };
+  if (!board?.definition || !stage?.branches?.length) return { nextKey: fallback, matchedBranch: null };
   let plan;
   try { plan = compiledPlanFor(board.definition); } catch { return { nextKey: fallback, matchedBranch: null }; }
   const pStage = plan?.playbook?.stages?.find(s => s.key === stage.key);
@@ -131,20 +148,9 @@ export function resolvePlaybookTransition({ board, stages, stage, template = nul
   const allRows = m.result.rows ?? {};
   for (const br of branches) {
     const tRows = Array.isArray(allRows[br.table]) ? allRows[br.table] : [];
-    const pinIds = (Array.isArray(pins[br.table]) ? pins[br.table] : []).filter(id => tRows.some(r => r._id === id));
-    let ids = pinIds;
-    if (!ids.length && template) {
-      const singleKeys = new Set((template.inputs ?? []).filter(i => i.table === br.table && i.multiple !== true).map(i => i.key));
-      if (singleKeys.size) {
-        try {
-          const r = resolveStageInputs({ board, template, stage, selected: {}, pins });
-          ids = r.inputs.filter(i => singleKeys.has(i.key)).flatMap(i => i.rowIds);
-        } catch { ids = []; }
-      }
-    }
-    if (!ids.length && tRows.length === 1) ids = [tRows[0]._id];
-    const idSet = new Set(ids);
-    const targetRows = idSet.size ? tRows.filter(row => idSet.has(row._id)) : [];
+    const { ids, reason } = targets(tRows, pins[br.table]);
+    if (reason) return { nextKey: null, matchedBranch: null, blocked: targetMessage(board, br.table, reason) };
+    const targetRows = tRows.filter(row => ids.includes(row._id));
     if (!targetRows.length) continue;
     let hit = false;
     try {
@@ -191,20 +197,4 @@ export function stageFocusViews(stage, board) {
     if (bound.length) return bound;
   }
   return [];
-}
-
-export function briefProposal(p) {
-  let creates = 0, updates = 0;
-  for (const op of Array.isArray(p?.operations) ? p.operations : []) {
-    if (op?.op === 'create') creates += 1;
-    else if (op?.op === 'update') updates += 1;
-  }
-  return {
-    proposalId: String(p?.id ?? ''), summary: String(p?.summary ?? '').slice(0, 240),
-    creates, updates, baseRevision: p?.baseRevision ?? 0, status: String(p?.status ?? ''),
-  };
-}
-
-export function stageSignature(stages) {
-  return stages.map(s => `${s.key}:${s.taskKey}`).join('|');
 }

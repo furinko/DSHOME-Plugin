@@ -2,10 +2,10 @@
 // resolves draft references for rehearsal, and replays every action on a deep
 // engine copy. No Host, storage unit, model or approval is touched here.
 import { randomUUID } from 'node:crypto';
-import { createEngine, validateDefinition } from '../engine/index.mjs';
-import { ensure, own, shape, snapshot } from '../engine/guard.mjs';
+import { engineFromPlan } from '../engine/index.mjs';
+import { build } from '../engine/schema.mjs';
+import { own, shape, snapshot } from '../engine/guard.mjs';
 import { EXECUTION_LIMITS as X } from './contract.mjs';
-import { validateExecutionDefinition } from './model.mjs';
 import { isProposalOpen } from './model.mjs';
 import { validateDraftBlob } from './drafts.mjs';
 import { validateTask, validateProposalForTask } from './ledger.mjs';
@@ -100,10 +100,9 @@ export async function compileProposal(input, deps = {}) {
     && own(input, 'runId') && own(input, 'summary') && own(input, 'operations'), 'proposalInput', '缺少提案必需输入');
   ok(Number.isSafeInteger(input.baseRevision) && input.baseRevision >= 0, 'baseRevision', 'baseRevision 须为非负整数');
 
-  const definition = validateDefinition(input.definition);
-  ok(definition.execution !== undefined, 'definition.execution', '定义未声明 execution', 'INVALID');
-  const plan = validateExecutionDefinition(definition);
-  const tableMap = new Map(definition.tables.map(table => [table.key, table]));
+  const schema = build(input.definition);
+  const { execution: plan, tables: tableMap } = schema;
+  ok(plan, 'definition.execution', '定义未声明 execution', 'INVALID');
 
   const task = validateTask(input.task);
   ok(task.autonomy === 'propose', 'task.autonomy', '仅 propose 任务可提交提案', 'INVALID');
@@ -132,12 +131,11 @@ export async function compileProposal(input, deps = {}) {
 
   const createGrants = new Map(role.grants.propose.create.map(item => [item.table, new Set(item.fields)]));
   const updateGrants = new Map(role.grants.propose.update.map(item => [item.table, new Set(item.fields)]));
-  const engine = createEngine(definition);
-  let initial;
-  try { initial = engine.evaluate(input.data, {}); } catch (error) { throw error; }
+  const engine = engineFromPlan(schema);
+  const initial = engine.evaluate(input.data);
   const data = initial.data;
   const rowsByTable = new Map();
-  for (const table of definition.tables) {
+  for (const table of tableMap.values()) {
     const rows = data[table.key] ?? [];
     rowsByTable.set(table.key, new Map(rows.map(row => [row._id, row])));
   }
@@ -180,8 +178,7 @@ export async function compileProposal(input, deps = {}) {
       }
       if (!usedRowIds.has(table.key)) usedRowIds.set(table.key, new Set((data[table.key] ?? []).map(row => row._id)));
       const ids = usedRowIds.get(table.key);
-      let rowId;
-      try { rowId = makeRowId({ table: table.key, index }); } catch (error) { throw error; }
+      const rowId = makeRowId({ table: table.key, index });
       ok(typeof rowId === 'string' && ROW_ID.test(rowId), `${path}.rowId`, '新行 ID 不符合稳定 ID 格式');
       ok(!ids.has(rowId), `${path}.rowId`, '新行 ID 与现有或已生成行冲突', 'DUPLICATE');
       ids.add(rowId);
@@ -246,21 +243,12 @@ export async function compileProposal(input, deps = {}) {
   return validateProposalForTask(proposal, task);
 }
 
-// Stage onto a task copy while enforcing the per-task open/history quotas.
+// Pending proposals have their own quota. Only settlement consumes a history slot.
 export async function stageProposal(input, deps = {}) {
-  const base = validateTask(input.task);
-  const open = base.proposals.filter(item => isProposalOpen(item.status)).length;
+  const next = validateTask(input.task);
+  const open = next.proposals.filter(item => isProposalOpen(item.status)).length;
   ok(open < X.openProposalsPerTask, 'proposals', `每任务最多 ${X.openProposalsPerTask} 个待审提案`, 'CAPACITY');
-  const proposal = await compileProposal({ ...input, task: base }, deps);
-  const next = structuredClone(base);
-  const terminal = next.proposals
-    .map((item, index) => ({ item, index }))
-    .filter(({ item }) => !isProposalOpen(item.status))
-    .sort((a, b) => (a.item.createdAt - b.item.createdAt) || (a.index - b.index));
-  if (terminal.length >= X.historyProposalsPerTask) {
-    const drop = new Set(terminal.slice(0, terminal.length - (X.historyProposalsPerTask - 1)).map(({ item }) => item.id));
-    next.proposals = next.proposals.filter(item => !drop.has(item.id));
-  }
+  const proposal = await compileProposal({ ...input, task: next }, deps);
   next.proposals.push(proposal);
   next.updatedAt = Math.max(next.updatedAt, proposal.updatedAt);
   const task = validateTask(next);

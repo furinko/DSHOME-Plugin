@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { assemble } from '../../scripts/build-dshome.mjs';
+import { assemble, checksums } from '../../scripts/build-dshome.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const retiredNames = [
@@ -78,8 +78,9 @@ test('current entries depend only on the platform and removed features cannot re
   assert.deepEqual(hits('Session desk'), ['Session desk']);
 });
 
-test('built artifacts keep the current main entry and mode switch without retired strings', async () => {
+test('two builds are byte-identical and keep the current entries without retired strings', async () => {
   const files = await assemble();
+  assert.deepEqual(checksums(await assemble()), checksums(files));
   for (const marker of ['dshome-whale-platform', 'dh-make-board', 'sidebar.workspaces', 'sidebar.footer.action',
     'dh-mode-button', 'createModeSwitch', 'dshomePlatform']) {
     assert.ok(files['client.js'].includes(marker), marker);

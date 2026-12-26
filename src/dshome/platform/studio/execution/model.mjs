@@ -217,49 +217,11 @@ export const PROPOSAL_TERMINAL_STATUSES = Object.freeze([
   PROPOSAL_STATUS.COMMITTED, PROPOSAL_STATUS.REJECTED, PROPOSAL_STATUS.STALE, PROPOSAL_STATUS.WITHDRAWN,
 ]);
 
-export const PLAN_ITEM_STATUS = Object.freeze({
-  PENDING: 'pending',
-  IN_PROGRESS: 'in_progress',
-  DONE: 'done',
-  BLOCKED: 'blocked',
-});
-export const PLAN_ITEM_STATUSES = Object.freeze(Object.values(PLAN_ITEM_STATUS));
-
+export const PLAN_ITEM_STATUSES = Object.freeze(['pending', 'in_progress', 'done', 'blocked']);
 export const STEP_STATUSES = Object.freeze(['running', 'completed', 'failed', 'cancelled']);
 export const TOOL_CALL_STATUSES = Object.freeze(['pending', 'running', 'completed', 'failed', 'cancelled']);
 
-const TASK_EDGES = Object.freeze({
-  [TASK_STATUS.QUEUED]: Object.freeze([TASK_STATUS.RUNNING, TASK_STATUS.PAUSED, TASK_STATUS.CANCELLED]),
-  [TASK_STATUS.RUNNING]: Object.freeze([
-    TASK_STATUS.COMPLETED, TASK_STATUS.AWAITING_REVIEW, TASK_STATUS.PAUSED, TASK_STATUS.FAILED, TASK_STATUS.CANCELLED,
-  ]),
-  [TASK_STATUS.AWAITING_REVIEW]: Object.freeze([TASK_STATUS.COMPLETED, TASK_STATUS.PAUSED, TASK_STATUS.CANCELLED]),
-  [TASK_STATUS.PAUSED]: Object.freeze([TASK_STATUS.QUEUED, TASK_STATUS.CANCELLED]),
-  [TASK_STATUS.COMPLETED]: Object.freeze([TASK_STATUS.QUEUED]),
-  [TASK_STATUS.FAILED]: Object.freeze([TASK_STATUS.QUEUED, TASK_STATUS.CANCELLED]),
-  [TASK_STATUS.CANCELLED]: Object.freeze([]),
-});
-
-const PROPOSAL_EDGES = Object.freeze({
-  [PROPOSAL_STATUS.PENDING]: Object.freeze([
-    PROPOSAL_STATUS.COMMITTING, PROPOSAL_STATUS.REJECTED, PROPOSAL_STATUS.STALE, PROPOSAL_STATUS.WITHDRAWN,
-  ]),
-  [PROPOSAL_STATUS.COMMITTING]: Object.freeze([
-    PROPOSAL_STATUS.COMMITTED, PROPOSAL_STATUS.UNCERTAIN, PROPOSAL_STATUS.PENDING, PROPOSAL_STATUS.STALE,
-  ]),
-  [PROPOSAL_STATUS.UNCERTAIN]: Object.freeze([
-    PROPOSAL_STATUS.COMMITTED, PROPOSAL_STATUS.STALE, PROPOSAL_STATUS.COMMITTING,
-  ]),
-  [PROPOSAL_STATUS.COMMITTED]: Object.freeze([]),
-  [PROPOSAL_STATUS.REJECTED]: Object.freeze([]),
-  [PROPOSAL_STATUS.STALE]: Object.freeze([]),
-  [PROPOSAL_STATUS.WITHDRAWN]: Object.freeze([]),
-});
-
-export function isTaskStatus(value) { return TASK_STATUSES.includes(value); }
 export function isTaskTerminal(status) { return TASK_TERMINAL_STATUSES.includes(status); }
-export function isTaskNonTerminal(status) { return isTaskStatus(status) && !isTaskTerminal(status); }
-export function canTransitionTask(from, to) { return (TASK_EDGES[from] ?? []).includes(to); }
 export function canPauseTask(status) { return status === TASK_STATUS.QUEUED || status === TASK_STATUS.RUNNING; }
 export function canCancelTask(status) {
   return [TASK_STATUS.QUEUED, TASK_STATUS.RUNNING, TASK_STATUS.AWAITING_REVIEW, TASK_STATUS.PAUSED, TASK_STATUS.FAILED].includes(status);
@@ -268,22 +230,25 @@ export function canResumeTaskStatus(status) {
   return [TASK_STATUS.PAUSED, TASK_STATUS.FAILED, TASK_STATUS.COMPLETED].includes(status);
 }
 
-export function isRunStatus(value) { return RUN_STATUSES.includes(value); }
 export function isRunTerminal(status) { return RUN_TERMINAL_STATUSES.includes(status); }
 export function isRunActive(status) { return RUN_ACTIVE_STATUSES.includes(status); }
-export function canCancelRun(status) { return isRunActive(status); }
 
-export function isProposalStatus(value) { return PROPOSAL_STATUSES.includes(value); }
+export function sameProposalIds(actual, expected) {
+  if (!Array.isArray(actual) || !Array.isArray(expected) || !actual.length || actual.length !== expected.length) return false;
+  const ids = new Set(expected);
+  return ids.size === expected.length && actual.every(id => ids.delete(id));
+}
+
+export function matchesPending(task, ids) {
+  return sameProposalIds(task.proposals.filter(p => p.status === PROPOSAL_STATUS.PENDING).map(p => p.id), ids);
+}
+
 export function isProposalOpen(status) { return PROPOSAL_OPEN_STATUSES.includes(status); }
 export function isProposalTerminal(status) { return PROPOSAL_TERMINAL_STATUSES.includes(status); }
-export function canTransitionProposal(from, to) { return (PROPOSAL_EDGES[from] ?? []).includes(to); }
-export function canApproveProposal(status) { return status === PROPOSAL_STATUS.PENDING; }
 export function canRejectProposal(status) { return status === PROPOSAL_STATUS.PENDING; }
 export function canReconcileProposal(status) {
   return status === PROPOSAL_STATUS.COMMITTING || status === PROPOSAL_STATUS.UNCERTAIN;
 }
-export function canWithdrawProposal(status) { return status === PROPOSAL_STATUS.PENDING; }
-export function canReopenProposalAfterDeterministicFailure(status) { return status === PROPOSAL_STATUS.COMMITTING; }
 
 // A run's ending determines the task only after taskCancel has already
 // withdrawn pending proposals. Open proposals keep a non-cancel task in review.
@@ -309,7 +274,6 @@ export function resumeTaskBlocker({ task, proposals = [], boardArchived = false,
   }
   return null;
 }
-export function canResumeTask(context) { return resumeTaskBlocker(context) === null; }
 
 export function proposalBlockerForApprove(proposal, { boardRevision, halted = false, archived = false } = {}) {
   if (!proposal || proposal.status !== PROPOSAL_STATUS.PENDING) return 'INVALID';
@@ -317,40 +281,6 @@ export function proposalBlockerForApprove(proposal, { boardRevision, halted = fa
   if (halted) return 'HALTED';
   if (boardRevision !== proposal.baseRevision) return 'STALE';
   return null;
-}
-export function canApproveProposalOnBoard(proposal, context) { return proposalBlockerForApprove(proposal, context) === null; }
-
-// Persisted process-loss normalization. Never schedules or calls a model.
-export function normalizeStatusesAfterReopen(ledger, { now = Date.now } = {}) {
-  const at = typeof now === 'function' ? now() : now;
-  if (!Number.isSafeInteger(at) || at < 0) throw Object.assign(new Error('时钟无效'), { code: 'INVALID' });
-  for (const task of ledger.tasks ?? []) {
-    let interrupted = false;
-    for (const run of task.runs ?? []) {
-      if (!isRunActive(run.status)) continue;
-      run.status = RUN_STATUS.INTERRUPTED;
-      run.error = { code: 'INTERRUPTED' };
-      run.endedAt = at;
-      interrupted = true;
-    }
-    for (const proposal of task.proposals ?? []) {
-      if (proposal.status === PROPOSAL_STATUS.COMMITTING) {
-        proposal.status = PROPOSAL_STATUS.UNCERTAIN;
-        proposal.updatedAt = at;
-      }
-    }
-    if (task.status === TASK_STATUS.RUNNING || task.status === TASK_STATUS.QUEUED) {
-      const hasOpen = (task.proposals ?? []).some(item => isProposalOpen(item.status));
-      task.status = hasOpen ? TASK_STATUS.AWAITING_REVIEW : TASK_STATUS.PAUSED;
-      task.pauseReason = 'restart';
-      delete task.activeRunId;
-      task.updatedAt = at;
-    } else if (interrupted && own(task, 'activeRunId')) {
-      delete task.activeRunId;
-      task.updatedAt = at;
-    }
-  }
-  return ledger;
 }
 
 export function buildExecutionSummaryModel(definition) {

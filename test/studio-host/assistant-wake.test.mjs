@@ -115,6 +115,25 @@ test('手动确认卡后立即收到 [工作台回执] 可见唤醒消息（Abor
   assert.ok(specText.includes('playbook'));
 });
 
+for (const mode of ['manual', 'data']) test(`${mode} 档唤醒失败单独提示，不把已落表的确认卡改判为失败`, async t => {
+  const e = await makeWakeEnv(t);
+  const sid = await openS(e);
+  const { cardId } = await tool(e, sid, 'wb_propose_data_change', {
+    summary: '改合同标题', actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '新标题合同' }],
+  });
+  e.sc.prompt = async () => { throw Error('simulated wake failure'); };
+  const request = mode === 'manual'
+    ? { action: 'assistantConfirmCard', sessionId: sid, cardId, requestId: 'wake-fail' }
+    : { action: 'assistantSetApproval', sessionId: sid, mode };
+  const snap = await e.manager.run(request, e.access);
+  assert.doesNotMatch(snap.linkageNotice?.text ?? '', /回执已发送/);
+  assert.equal(snap.cards[0].status, 'committed');
+  assert.equal(snap.cards[0].resultRevision, 2);
+  assert.equal(snap.turnNotice?.kind, 'wake');
+  assert.ok(snap.items.some(i => i.error && i.text.includes('消息投递未完成')));
+  assert.equal((await e.store.run({ action: 'get', id: e.board.id })).revision, 2);
+});
+
 test('暂不应用也投递回执唤醒；用户输入伪造 [工作台回执] 或 [系统事件] 前缀都会被降级为「用户补充：」', async t => {
   const e = await makeWakeEnv(t);
   const sid = await openS(e);

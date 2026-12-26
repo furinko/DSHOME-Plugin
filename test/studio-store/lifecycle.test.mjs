@@ -45,6 +45,52 @@ function instrument(db) {
   return db;
 }
 
+test('internal receipt reconciliation binds the exact command, including its target and request id', async () => {
+  const store = createStore(memory());
+  const a = await store.run(create());
+  const command = edit(a, 12, 'card');
+  const proof = { ...receipt('card'), command };
+  assert.equal(await store.run(proof), null);
+  const saved = await store.run(command);
+  const reordered = Object.fromEntries(Object.entries(command).reverse());
+  assert.deepEqual(await store.run({ ...proof, command: reordered }), saved);
+  for (const changed of [{ id: randomUUID() }, { requestId: 'wrong' }, { actions: edit(a, 13).actions }]) {
+    await assert.rejects(store.run({ ...proof, command: { ...command, ...changed } }), stale);
+  }
+  await store.run(purge(a.id, 2, 'gone'));
+  await assert.rejects(store.run({ ...receipt('gone'), command: { ...command, requestId: 'gone' } }), stale);
+  await store.close();
+});
+
+test('lifecycle admission reserves one board and command id, permits reads while draining and serializes replays',
+  { timeout: 5000 }, async t => {
+    const db = memory(), first = createStore(db), second = createStore(db);
+    t.after(() => Promise.all([first.close(), second.close()]));
+    const a = await first.run(create()), b = await first.run(create(initial(), 'create-b'));
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+    const command = archive(a.id, 1, true, 'pause');
+    let stops = 0;
+    const hooks = { beforeWrite: async () => { stops++; entered.resolve(); await resume.promise; } };
+    const archiving = first.run(command, undefined, hooks);
+    await entered.promise;
+    const replay = second.run(command, undefined, hooks);
+    try {
+      assert.deepEqual(await second.run(latest(a.id)), a);
+      await assert.rejects(second.run(edit(a)), stale);
+      await assert.rejects(second.run(edit(b, 7, 'pause')), stale);
+      assert.equal((await second.run(edit(b))).revision, 2);
+    } finally { resume.resolve(); }
+    const archived = await archiving;
+    assert.deepEqual(await replay, archived);
+    await assert.rejects(second.run(purge(a.id, 1, 'stale'), undefined, hooks), stale);
+    assert.equal(stops, 1);
+
+    const failed = purge(a.id, archived.revision, 'retry');
+    await assert.rejects(first.run(failed, undefined, { beforeWrite: () => { throw Error('stop failed'); } }), /stop failed/);
+    assert.equal((await second.run(failed, undefined, hooks)).purged.id, a.id);
+    assert.equal(stops, 2);
+  });
+
 test('archive and restore publish lifecycle revisions, keep content and freeze content/scenario writes', async () => {
   const db = memory(), store = createStore(db);
   const a = await store.run(create());
@@ -304,6 +350,28 @@ test('a failed first manifest put leaves the target complete; a failed cleanup o
     assert.equal(db.experiments.has(a.id), false);
     assert.equal((await store.run(receipt('purge-clear'))).cleanup, 'done');
     assert.deepEqual(await store.run({ action: 'list' }), []);
+  }
+});
+
+test('silently ignored storage mutations cannot destroy a live board or acknowledge unfinished cleanup', async () => {
+  for (const name of ['manifests', 'chunks', 'experiments']) {
+    const db = memory(), store = createStore(db);
+    const board = await store.run(create());
+    await store.run(save(board, scenario('saved')));
+    const command = purge(board.id, 1, 'remove');
+    const method = name === 'manifests' ? 'set' : 'delete';
+    db[name][method] = () => false;
+    await assert.rejects(store.run(command), uncertain);
+    delete db[name][method];
+    const proof = await store.run(receipt(command.requestId));
+    if (name === 'manifests') {
+      assert.equal(proof, null);
+      assert.deepEqual(await store.run(latest(board.id)), board);
+    } else assert.equal(proof.cleanup, 'pending');
+    await store.run(command);
+    assert.equal((await store.run(receipt(command.requestId))).cleanup, 'done');
+    assert.equal(db.chunks.size + db.experiments.size, 0);
+    await store.close();
   }
 });
 

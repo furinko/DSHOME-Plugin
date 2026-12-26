@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
 import { createAssistantManager, buildAssistantSystemPrompt, buildBoardDigest, defaultSessionTarget } from '../../src/dshome/platform/studio/host/assistant.mjs';
-import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { createHostHarness, seedBoard, taskMemory } from '../studio-execution/task-fixtures.mjs';
 import { novelDef, seedData } from './assistant-fixtures.mjs';
 
@@ -668,6 +667,12 @@ test('archived host sessions are never bound or kept bound; turn/end blocked sur
   const withNotice = manager.snapshotForTest('sess-notice');
   assert.equal(withNotice.turnNotice?.kind, 'blocked');
   assert.ok(String(withNotice.turnNotice?.text).length > 10);
+  for (const kind of ['error', 'aborted']) {
+    eventListener({ id: 'sess-notice' }, { type: 'turn/end', data: { reason: { kind } } });
+    const { turnNotice } = manager.snapshotForTest('sess-notice');
+    assert.match(turnNotice.text, /核对确认卡/);
+    assert.doesNotMatch(turnNotice.text, /未写入/);
+  }
 
   eventListener({ id: 'sess-notice' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
   assert.equal(manager.snapshotForTest('sess-notice').turnNotice, null, 'completed turn clears stale turnNotice');

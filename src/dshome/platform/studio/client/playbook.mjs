@@ -1,6 +1,6 @@
 const uid = () => `pb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
-export function normalizeStageSelected(selected) {
+function normalizeStageSelected(selected) {
   const out = {};
   if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return out;
   for (const [table, value] of Object.entries(selected)) {
@@ -13,13 +13,17 @@ export function normalizeStageSelected(selected) {
 }
 
 export function stageStateLabel(state, locale = 'zh') {
-  const zh = { idle: '未开始', queued: '排队中', no_change: '无新提案', needs_input: '缺输入', running: '运行中', needs_review: '待审批', done: '已完成', paused: '已暂停', error: '已停止' };
-  const en = { idle: 'Idle', queued: 'Queued', no_change: 'No new items', needs_input: 'Needs input', running: 'Running', needs_review: 'Review', done: 'Done', paused: 'Paused', error: 'Stopped' };
+  const zh = { idle: '未开始', queued: '排队中', no_change: '无新提案', needs_input: '缺输入', needs_reconcile: '待对账', running: '运行中', needs_review: '待审批', done: '已完成', paused: '已暂停', error: '已停止' };
+  const en = { idle: 'Idle', queued: 'Queued', no_change: 'No new items', needs_input: 'Needs input', needs_reconcile: 'Reconcile', running: 'Running', needs_review: 'Review', done: 'Done', paused: 'Paused', error: 'Stopped' };
   return (locale === 'en' ? en : zh)[state] ?? state;
 }
 
-export function resolvePanelNotice({ errMsg = '', data, dirty = false, dirtyHintText = '', staleInfo = null, focusStage = null, actionMsg = '', locale = 'zh' } = {}) {
+function resolvePanelNotice({ errMsg = '', data, dirty = false, dirtyHintText = '', staleInfo = null, focusStage = null, actionMsg = '', locale = 'zh' } = {}) {
   const t2 = (zh, en) => (locale === 'en' ? en : zh);
+  if (data?.halted) return {
+    kind: 'halted', role: 'status',
+    text: t2('本台任务已紧急停止，请到任务面板解除停止。', 'Tasks are halted. Re-enable them in the Tasks panel.'),
+  };
   if (dirty) return { kind: 'dirty', text: dirtyHintText, role: 'status' };
   if (errMsg) return { kind: 'error', text: errMsg, role: 'alert' };
   if (data?.error?.message) return { kind: 'error', text: data.error.message, role: 'status' };
@@ -32,15 +36,18 @@ export function resolvePanelNotice({ errMsg = '', data, dirty = false, dirtyHint
     };
   }
   if (focusStage) {
+    if (focusStage.transitionBlocked && focusStage.state === 'no_change') {
+      return { kind: 'needs_input', text: focusStage.transitionBlocked, role: 'status' };
+    }
     const missingLabels = (focusStage.missingInputs ?? []).map(m => m.label);
     const reason = missingLabels.length
-      ? t2('缺少必填输入：', 'Missing required inputs: ') + missingLabels.join(locale === 'en' ? ', ' : '、')
+      ? focusStage.runDisabledReason || t2('缺少必填输入：', 'Missing required inputs: ') + missingLabels.join(locale === 'en' ? ', ' : '、')
       : (focusStage.state !== 'needs_review' && focusStage.state !== 'running' ? focusStage.runDisabledReason : null);
     if (reason) return { kind: focusStage.state === 'needs_input' ? 'needs_input' : 'reason', text: reason, role: 'status' };
     if ((focusStage.stalePendingCount ?? 0) > 0 && focusStage.state !== 'needs_review') {
       return {
         kind: 'stale-pending',
-        text: t2(`有 ${focusStage.stalePendingCount} 项基于旧版本的失效提案（不阻塞运行，可直接运行本阶段生成新提案或点批准关闭）。`, `${focusStage.stalePendingCount} stale proposal(s) from older revisions (do not block running).`),
+        text: t2(`有 ${focusStage.stalePendingCount} 项基于旧版本的失效提案（不阻塞运行，可重新运行本阶段生成新提案或关闭过期提案）。`, `${focusStage.stalePendingCount} stale proposal(s) from older revisions (do not block running).`),
         role: 'status',
       };
     }
@@ -50,13 +57,13 @@ export function resolvePanelNotice({ errMsg = '', data, dirty = false, dirtyHint
   return null;
 }
 
-export function buildPanelContextText(data, focusStage, locale = 'zh') {
+function buildPanelContextText(data, focusStage, locale = 'zh') {
   const t2 = (zh, en) => (locale === 'en' ? en : zh);
   const stages = Array.isArray(data?.stages) ? data.stages : [];
   const labelOf = k => stages.find(s => s.key === k)?.label ?? k ?? '';
   const parts = [];
   if (focusStage?.inputPreview?.length) {
-    parts.push(t2('自动输入：', 'Inputs: ') + focusStage.inputPreview.map(i => `${i.label}×${i.count}`).join(' · '));
+    parts.push(t2('自动输入：', 'Inputs: ') + focusStage.inputPreview.map(i => `${i.label}×${i.count}${i.labels?.length ? `（${i.labels.join('、')}）` : ''}`).join(' · '));
   }
   if (data?.targets?.length) {
     parts.push(t2('锁定目标：', 'Targets: ') + data.targets.map(tp => `${tp.tableLabel} ${(tp.labels ?? []).join('、')}`).join('；'));
@@ -86,7 +93,7 @@ const css = `
 .wsc-pb-cell[data-stage-state=running] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=queued] .wsc-pb-meta{color:var(--ws-accent);font-weight:600}
 .wsc-pb-cell[data-stage-state=no_change] .wsc-pb-meta{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
 .wsc-pb-cell[data-stage-state=needs_review] .wsc-pb-meta{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
-.wsc-pb-cell[data-stage-state=needs_input] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=error] .wsc-pb-meta{color:var(--ws-danger)}
+.wsc-pb-cell[data-stage-state=needs_reconcile] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=needs_input] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=error] .wsc-pb-meta{color:var(--ws-danger)}
 .wsc-pb-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .wsc-pb-ctrls .wsc-btn{padding:4px 10px;min-height:30px;font-size:12px;white-space:nowrap}
 .wsc-pb-context{font-size:11px;color:var(--ws-muted);overflow-wrap:anywhere;line-height:1.5}
@@ -108,7 +115,12 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
   return function PlaybookPanel({ api, board, selected = {}, locale = 'zh', onStageFocusChange, onBoardRevisionChange, runStageRef, dirty = false }) {
     const t2 = (zh, en) => (locale === 'en' ? en : zh);
-    const [data, setData] = React.useState(null);
+    const [preview, setPreview] = React.useState(null);
+    const selection = normalizeStageSelected(selected);
+    const inputKey = JSON.stringify([board?.id, board?.revision, selection]);
+    const data = preview?.id === board?.id ? preview?.data : null;
+    const ready = preview?.inputKey === inputKey && data?.revision === board?.revision;
+    const halted = data?.halted === true;
     const [focusKey, setFocusKey] = React.useState(null);
     const [showAll, setShowAll] = React.useState(false);
     const [busy, setBusy] = React.useState('');
@@ -116,11 +128,8 @@ export function createPlaybookPanel(React, ui, options = {}) {
     const [actionMsg, setActionMsg] = React.useState('');
     const [staleInfo, setStaleInfo] = React.useState(null);
     const prevAutoStageRef = React.useRef(null);
-    const inFlightRef = React.useRef(false);
-    const aliveRef = React.useRef(true);
     const ctrlRef = React.useRef(null);
-    const busyRef = React.useRef(false);
-    busyRef.current = Boolean(busy);
+    const command = React.useRef(null);
     const dirtyRef = React.useRef(dirty);
     dirtyRef.current = Boolean(dirty);
     const revChangeRef = React.useRef(onBoardRevisionChange);
@@ -130,16 +139,12 @@ export function createPlaybookPanel(React, ui, options = {}) {
     const effectiveKey = focusKey && stages.some(s => s.key === focusKey)
       ? focusKey : (data?.activeStageKey && stages.some(s => s.key === data.activeStageKey) ? data.activeStageKey : (stages[0]?.key ?? null));
     const focusStage = stages.find(s => s.key === effectiveKey) ?? null;
-    const focusRef = React.useRef(effectiveKey);
-    focusRef.current = effectiveKey;
-    const selKey = JSON.stringify(normalizeStageSelected(selected));
-    const selRef = React.useRef(selKey);
-    selRef.current = selKey;
+    const branchFocus = focusStage?.branchTargets?.length ? effectiveKey : null;
+    const statusContext = { selected: selection, ...(effectiveKey && { focusStageKey: effectiveKey }) };
 
-    React.useEffect(() => {
-      aliveRef.current = true;
-      return () => { aliveRef.current = false; try { ctrlRef.current?.abort(); } catch {} };
-    }, []);
+    function display(result) {
+      if (typeof result?.supported === 'boolean') setPreview({ id: board.id, inputKey, data: result });
+    }
 
     React.useEffect(() => {
       const ak = data?.activeStageKey;
@@ -150,42 +155,39 @@ export function createPlaybookPanel(React, ui, options = {}) {
     }, [data?.activeStageKey]);
 
     async function loadStatus() {
-      if (!api?.studio || !board?.id || inFlightRef.current) return;
-      inFlightRef.current = true;
+      if (!api?.studio || !board?.id || command.current || ctrlRef.current) return;
+      const ctrl = new AbortController();
+      ctrlRef.current = ctrl;
       try {
-        let sel = {};
-        try { sel = JSON.parse(selRef.current || '{}'); } catch { sel = {}; }
-        const res = await api.studio({
-          action: 'playbookStatus', id: board.id,
-          ...(focusRef.current ? { focusStageKey: focusRef.current } : {}),
-          selected: sel,
-        });
-        if (!aliveRef.current) return;
-        if (res && typeof res.supported === 'boolean') {
-          setData(res);
-          if (!dirtyRef.current && Number.isSafeInteger(res?.revision) && res.revision !== board?.revision) revChangeRef.current?.(res.revision);
-        }
+        const res = await api.studio({ action: 'playbookStatus', id: board.id, ...statusContext }, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        display(res);
+        if (!dirtyRef.current && Number.isSafeInteger(res?.revision) && res.revision !== board.revision) revChangeRef.current?.(res.revision);
       } catch (err) {
-        if (aliveRef.current && err?.name !== 'AbortError') setErrMsg(String(err?.message || ''));
+        if (!ctrl.signal.aborted && err?.name !== 'AbortError') setErrMsg(String(err?.message || ''));
       } finally {
-        inFlightRef.current = false;
+        if (ctrlRef.current === ctrl) ctrlRef.current = null;
       }
     }
     const loadRef = React.useRef(loadStatus);
     loadRef.current = loadStatus;
 
     React.useEffect(() => {
-      setData(null);
+      setBusy('');
+      setFocusKey(null);
       setErrMsg('');
       setActionMsg('');
       setStaleInfo(null);
       prevAutoStageRef.current = null;
-      void loadRef.current();
-      const timer = setInterval(() => { void loadRef.current(); }, pollMs);
-      return () => clearInterval(timer);
-    }, [board?.id, pollMs]);
+      return () => { command.current = null; };
+    }, [board?.id]);
 
-    React.useEffect(() => { void loadRef.current(); }, [board?.revision]);
+    React.useEffect(() => {
+      if (command.current) command.current.refresh = true;
+      else void loadRef.current();
+      const timer = setInterval(() => { void loadRef.current(); }, pollMs);
+      return () => { clearInterval(timer); ctrlRef.current?.abort(); ctrlRef.current = null; };
+    }, [inputKey, branchFocus, pollMs]);
 
     const filterKeys = !showAll && focusStage?.views?.length ? focusStage.views : null;
     const viewsSig = JSON.stringify(focusStage?.views ?? []);
@@ -199,68 +201,86 @@ export function createPlaybookPanel(React, ui, options = {}) {
         showAll,
         emptyActionForView: view => (view && focusStage.outputTable && view.table === focusStage.outputTable) ? {
           label: t2('▶ 运行本阶段生成', '▶ Run stage to generate'),
-          disabled: busyRef.current || dirtyRef.current || !focusStage.canRun,
+          disabled: !!command.current || !ready || halted || dirtyRef.current || data.pipelineActive || !focusStage.canRun,
           onClick: () => { void runStageRef?.current?.(focusStage.key, 'step'); },
         } : null,
       });
-    }, [data?.supported, focusStage?.key, focusStage?.state, focusStage?.canRun, focusStage?.outputTable, showAll, viewsSig, busy, locale, dirty]);
+    }, [ready, halted, data?.pipelineActive, data?.supported, focusStage?.key, focusStage?.state, focusStage?.canRun, focusStage?.outputTable, showAll, viewsSig, busy, locale, dirty]);
 
     React.useEffect(() => () => { onStageFocusChange?.(null); }, [board?.id]);
 
-    async function invoke(tag, req, boardChanged = true) {
-      if (busyRef.current || !board?.id) return null;
-      busyRef.current = true;
+    async function invoke(tag, req) {
+      if (!board?.id || (command.current && !(tag === 'stop' && command.current.tag === 'run'))) return;
+      if (req.enabled && (dirtyRef.current || halted)) return;
+      // A response issued before this command may have the very same board revision.
+      ctrlRef.current?.abort();
+      ctrlRef.current = null;
+      const ticket = { tag, refresh: false };
+      command.current = ticket;
       setBusy(tag);
       setErrMsg('');
       try {
-        const res = await api.studio(req);
-        if (!aliveRef.current) return res;
-        if (res && typeof res.supported === 'boolean') setData(res);
+        const control = tag === 'autoApprove' || tag === 'stop';
+        const res = await api.studio(control ? { ...req, ...statusContext } : req);
+        if (command.current !== ticket) return;
+        display(res);
         const la = res?.lastAction;
-        if (la?.outcome === 'stale_closed') setStaleInfo({ message: String(la.message || la.next?.message || ''), stageKey: focusRef.current });
+        if (la?.outcome === 'stale_closed') setStaleInfo({
+          message: String(la.message || la.next?.message || ''), stageKey: req.stageKey, taskId: req.taskId, inputKey,
+        });
         else setStaleInfo(null);
         if (la?.next?.message) setActionMsg(String(la.next.message));
         else if (la?.message && la.outcome !== 'started') setActionMsg(String(la.message));
         else setActionMsg('');
-        if (boardChanged) onBoardRevisionChange?.(Number.isSafeInteger(res?.revision) ? res.revision : board.revision);
+        revChangeRef.current?.(Number.isSafeInteger(res?.revision) ? res.revision : board.revision);
         return res;
       } catch (err) {
-        if (aliveRef.current) setErrMsg(String(err?.publicMessage || err?.message || t2('操作未完成', 'Action failed')));
+        if (command.current === ticket) setErrMsg(String(err?.publicMessage || err?.message || t2('操作未完成', 'Action failed')));
         return null;
       } finally {
-        busyRef.current = false;
-        if (aliveRef.current) setBusy('');
+        if (command.current === ticket) {
+          command.current = null;
+          setBusy('');
+          if (ticket.refresh) void loadRef.current();
+        }
       }
     }
 
     async function triggerRun(stageKey, mode) {
-      if (!board || dirtyRef.current) return;
-      let sel = {};
-      try { sel = JSON.parse(selRef.current || '{}'); } catch { sel = {}; }
+      if (!ready || halted || data.pipelineActive || dirtyRef.current) return;
       await invoke('run', {
-        action: 'playbookRun', id: board.id, stageKey, mode, consent: true, requestId: uid(), selected: sel,
+        action: 'playbookRun', id: board.id, expectedRevision: board.revision, stageKey, mode, consent: true, requestId: uid(), selected: selection,
       });
     }
     if (runStageRef) runStageRef.current = (stageKey, mode = 'step') => triggerRun(stageKey || focusStage?.key, mode);
 
     async function decideStage(opts) {
-      if (!focusStage || (dirtyRef.current && opts?.decision === 'approve')) return;
-      let sel = {};
-      try { sel = JSON.parse(selRef.current || '{}'); } catch { sel = {}; }
+      if (!focusStage || reviewDisabled || ((dirtyRef.current || halted) && opts.decision === 'approve')) return;
+      if (!opts.proposalId && batchDisabled) return;
       await invoke('decide', {
-        action: 'playbookDecide', id: board.id, stageKey: focusStage.key, requestId: uid(), selected: sel, ...opts,
+        action: 'playbookDecide', id: board.id, expectedRevision: data.revision, stageKey: focusStage.key,
+        taskId: focusStage.taskId, requestId: uid(), selected: selection, ...opts,
+        ...(!opts.proposalId && { proposalIds: focusStage.pendingItems.map(item => item.proposalId) }),
       });
     }
 
     if (!data || data.supported !== true) return null;
 
     const dirtyHintText = t2('请先保存或还原未保存修改后再运行或批准阶段提案：阶段任务只读取已保存的工作台数据，当前标签未保存的改动不会传给模型。', 'Save or revert unsaved edits before running stages or approving proposals: tasks read saved board data.');
-    const anyRunning = stages.some(s => s.state === 'running');
+    const anyRunning = stages.some(s => s.state === 'running' || s.state === 'queued');
     const busyNow = Boolean(busy);
-    const autoDisabled = dirty || busyNow || data.pipelineActive || (!focusStage?.canRun && focusStage?.state !== 'needs_review');
+    const runDisabled = !ready || dirty || halted || busyNow || anyRunning || data.pipelineActive || !focusStage?.canRun;
+    const pending = focusStage?.pendingItems ?? [];
+    const stale = focusStage?.stalePendingCount ?? 0;
+    const reviewDisabled = !ready || busyNow || data.pipelineActive || focusStage?.state === 'needs_reconcile';
+    const needsChoice = pending.length - stale > 1;
+    const approveDisabled = reviewDisabled || dirty || halted;
+    const batchDisabled = approveDisabled || focusStage?.state !== 'needs_review' || needsChoice
+      || !pending.length || pending.length !== focusStage?.pendingProposals;
     const loopPause = data.loopPause ?? null;
-    const noChangeNextKey = focusStage?.resolvedNextKey ?? focusStage?.nextKey ?? null;
-    const notice = resolvePanelNotice({ errMsg, data, dirty, dirtyHintText, staleInfo, focusStage, actionMsg, locale });
+    const noChangeNextKey = focusStage?.resolvedNextKey;
+    const staleHere = staleInfo?.inputKey === inputKey && staleInfo.stageKey === effectiveKey && staleInfo.taskId === focusStage?.taskId;
+    const notice = resolvePanelNotice({ errMsg, data, dirty, dirtyHintText, staleInfo: staleHere ? staleInfo : null, focusStage, actionMsg, locale });
     const contextText = buildPanelContextText(data, focusStage, locale);
 
     return h('section', { className: 'wsc-pb', 'data-playbook-panel': 'true', 'aria-label': t2('阶段流程', 'Stage flow') },
@@ -273,9 +293,9 @@ export function createPlaybookPanel(React, ui, options = {}) {
           data.pipelineActive ? t2('托管推进中…', 'Auto pipeline running…') : data.mode === 'auto' ? t2('托管待命', 'Auto ready') : t2('手动步进', 'Manual step')),
         btn(data.autoApprove ? t2('自动批准提案：开', 'Auto-approve: on') : t2('自动批准提案：关', 'Auto-approve: off'),
           () => { void invoke('autoApprove', { action: 'playbookAutoApprove', id: board.id, enabled: !data.autoApprove, requestId: uid() }); },
-          busyNow, data.autoApprove ? 'primary' : '', {
+          busyNow || ((dirty || halted) && !data.autoApprove), data.autoApprove ? 'primary' : '', {
             'data-playbook-auto-approve': 'true', 'aria-pressed': Boolean(data.autoApprove),
-            title: t2('开启后自动批准本台全部受控任务的 CRUD 提案并关闭旧版本失效提案（不自动跳下一阶段；托管推进仍会自动接力）。', 'Auto-approve CRUD proposals from all controlled tasks on this board once runs settle.'),
+            title: t2('自动处理本台受控任务已结束的提案。关闭过期项，只落表一份当前版本的增改提案，有多份时暂停等你选择。不会自动跳到下一阶段。', 'Close stale proposals and apply a single current proposal from settled tasks. Multiple choices require manual review. Does not advance stages.'),
           }),
         h('span', { style: { flex: '1' } }),
         focusStage && focusStage.views?.length > 0
@@ -308,19 +328,19 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
       focusStage ? h('div', { className: 'wsc-pb-ctrls' },
         btn(t2('▶ 运行本阶段', '▶ Run stage'), () => { void triggerRun(focusStage.key, 'step'); },
-          busyNow || dirty || !focusStage.canRun, focusStage.state !== 'needs_review' ? 'primary' : '', {
+          runDisabled, focusStage.state !== 'needs_review' ? 'primary' : '', {
             'data-playbook-run-stage': focusStage.key, title: focusStage.runDisabledReason || t2('手动步进：只运行本阶段，提案待你批准', 'Run this stage once; proposals await your approval'),
           }),
         btn(t2('⚡ 托管推进', '⚡ Auto pipeline'), () => { void triggerRun(focusStage.key, 'auto'); },
-          autoDisabled, '', {
+          runDisabled, '', {
             'data-playbook-run-auto': focusStage.key,
             title: t2('自动批准受控任务 CRUD 提案并按阶段流程接力推进；遇版本冲突或失败即停并切回手动', 'Auto-approves CRUD task proposals and chains stages; stops on conflict or failure'),
           }),
         focusStage.state === 'no_change' && noChangeNextKey
-          ? btn(t2('▶ 继续下一阶段', '▶ Next stage'), () => { void triggerRun(noChangeNextKey, 'step'); }, busyNow || dirty, 'primary', { 'data-playbook-next-stage': noChangeNextKey })
+          ? btn(t2('▶ 继续下一阶段', '▶ Next stage'), () => { void triggerRun(noChangeNextKey, 'step'); }, runDisabled, 'primary', { 'data-playbook-next-stage': noChangeNextKey })
           : null,
         btn(t2('■ 停止', '■ Stop'), () => { void invoke('stop', { action: 'playbookStop', id: board.id, requestId: uid() }); },
-          busyNow || (!data.pipelineActive && !anyRunning), 'danger', { 'data-playbook-stop': 'true' })) : null,
+          busy !== 'run' && (busyNow || (!data.pipelineActive && !anyRunning)), 'danger', { 'data-playbook-stop': 'true' })) : null,
 
       contextText ? h('div', { className: 'wsc-pb-context', 'data-playbook-context': 'true' }, contextText) : null,
 
@@ -332,7 +352,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
         notice.actions === 'stale'
           ? h('div', { className: 'wsc-pb-ctrls' },
               btn(t2('▶ 按最新版本重新生成本阶段', '▶ Re-run stage on latest version'),
-                () => { setStaleInfo(null); void triggerRun(focusStage?.key ?? staleInfo.stageKey, 'step'); }, busyNow || dirty || !focusStage?.canRun, 'primary', { 'data-playbook-stale-rerun': 'true' }),
+                () => { setStaleInfo(null); void triggerRun(staleInfo.stageKey, 'step'); }, runDisabled, 'primary', { 'data-playbook-stale-rerun': 'true' }),
               btn(t2('知道了', 'Got it'), () => setStaleInfo(null), false, 'plain', { 'data-playbook-stale-dismiss': 'true' }))
           : null,
         notice.actions === 'loop'
@@ -344,22 +364,27 @@ export function createPlaybookPanel(React, ui, options = {}) {
           : null,
       ) : null,
 
-      focusStage && (focusStage.state === 'needs_review' || focusStage.pendingItems?.length > 0)
+      focusStage && (focusStage.state === 'needs_review' || pending.length > 0)
         ? h('div', { className: 'wsc-pb-props', 'data-playbook-proposals': 'true' },
-            ...(focusStage.pendingItems ?? []).slice(0, 5).map(p => h('div', { key: p.proposalId, className: 'wsc-pb-prop', 'data-playbook-prop': p.proposalId },
+            ...pending.map(p => h('div', { key: p.proposalId, className: 'wsc-pb-prop', 'data-playbook-prop': p.proposalId },
               h('span', { className: 'wsc-pb-prop-sum' }, p.summary || p.proposalId),
               h('span', { className: 'wsc-pb-info' },
                 t2(`增${p.creates} 改${p.updates}`, `+${p.creates} ~${p.updates}`)),
-              btn(t2('批准', 'Approve'), () => { void decideStage({ proposalId: p.proposalId, decision: 'approve', continueNext: false }); },
-                busyNow || dirty, 'primary', { 'data-playbook-prop-approve': p.proposalId }),
+              btn(p.baseRevision < data.revision ? t2('关闭过期提案', 'Close stale proposal') : t2('批准', 'Approve'),
+                () => { void decideStage({ proposalId: p.proposalId, decision: 'approve', continueNext: false }); },
+                approveDisabled, 'primary', { 'data-playbook-prop-approve': p.proposalId }),
               btn(t2('驳回', 'Reject'), () => { void decideStage({ proposalId: p.proposalId, decision: 'reject', continueNext: false }); },
-                busyNow, 'plain', { 'data-playbook-prop-reject': p.proposalId }))),
+                reviewDisabled, 'plain', { 'data-playbook-prop-reject': p.proposalId }))),
             h('div', { className: 'wsc-pb-batch' },
+              h('span', { className: 'wsc-pb-info', 'data-playbook-batch-plan': true },
+                needsChoice ? t2('多份提案基于同一版本，请逐项核对并选择一份。', 'Choose one proposal for this revision.')
+                  : t2(`批量将落表 ${pending.length - stale} 项，关闭 ${stale} 项过期提案`,
+                    `Batch will apply ${pending.length - stale} and close ${stale} stale proposals.`)),
               btn(t2('仅批准落表', 'Approve only'), () => { void decideStage({ decision: 'approve', continueNext: false }); },
-                busyNow || dirty || focusStage.state !== 'needs_review', '', { 'data-playbook-approve-only': 'true' }),
+                batchDisabled, '', { 'data-playbook-approve-only': 'true' }),
               btn((focusStage.nextKey || focusStage.branchTargets?.length) ? t2('批准并继续下一阶段', 'Approve & next stage') : t2('批准并完成', 'Approve & finish'),
                 () => { void decideStage({ decision: 'approve', continueNext: true }); },
-                busyNow || dirty || focusStage.state !== 'needs_review', 'primary', { 'data-playbook-approve-next': 'true' })))
+                batchDisabled, 'primary', { 'data-playbook-approve-next': 'true' })))
         : null,
 
       data.isFallback ? h('div', { className: 'wsc-pb-context' },

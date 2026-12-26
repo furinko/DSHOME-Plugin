@@ -2,13 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createBoardLedger, validateBoardLedger, openBoardLedger, trimLedgerForCapacity, estimateLedgerBytes,
-  upsertTask, addReceipt, setLedgerHalted, normalizeLedgerOnOpen, countOpenProposals,
-  validateTask, validateRunForTask, validateProposalForTask, validatePlan, usageSummary, emptyUsageSummary,
+  addReceipt, setLedgerHalted, normalizeLedgerOnOpen, countOpenProposals,
+  validateTask, validateProposalForTask, validatePlan, usageSummary, emptyUsageSummary,
 } from '../../src/dshome/platform/studio/execution/ledger.mjs';
-import { BOARD_ID, NOW, makeTask, makeRun, makeProposal, terminalTask, usageSummary0 } from './fixtures.mjs';
+import { BOARD_ID, NOW, makeTask, makeRun, makeProposal, terminalTask } from './fixtures.mjs';
 import { EXECUTION_LIMITS } from '../../src/dshome/platform/studio/execution/contract.mjs';
-import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
-import { sampleDefinition } from './fixtures.mjs';
 
 const clone = value => structuredClone(value);
 const digest = n => (n % 16).toString(16).repeat(64);
@@ -24,16 +22,13 @@ test('ledger shapes validate and default empty ledger is pure JSON', () => {
   const task = makeTask({ plan: { updatedAt: 1000, items: [{ title: '读合同', status: 'done' }, { title: '写草稿', status: 'in_progress' }] } });
   assert.doesNotThrow(() => validateTask(task));
   validatePlan(task.plan);
-  const withTask = upsertTask(ledger, task);
-  assert.equal(withTask.tasks.length, 1);
-  assert.deepEqual(ledger.tasks, [], 'upsert must not mutate the input ledger');
-  assert.equal(withTask.tasks[0].id, task.id);
-  const running = withTask.tasks[0].runs[0];
-  assert.equal(running.status, 'running');
-  assert.throws(() => validateRunForTask({ ...running, status: 'completed' }, task.id), { code: 'INVALID' });
+  const withTask = validateBoardLedger({ ...ledger, tasks: [task] });
+  assert.equal(withTask.tasks[0].activeRunId, task.runs[0].id);
+  assert.equal(task.activeRunId, undefined, 'normalizing the validated copy leaves the source unchanged');
+  const ended = { ...task.runs[0], status: 'completed' };
+  assert.throws(() => validateTask({ ...task, status: 'completed', runs: [ended] }), { code: 'INVALID' });
   const terminal = terminalRun(task.id, 2);
-  assert.doesNotThrow(() => validateRunForTask(terminal, task.id));
-  assert.equal(validateRunForTask(terminal, task.id).id, terminal.id);
+  assert.deepEqual(validateTask({ ...task, status: 'completed', runs: [terminal] }).runs, [terminal]);
   const proposal = makeProposal(task);
   assert.doesNotThrow(() => validateProposalForTask(proposal, task));
   assert.deepEqual(usageSummary([]), emptyUsageSummary());
@@ -300,16 +295,8 @@ test('capacity helper estimates UTF-8 JSON bytes and rejects CAPACITY instead of
   assert.throws(() => trimLedgerForCapacity(full, { maxBytes: estimateLedgerBytes(full) - 1 }), { code: 'CAPACITY' });
 });
 
-test('upsertTask enforces active limits and stores validated copies; halt toggles are explicit', () => {
+test('halt toggles preserve the original ledger', () => {
   const ledger = createBoardLedger({ boardId: BOARD_ID });
-  let next = ledger;
-  for (let i = 0; i < 8; i++) next = upsertTask(next, makeTask({ id: `active-${i}`, status: 'paused', runs: [] }));
-  assert.equal(next.tasks.length, 8);
-  assert.throws(() => upsertTask(next, makeTask({ id: 'active-8', status: 'paused', runs: [] })), { code: 'CAPACITY' });
-  assert.equal(next.tasks.length, 8);
-  const replaced = upsertTask(next, makeTask({ id: 'active-0', status: 'paused', runs: [], revision: 3, title: '改名' }));
-  assert.equal(replaced.tasks.find(task => task.id === 'active-0').title, '改名');
-  assert.equal(next.tasks.find(task => task.id === 'active-0').title, '合成任务');
   const halted = setLedgerHalted(ledger, true, { now: () => NOW });
   assert.equal(halted.halted, true);
   assert.equal(halted.haltedAt, NOW);
@@ -322,17 +309,19 @@ test('upsertTask enforces active limits and stores validated copies; halt toggle
 test('reopen normalization interrupts active runs, normalizes committing to uncertain, and never writes input', () => {
   const ledger = createBoardLedger({ boardId: BOARD_ID });
   const task = makeTask({ id: 'crash-task', status: 'running', activeRunId: 'run-1' });
-  task.runs = [makeRun({ id: 'run-1', taskId: task.id, status: 'running' }),
-    makeRun({ id: 'queued-run', taskId: task.id, attempt: 2, status: 'queued', startedAt: undefined })];
-  // A valid ledger cannot hold two active runs, so keep the queued one only in a separate case.
-  task.runs = [task.runs[0]];
+  task.runs = [makeRun({
+    id: 'run-1', taskId: task.id, status: 'running', calls: 1,
+    steps: [{ turn: 1, step: 1, startedAt: 1000, status: 'running', toolCalls: [
+      { callId: 'c1', name: 'board_query', status: 'running', startedAt: 1001 },
+    ] }],
+  })];
   task.proposals = [makeProposal(task, 'p-commit', {
     status: 'committing', runId: 'run-1',
     commit: { requestId: 'tc_p-commit', payloadDigest: 'c'.repeat(64), startedAt: 990 },
   }), makeProposal(task, 'p-pending', { createdAt: 1001, updatedAt: 1001 })];
   const raw = { ...ledger, tasks: [task] };
   const before = JSON.stringify(raw);
-  const normalized = normalizeLedgerOnOpen(raw, { now: () => NOW });
+  const { ledger: normalized } = normalizeLedgerOnOpen(raw, { now: () => NOW });
   assert.equal(JSON.stringify(raw), before, 'stored raw bytes are untouched');
   const reopened = normalized.tasks[0];
   assert.equal(reopened.status, 'awaiting_review');
@@ -342,8 +331,15 @@ test('reopen normalization interrupts active runs, normalizes committing to unce
   assert.equal(reopened.runs[0].status, 'interrupted');
   assert.equal(reopened.runs[0].endedAt, NOW);
   assert.deepEqual(reopened.runs[0].error, { code: 'INTERRUPTED' });
+  const step = reopened.runs[0].steps[0];
+  assert.equal(step.status, 'cancelled');
+  assert.equal(step.endedAt, NOW);
+  assert.equal(step.toolCalls[0].status, 'cancelled');
+  assert.equal(step.toolCalls[0].code, 'INTERRUPTED');
+  assert.equal(normalizeLedgerOnOpen(normalized).changed, false);
   const commit = reopened.proposals.find(item => item.id === 'p-commit');
   assert.equal(commit.status, 'uncertain');
+  assert.deepEqual(commit.error, { code: 'UNCERTAIN' });
   assert.equal(commit.updatedAt, NOW);
   assert.equal(reopened.proposals.find(item => item.id === 'p-pending').status, 'pending');
   assert.doesNotThrow(() => validateBoardLedger(normalized));
@@ -351,7 +347,10 @@ test('reopen normalization interrupts active runs, normalizes committing to unce
   const queuedRun = makeRun({ id: 'run-q', taskId: 'queued-task', status: 'queued' });
   delete queuedRun.startedAt;
   const queueTask = makeTask({ id: 'queued-task', status: 'queued', activeRunId: 'run-q', runs: [queuedRun] });
-  const queued = normalizeLedgerOnOpen({ ...ledger, tasks: [queueTask] }, { now: () => NOW + 5 });
+  const live = normalizeLedgerOnOpen({ ...ledger, tasks: [queueTask] }, { isLive: id => id === 'run-q' });
+  assert.equal(live.changed, false);
+  assert.equal(live.ledger.tasks[0].status, 'queued');
+  const { ledger: queued } = normalizeLedgerOnOpen({ ...ledger, tasks: [queueTask] }, { now: () => NOW + 5 });
   assert.equal(queued.tasks[0].status, 'paused');
   assert.equal(queued.tasks[0].runs[0].status, 'interrupted');
   assert.equal(queued.tasks[0].runs[0].endedAt, NOW + 5);
@@ -363,7 +362,7 @@ test('reopen normalization interrupts active runs, normalizes committing to unce
     status: 'committing', runId: 'run-done',
     commit: { requestId: 'tc_p-c', payloadDigest: 'd'.repeat(64) },
   })];
-  const review = normalizeLedgerOnOpen({ ...ledger, tasks: [reviewTask] }, { now: () => NOW });
+  const { ledger: review } = normalizeLedgerOnOpen({ ...ledger, tasks: [reviewTask] }, { now: () => NOW });
   assert.equal(review.tasks[0].status, 'awaiting_review');
   assert.equal(review.tasks[0].runs[0].status, 'completed');
   assert.equal(review.tasks[0].proposals[0].status, 'uncertain');

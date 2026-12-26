@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  sampleDefinition, boardA, boardB, taskMemory, createKernelHarness, seedBoard, until, waitTask,
-  scriptRunner, waitingRunner, startRequest, restockRequest, waitAbort,
+  sampleDefinition, boardB, taskMemory, createKernelHarness, seedBoard, until, waitTask, scriptRunner,
+  waitingRunner, startRequest, restockRequest, waitAbort,
 } from './task-fixtures.mjs';
 import { createModelBudget } from '../../src/dshome/platform/studio/engine/budget.mjs';
 import { createTaskKernel } from '../../src/dshome/platform/studio/execution/kernel.mjs';
 import { createTaskStorage } from '../../src/dshome/platform/studio/execution/storage.mjs';
+import { makeDraftBlob } from '../../src/dshome/platform/studio/execution/drafts.mjs';
 import { createBoardLedger } from '../../src/dshome/platform/studio/execution/ledger.mjs';
 import { makeTask, makeRun, makeProposal } from './fixtures.mjs';
 
@@ -215,13 +216,7 @@ test('cancel aborts active run, withdraws pending proposals, leaves drafts/histo
 });
 
 test('cancelling an awaiting_review task withdraws pending proposals without touching a completed run', async t => {
-  const runner = scriptRunner(async ({ call }) => {
-    const staged = await call('proposal_stage', {
-      summary: '待取消', operations: [{ op: 'update', table: 'contracts', id: 'c1', field: 'risk_level', value: '中' }],
-    });
-    assert.equal(staged.ok, true);
-    return '已提交待审';
-  });
+  const runner = pendingRunner();
   const h = await createKernelHarness(t, { runTask: runner });
   const started = await h.run(startRequest(h.board.id, 1, { requestId: 'cr-1' }));
   const waiting = await waitTask(h, h.board.id, started.task.id);
@@ -640,4 +635,219 @@ test('route revocation and adapter limit failures stop before tools/retries with
   assert.equal(done.task.runs[0].error.code, 'LIMIT');
   assert.equal(done.task.runs[0].steps[0].status, 'failed');
   assert.equal((await h2.store.run({ action: 'get', id: h2.board.id })).revision, 1);
+});
+
+function pendingRunner() {
+  return scriptRunner(async ({ call }) => {
+    const staged = await call('proposal_stage', {
+      summary: '待取消', operations: [{ op: 'update', table: 'contracts', id: 'c1', field: 'risk_level', value: '中' }],
+    });
+    assert.equal(staged.ok, true);
+    return '已提交待审';
+  });
+}
+
+test('停止命令命中自然结束的轮次，不撤回待审提案，也不能跨轮次生效', async t => {
+  const h = await createKernelHarness(t, { runTask: pendingRunner() });
+  const { id } = h.board;
+  const { task } = await h.run(startRequest(id, 1));
+  const { task: pending } = await waitTask(h, id, task.id);
+  const stop = { action: 'taskCancel', id, taskId: task.id, expectedRunId: task.currentRunId, requestId: 'stop' };
+  assert.deepEqual((await h.run(stop)).task, pending);
+  await h.run({ action: 'taskDecide', id, expectedRevision: 1, proposalId: pending.proposals[0].id, requestId: 'reject', decision: 'reject' });
+  const resumed = await h.run({ action: 'taskResume', id, expectedRevision: 1, taskId: task.id, requestId: 'resume' });
+  assert.notEqual(resumed.task.currentRunId, task.currentRunId);
+  await assert.rejects(h.run(stop), { code: 'STALE' });
+  assert.equal((await waitTask(h, id, task.id)).task.status, 'awaiting_review');
+});
+
+test('台账或草稿写入无报错却未持久化时，存储层拒绝确认', async t => {
+  const facility = taskMemory({ beforePut(_name, _table, _id, _value, records) { records.set = () => {}; } });
+  const storage = createTaskStorage(facility);
+  t.after(() => storage.close());
+  const ledger = createBoardLedger({ boardId: 'missing-write' });
+  await assert.rejects(storage.writeLedger(ledger), { code: 'UNCERTAIN' });
+  assert.equal(await storage.readLedger(ledger.boardId), null);
+  const draft = makeDraftBlob('内容', { kind: 'text', title: '草稿', createdAt: 1 });
+  await assert.rejects(storage.putBlob(draft.sha256, draft), { code: 'UNCERTAIN' });
+  assert.equal(await storage.getBlob(draft.sha256), null);
+});
+
+test('续跑实际传给适配器的调用上限不得超过任务剩余额度，耗尽后拒绝再次排队', async t => {
+  const limits = [];
+  const h = await createKernelHarness(t, { runTask: scriptRunner(async ({ options, call }) => {
+    limits.push(options.maxCalls);
+    assert.equal((await call('board_describe')).ok, true);
+    return 'done';
+  }) });
+  const id = h.board.id;
+  const ledger = createBoardLedger({ boardId: id });
+  const runs = [32, 32, 31].map((calls, i) => makeRun({
+    id: 'r' + i, attempt: i + 1, calls, endedAt: 1001, status: 'completed',
+  }));
+  const task = makeTask({ boardId: id, status: 'completed', runs, inputs: [{ key: 'contract', table: 'contracts', rowIds: ['c1'] }] });
+  ledger.tasks.push(task);
+  const storage = createTaskStorage(h.facility);
+  await storage.writeLedger(ledger);
+  await storage.close();
+  const resume = requestId => h.run({ action: 'taskResume', id, taskId: task.id, requestId, expectedRevision: 1 });
+  await resume('last-call');
+  const done = await waitTask(h, id, task.id);
+  assert.equal(done.task.status, 'completed');
+  assert.deepEqual(limits, [1]);
+  assert.equal(done.task.runs.at(-1).maxCalls, 1);
+  await assert.rejects(resume('over'), { code: 'OVER_BUDGET' });
+  assert.equal(limits.length, 1);
+});
+
+test('完成八次后重复提交最后一次续跑返回原回执，新请求不占用第九次模型调用', async t => {
+  let calls = 0;
+  const h = await createKernelHarness(t, { runTask: scriptRunner(async () => { calls++; return 'done'; }) });
+  const { id } = h.board;
+  const { task } = await h.run(startRequest(id, 1));
+  const resume = requestId => h.run({ action: 'taskResume', id, taskId: task.id, requestId, expectedRevision: 1 });
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    if (attempt > 1) await resume('resume-' + attempt);
+    const done = await waitTask(h, id, task.id);
+    assert.equal(done.task.runs.length, attempt);
+  }
+  assert.equal((await resume('resume-8')).replayed, true);
+  await assert.rejects(resume('resume-9'), { code: 'OVER_BUDGET' });
+  assert.equal(calls, 8);
+});
+
+test('第九个未结束任务不会入账，既有任务不被替换', async t => {
+  const h = await createKernelHarness(t, { runTask: waitingRunner() });
+  const { id } = h.board;
+  const ids = [];
+  for (let n = 0; n < 8; n++) {
+    const { task } = await h.run(startRequest(id, 1, { requestId: 'start-' + n }));
+    await h.run({ action: 'taskPause', id, taskId: task.id, requestId: 'pause-' + n });
+    ids.push(task.id);
+  }
+  await assert.rejects(h.run(startRequest(id, 1, { requestId: 'extra' })), { code: 'CAPACITY' });
+  assert.deepEqual((await h.run({ action: 'taskList', id })).tasks.map(t => t.id), ids);
+});
+
+test('空台的解除停止也有回执，迟到的重放不能解除后来的紧急停止', async t => {
+  const h = await createKernelHarness(t);
+  const { id } = h.board;
+  const enable = () => h.run({ action: 'taskEnable', id, requestId: 'enable-empty' });
+  assert.equal((await enable()).halted, false);
+  await h.run({ action: 'taskStopAll', id, requestId: 'hold' });
+  const replay = await enable();
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.halted, true);
+  await assert.rejects(h.run(startRequest(id, 1)), { code: 'CANCELLED' });
+});
+
+test('紧急停止等待旧任务退出期间已重新启用，迟到的停止应答报告当前状态', async t => {
+  const entered = Promise.withResolvers(), stopping = Promise.withResolvers(), release = Promise.withResolvers();
+  const h = await createKernelHarness(t, { runTask: async (_ctx, { signal }) => {
+    signal.addEventListener('abort', () => stopping.resolve(), { once: true });
+    entered.resolve();
+    await release.promise;
+    return 'stopped';
+  } });
+  const { id } = h.board;
+  await h.run(startRequest(id, 1));
+  await entered.promise;
+  const result = h.run({ action: 'taskStopAll', id, requestId: 'hold' });
+  await stopping.promise;
+  try { await h.run({ action: 'taskEnable', id, requestId: 'resume' }); }
+  finally { release.resolve(); }
+  const stopped = await result;
+  assert.equal(stopped.halted, false);
+  assert.equal(Object.hasOwn(stopped, 'haltedAt'), false);
+});
+
+test('紧急停止的台账写入丢失应答，仍会中止在途模型，重放可核对停止状态', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const h = await createKernelHarness(t, { runTask: async (_ctx, { signal }) => {
+    entered.resolve(signal);
+    await release.promise;
+    return 'stopped';
+  } });
+  const { id } = h.board;
+  const { task } = await h.run(startRequest(id, 1));
+  const signal = await entered.promise;
+  h.facility.hooks.afterPut = (_domain, table, _id, value) => {
+    if (table === 'ledgers' && value.halted) {
+      delete h.facility.hooks.afterPut;
+      throw Object.assign(new Error(), { code: 'unknown-state' });
+    }
+  };
+  const request = { action: 'taskStopAll', id, requestId: 'lost-stop' };
+  try {
+    await assert.rejects(h.run(request), { code: 'UNCERTAIN' });
+    assert.equal(signal.aborted, true);
+  } finally { release.resolve(); }
+  const replay = await h.run(request);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.halted, true);
+  assert.equal((await waitTask(h, id, task.id)).task.pauseReason, 'stop-all');
+});
+
+test('暂停写入已生效但应答丢失，旧请求重放不能暂停后来恢复的新一轮', async t => {
+  const signals = [];
+  const h = await createKernelHarness(t, { runTask: waitingRunner(({ signal }) => signals.push(signal)) });
+  const { id } = h.board;
+  const { task } = await h.run(startRequest(id, 1));
+  await until(() => signals.length, n => n === 1);
+  h.facility.hooks.afterPut = (_domain, table, _id, value) => {
+    if (table === 'ledgers' && value.tasks[0].status === 'paused') {
+      delete h.facility.hooks.afterPut;
+      throw Object.assign(new Error(), { code: 'unknown-state' });
+    }
+  };
+  const pause = { action: 'taskPause', id, taskId: task.id, requestId: 'pause' };
+  await assert.rejects(h.run(pause), { code: 'UNCERTAIN' });
+  await h.run({ action: 'taskResume', id, taskId: task.id, expectedRevision: 1, requestId: 'resume' });
+  await until(() => signals.length, n => n === 2);
+  const replay = await h.run(pause);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.task.status, 'running');
+  assert.equal(signals[1].aborted, false);
+});
+
+test('暂停与取消相撞，只确认实际执行的操作', async t => {
+  const entered = Promise.withResolvers(), stopping = Promise.withResolvers(), release = Promise.withResolvers();
+  const h = await createKernelHarness(t, { runTask: async (_ctx, { signal }) => {
+    signal.addEventListener('abort', () => stopping.resolve(), { once: true });
+    entered.resolve();
+    await release.promise;
+  } });
+  const { id } = h.board;
+  const { task } = await h.run(startRequest(id, 1));
+  await entered.promise;
+  const cmd = { action: 'taskPause', id, taskId: task.id, requestId: 'pause' };
+  const first = h.run(cmd);
+  await stopping.promise;
+  const replay = h.run(cmd);
+  const rejected = assert.rejects(h.run({ ...cmd, action: 'taskCancel', requestId: 'cancel' }), { code: 'STALE' });
+  release.resolve();
+  await rejected;
+  assert.equal((await first).task.status, 'paused');
+  assert.equal((await replay).replayed, true);
+  assert.equal(Object.hasOwn(h.facility.domains.get('dshome_tasks').get(id).receipts, 'cancel'), false);
+});
+
+test('模型用量记录写入失败时终止执行，不将缺失计量的任务标为成功', async t => {
+  let failed = false;
+  const facility = taskMemory({ beforePut(_domain, table, _id, value) {
+    if (table === 'ledgers' && !failed && value.tasks[0]?.runs[0]?.steps[0]?.usage) {
+      failed = true;
+      throw new Error('cannot record usage');
+    }
+  } });
+  const h = await createKernelHarness(t, { facility, runTask: async (_ctx, opts) => {
+    opts.onUsage({ step: 1, usage: { available: true, inputTokens: 25, outputTokens: 15 } });
+    return 'done';
+  } });
+  const { id } = h.board;
+  const { task } = await h.run(startRequest(id, 1));
+  const done = await waitTask(h, id, task.id);
+  assert.equal(failed, true);
+  assert.equal(done.task.status, 'failed');
+  assert.equal(done.task.runs[0].error.code, 'UNAVAILABLE');
 });

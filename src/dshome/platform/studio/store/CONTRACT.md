@@ -1,8 +1,12 @@
 # studio/store/index.mjs — Host 内部持久化端口
 
-`createStore(ctx.storageDomain)` → `{run(request,authorized=()=>true),close(),signal}`。`run` Promise 成功返回下述原值（list/history/receipt 由 host 另包对象），失败 throw Error `{code,publicMessage,message}`，code 统一遵循 host/CONTRACT.md 大写：INVALID、DENIED、UNAVAILABLE、STALE、NOT_FOUND、CAPACITY、UNCERTAIN。authorized 为同步布尔回调，每次授权身份由 Host 决定，所有 RPC 须在 Host 严格筛字段、鉴权及验证来源后再调用。close 同步停收，返回排空 promise。`store/index.mjs` 另导出 `wasPublished(board)`：仅本次调用真正 `publish` 新修订返回的 Board 才为 true（内部 `WeakSet` 记录）；幂等重放、`receipt`/`get`/历史修订返回的解码旧 Board 为 false，供 Host 区分真实新提交与重放响应；不是 RPC、不改变返回的 Board 对象、不持久化。
+`createStore(ctx.storageDomain)` 提供 `run(request, authorized, options?)`、`recoverTasks(purgeBoard, authorized, requiredId?)`、`close()` 和 `signal`。Host 先筛选 RPC 字段并鉴权，再传入同步的 `authorized` 回调。其默认值为 `() => true`。生命周期钩子和任务清理接口仅供 Host 使用。`close()` 同步停收请求，返回等待已排队存储操作结束的 Promise。
 
-- `{action:'list'}` → Summary[]（含已归档台；由 UI 按 `archived` 过滤正常列表）；`{action:'get',id,revision?}` → Board；`{action:'history',id}` → Summary[]（最新在前）；`{action:'receipt',requestId}` → 回执：正常写命中 live 条目返回 Board（host 包成 `{board}`）；完全未知返回 null（host 包成 `{board:null}`）；命中 purge 墓碑返回 `{board:null,purged:{id,revision,updatedAt},cleanup:'pending'|'done'}`。回执只读，永不写库或触发 GC，且不泄漏已删 Board 的 name/project/定义/数据/绑定。
+`run` 成功时返回下述原值，失败抛出带 `code`、`publicMessage` 和 `message` 的错误。错误码沿用 `host/CONTRACT.md`。`wasPublished(board)` 仅对本次真正发布的新修订返回 `true`。回执、历史查询和幂等重放均返回 `false`。标记存放在进程内的 `WeakSet` 中。
+
+- `{action:'list'}` 返回包含归档台的 `Summary[]`。`{action:'get',id,revision?}` 返回 `Board`。`{action:'history',id}` 按修订号倒序返回 `Summary[]`。Host 将列表和历史包装为 `{boards}`。
+- `{action:'receipt',requestId}` 命中有效修订时返回当时的 `Board`，未知时返回 `null`，Host 将两者包装为 `{board}`。命中删除墓碑时直接返回 `{board:null,purged:{id,revision,updatedAt},cleanup:'pending'|'done'}`。读取回执不触发清理，也不返回已删工作台的名称、项目、定义、数据或绑定。
+- Host 核对提案或助手确认卡时可在 `receipt` 中附上完整原命令 `command`。命中后须同时匹配请求号和规范化命令摘要，字段顺序无关。目标、版本或操作不符均返回 `STALE`。未命中仍返回 `null`。客户端 RPC 无此字段。
 - `{action:'create',requestId,draft,project?}` → Board。project 分区名默认 `''`，不可从 project 获得目录权限。
 - `{action:'edit',id,expectedRevision,requestId,actions}` → Board。actions 为非空的引擎 action 数组，整批重放检验后单次发布，base 不变。
 - `{action:'revise',id,expectedRevision,requestId,draft}` → Board。保留旧表的原始来源和用户改动。既有表的已保留原始字段不允许借修改结构覆写已有记录；新增字段按 `_id` 映射；只有旧表未绑定且 base 和 data 均无记录时可首次绑定。已绑定表不可重标原列单位、类型或更改主键及单例身份，换源需另存新台。删表/字段等显式改结构以已确认草案为准，历史仍可恢复。`prepareRevision(board,draft,{withBase:true})` 纯函数返回 Draft 和对齐的 `base`（省略选项则仅 Draft）；Host 应在预览前调用，确认后提交同份草案。存储始终独立重算基线。
@@ -11,32 +15,40 @@
 - `{action:'purge',id,expectedRevision,requestId,confirm:true}` → `{purged:{id,revision,updatedAt}}`。活跃或已归档的最新 Board 均可直接删除（不要求先归档）；`revision` 为被删的最新修订号，`updatedAt` 为逻辑提交时间。缺少/非 true 的 confirm 为 DENIED，版本不符 STALE，已无 live 条目且无本 requestId 墓碑为 NOT_FOUND。成功后 `get/history/list/scenarios` 不再可见/可读，再写为 NOT_FOUND；旧请求同 requestId 同摘要重试幂等返回墓碑结果，异摘要 STALE。
 - `{action:'previewRefresh',id,expectedRevision,draft}` → `{changes,conflicts,data,base}`；draft 为同定义、相同绑定（允许版本、行数、列顺序变化）的全量新来源数据。未绑定表保留。按 primary 或单例稳定匹配，禁止无键/重复键及来源映射变化。`changes` 为 `{table,id,field?,kind:'add'|'remove'|'edit',base,local,source}[]`（缺失值 null，增删整行）。`conflicts` 为带 `conflictId` 的同形项。预览默认保留本地冲突项。`{action:'refresh',id,expectedRevision,requestId,draft,resolutions?}` → Board，冲突须全部传 `resolutions:{[conflictId]:'local'|'source'}`，未知项拒绝。预览与确认使用同一份 Host 草案。`resolve.mjs` 的 `resolveRefresh(diff,resolutions)` 供双端试算。刷新按新来源顺序保留匹配记录旧 `_id`，`base` 保存新原始数据，用户独有记录排在来源记录之后。归档台允许只读 `previewRefresh`。
 
-`Draft={definition,data,bindings?,evidence?,assumptions?,checks?,warnings?}`（mappings 仅预览，不落库），`bindings` 必须为 `{[tableKey]:{path,version,sheet,fields,types?,columns?,count?,firstRow?,...}}`；evidence 为数组，其他元信息均为字符串数组。来源定位是 `base[tableKey]` 中匹配 `_id` 的行下标 + `firstRow`，列 `fields[fieldKey]`。不保存授权、receipt 或绝对路径。`Summary={id,name,project,revision,updatedAt,archived}`，时间毫秒；`Board={...Summary,...Draft,base}`，旧数据缺 `archived` 时按 false 读取/规范化，新发布总带布尔。单份 Board 上限 32 MiB，data 为含用户覆盖的有效原始值，不存派生列，base 是可回查的初始值。请求 ID `/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/`，全域唯一（**同时**对 live entries 与 purge 墓碑查重），同 ID 同请求返回原快照/墓碑结果，异请求 STALE。任何带 requestId 的写都先查重再执行。任何写回不明都应先查 receipt。
+`Draft={definition,data,bindings?,evidence?,assumptions?,checks?,warnings?}`（mappings 仅预览，不落库），`bindings` 必须为 `{[tableKey]:{path,version,sheet,fields,types?,columns?,count?,firstRow?,...}}`；evidence 为数组，其他元信息均为字符串数组。来源定位是 `base[tableKey]` 中匹配 `_id` 的行下标 + `firstRow`，列 `fields[fieldKey]`。来源证据中不保存授权、源文件读取回执或绝对路径。`Summary={id,name,project,revision,updatedAt,archived}`，时间毫秒；`Board={...Summary,...Draft,base}`，旧数据缺 `archived` 时按 false 读取/规范化，新发布总带布尔。单份 Board 上限 32 MiB，data 为含用户覆盖的有效原始值，不存派生列，base 是可回查的初始值。请求 ID `/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/`，全域唯一（**同时**对 live entries 与 purge 墓碑查重），同 ID 同请求返回原快照/墓碑结果，异请求 STALE。任何带 requestId 的写都先查重再执行。任何写回不明都应先查 receipt。
 
 `definition` 经 v3 引擎校验，因此包含合法的 `extensions:[{key:'operations',version:1}]` 与 `operations`/`triggers`/`views[].operations` 定义可按普通 Board 保存、历史与恢复；存储层只保存定义与数据，不执行模型、不保存 AI 作业运行记录/提案、武装状态或模型绑定。`operationConfirm` 由 Host 转译为普通 `{action:'edit',...}` 原子写回，复用上述 expectedRevision/requestId/回执语义；store 本身不新增写命令。
 
-## 归档冻结
+## 归档与删除的受理顺序
 
-最新 Board `archived===true` 时：拒绝 `edit/revise/refresh/restore`（内容类）与 `saveScenario/deleteScenario`（情景写），返回 INVALID；允许只读 `list/get/history/previewRefresh/scenarios/receipt`，以及 `archive value:false`（取消归档）、同值 `archive`、`purge`。仅 `archive` 生命周期修订可改变归档位；内容回滚 `restore` 不能取消归档。归档保留定义、历史、来源绑定/证据、全部数据与情景，不删除任何块。
+Host 对同一工作台的生命周期命令串行受理，向 `run` 传入 `{beforeWrite, trackTasks}`。只读事务先检查回执、请求摘要、预期版本和归档值或删除确认。旧归档请求重放原快照，旧删除请求只补未完成的清理。过期请求和重放均不停止当前任务，也不撤销新授权。
+
+新命令预留工作台 ID 与请求号后释放存储队列，再调用 `beforeWrite`。有在途制作草案时拒绝受理。归档和删除会暂停同板任务并撤销阶段授权。此时任务仍可回读 Store，冲突写入立即返回 `STALE`，其他工作台可继续写入。发布事务再次核对版本和回执，成功或失败都释放预留与临时冻结。
+
+归档保留定义、历史、绑定、证据、数据和情景。归档期间 `edit/revise/refresh/restore` 与 `saveScenario/deleteScenario` 返回 `INVALID`。仍可读取、预览刷新、取消归档、再次归档或删除。取消归档发布新修订，不自动续跑任务或重新授权。
 
 ## 存储、回执与彻底删除协议
 
-与旧库隔离：DSH storageDomain `dshome_studio`（single 权威清单，8 MiB）+ `dshome_studio_pages`（per-record 不可变内容，256 MiB 编码后上限）。宿主 JSON 逐记录模式会跳过无法读取的文档，因此清单不得使用该模式。先写不可见暂存日志，再写 128 KiB 内容块，最后单键发布清单；版本历史和回执在同一清单内。单 Host 串行、无跨进程并写契约。失败或中断的暂存块在后续写入时清理。
+`dshome_studio` 使用单文档清单，容量 8 MiB。`dshome_studio_pages` 按记录保存不可变的 128 KiB 内容块，编码后总量上限 256 MiB。共享同一 `storageDomain` 实例的 Store 串行打开和关闭句柄，未提供跨进程并写保证。
 
-清单 `head={entries,pending,purges?,garbage?}`（存储域版本保持 v1，不 bump；旧 head 无新字段可读）：
+Store 在当前存储句柄内回读并逐项核对写入值。先确认清单已登记暂存块，再逐块写入并核对内容，最后一次发布修订和回执并核对完整清单。暂存中断时，只有确认新块全部移除后才清除暂存标记。清理未完成时保留标记，原修订仍可读，下一次写事务重试清理。正式发布未获确认时返回 `UNCERTAIN`，应查原请求号。试算情景写入也会回读核对，结果不明时重查情景列表。
+
+清单 `head={entries,pending?,purges?,garbage?}` 沿用 v1，兼容缺少可选字段的旧记录。
 
 - `entries: RevisionEntry[]`：所有 live 修订（含 archive/恢复生命周期修订）；新条目带 `archived`，旧条目缺省 false。`entries.length + garbage.entries.length ≤ 20000`。
 - `pending?: hash[]`：中断写留下的未发布暂存块，缺省按 `[]` 解释（旧 head 兼容）；存在时必须不被 live 或 garbage 引用。
-- `purges?: {id,requestId,digest,revision,updatedAt}[]`：有界（≤2048，FIFO 淘汰最旧、绝不淘汰尚未 GC 完成的 garbage 目标）的无内容墓碑，不含 name/project/定义/数据/绑定。
+- `purges?: {id,requestId,digest,revision,updatedAt,tasksPending?}[]` 最多 2048 条，仅保留删除回执。淘汰最早已清理的记录，跳过仍有分块、情景或任务清理标记的目标。没有可淘汰项时返回 `CAPACITY`。
 - `garbage?: {entries: RevisionEntry[], scenarios: uuid[]}`：逻辑已删、等待物理清理的修订与情景文档键。live refs 必须存在且摘要匹配；garbage refs 允许缺失；chunks 表只允许 live refs ∪ garbage refs ∪ pending。允许 `entries: []` 且只保留 `scenarios` 标记（情景域暂不可用时由后续写继续重试）；损坏/非法清单 fail closed（UNAVAILABLE）。
 
-`purge` 协议（单次 store 串行事务）：
+### 删除与中断恢复
 
-1. 写事务开头先恢复清理既有 `pending`/`garbage`（`receipt` 等只读事务与读操作不写库、不触发 GC）：删除 `(garbage refs ∪ pending) \ live refs` 的块，删除 `garbage.scenarios` 对应的整张 `dshome_studio_scenarios.experiments[id]` 文档（含 scenarios 与 retired UUID 墓碑；其他台文档不动），再清单写入 `pending=[]`、清掉已完成的 `garbage.entries`。**块/暂存清理失败才阻塞写**（本次写返回 UNCERTAIN，但不撤销此前已提交的逻辑删除）；**情景域清理失败不阻塞无关写**：清单保留 `garbage.scenarios` 标记并照常完成原写操作，后续任意写/情景域恢复后再清。正常发布保留残留的 `garbage.scenarios` 标记，不会丢失，也不会让已删 Board 重新可见。
-2. 计算目标全部 entries（同一 id 的全部历史修订），其余 entries 保留；目标 entries 追加进 `garbage.entries`，id 加入 `garbage.scenarios`，追加无内容墓碑，保留旧 pending。校验 schema/容量/8 MiB。**先 `manifests.put('owner', newHead)`**，成功即逻辑删除完成；失败或不明返回 UNCERTAIN，清单仍为旧态（目标完整）或已提交新态（目标不可见），绝无半删可见态。
-3. 清理 `(garbage refs ∪ pending) \ live refs` 的 chunks（其他 Board 仍引用的共享块保留；仅被删台使用的独占块删除）与 `garbage.scenarios` 的整张情景文档（删除不存在的 key 视为成功）。块清理失败直接返回 UNCERTAIN；块清理成功后情景域失败则保留 `garbage.scenarios` 标记并返回 UNCERTAIN（清单已逻辑删除，回执 `cleanup:'pending'`）。
-4. 块与情景清理都成功后清单写入 `pending=[]`、去除 `garbage`（墓碑保留）（put #2）。第 3/4 步任一失败或失权：清单已是逻辑删除态，返回 UNCERTAIN；同 requestId 重试或后续任意写事务入口按 garbage 引用幂等重清（情景域暂不可用时非 purge 写仍可成功并保留标记），绝不重新加入 entries 或让目标可见。
-5. 逻辑提交后：`get/history/list` 不命中目标；`receipt` 命中墓碑返回无内容 `purged` 结果与 `cleanup:'pending'|'done'`（由 head.garbage 是否仍含该 id 计算）。来源文件/目录/外部工作簿、其他台、平台旧台、已导出分享包永不被删除或写入。
+1. 写事务先回收未被有效修订引用的暂存块和已删内容块。块清理失败会中断写入。情景域暂时不可用时保留 `garbage.scenarios`，其他工作台的普通写入仍可继续。
+2. `purge` 将目标全部修订移入 `garbage.entries`，登记情景文档键和删除墓碑。接入任务内核的 Host 同时写入 `tasksPending:true`。首次清单发布即完成逻辑删除。回读确认后才能清理独占块和整张情景文档，其他工作台仍引用的块保留。
+3. 回读确认块与情景已经移除后，清单撤销相应的 `garbage` 标记。Host 在 Store 队列外调用 `tasks.purgeBoard(id)`，删除并核对任务台账，按全部剩余台账的草稿修订和开放提案引用回收孤立草稿，复查删除结果。最后另开写事务，确认本台块和情景也已清理，再把 `tasksPending` 改为 `false` 并回读。
+4. 发布结果未知或本次删除的清理未获确认时返回 `UNCERTAIN`，应先查原请求号。只要该台仍有 `garbage` 标记或 `tasksPending:true`，回执就显示 `pending`。工作台从列表消失只说明逻辑删除已生效。仅在回执为 `done` 后提示清理完成。
+5. 原删除请求重放、重开后加载列表或后续成功的 Host 写请求均可触发补偿。`list` 的 Store 读取本身不写库，Host 在读取后另行调用 `recoverTasks`。清理其他台失败时保留标记，不撤销已成功的无关请求。`receipt` 始终只读。
+
+旧墓碑缺少 `tasksPending`，回执沿用原有分块与情景标记，不据此推断旧台账是否残留。显式重放原删除命令可为它补记任务清理并核验，无需启动时扫描所有历史台账。删除不会修改来源文件、外部工作簿、其他工作台或已导出的分享包。
 
 ## 命名试算情景（独立于 Board）
 

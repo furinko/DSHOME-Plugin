@@ -1,14 +1,14 @@
 // Pure execution ledger shapes, quotas, trimming and recovery normalization.
 // No Host, storage instance, timer or model is touched here.
-import { ensure, key, line, list, own, shape, snapshot, unique } from '../engine/guard.mjs';
+import { key, line, list, own, shape, snapshot } from '../engine/guard.mjs';
 import { aggregateUsage, USAGE_FIELDS } from '../../ai/usage.mjs';
 import {
   EXECUTION_LIMITS as X, DRAFT_KINDS, DRAFT_LABEL, TASK_RUN_HARD,
 } from './contract.mjs';
 import {
-  TASK_STATUSES, RUN_STATUSES, RUN_STATUS, PROPOSAL_STATUS, PROPOSAL_STATUSES,
+  TASK_STATUS, TASK_STATUSES, RUN_STATUSES, RUN_STATUS, PROPOSAL_STATUS, PROPOSAL_STATUSES,
   PLAN_ITEM_STATUSES, STEP_STATUSES, TOOL_CALL_STATUSES, PAUSE_REASONS,
-  isRunActive, isProposalOpen, normalizeStatusesAfterReopen,
+  isRunActive, isProposalOpen, isProposalTerminal, isTaskTerminal, canPauseTask,
 } from './model.mjs';
 
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -16,7 +16,6 @@ const REQUEST_KEY = /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/;
 const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{1,39}$/;
 const MAX_DRAFT_REFS = X.proposalOps * X.proposalCreateFieldsMax;
-const MAX_APPROVALS = 64;
 
 function fail(code, path, message) {
   throw Object.assign(new Error(`${path}: ${message}`), { code, path });
@@ -276,7 +275,7 @@ function checkCommit(commit, path) {
   if (own(commit, 'startedAt')) timestamp(commit.startedAt, `${path}.startedAt`);
 }
 
-export function validateDraftRef(ref, path = 'draftRef') {
+function validateDraftRef(ref, path = 'draftRef') {
   shape(ref, ['draftId', 'revision', 'sha256', 'chars'], path);
   req(ref, ['draftId', 'revision', 'sha256', 'chars'], path);
   idText(ref.draftId, `${path}.draftId`);
@@ -428,7 +427,7 @@ function checkRun(run, path, taskId) {
 }
 
 function checkTask(task, path) {
-  shape(task, ['id', 'boardId', 'project', 'templateKey', 'roleKey', 'title', 'goalSnapshot', 'inputs', 'sourceRoot',
+  shape(task, ['id', 'boardId', 'project', 'stage', 'templateKey', 'roleKey', 'title', 'goalSnapshot', 'inputs', 'sourceRoot',
     'provider', 'model', 'autonomy', 'status', 'revision', 'currentRunId', 'activeRunId', 'pauseReason', 'usageTotals',
     'createdAt', 'updatedAt', 'plan', 'runs', 'drafts', 'proposals', 'approvals'], path);
   req(task, ['id', 'boardId', 'project', 'templateKey', 'roleKey', 'title', 'goalSnapshot', 'inputs', 'provider', 'model',
@@ -437,6 +436,13 @@ function checkTask(task, path) {
   idText(task.boardId, `${path}.boardId`);
   ok(typeof task.project === 'string' && task.project.length <= 256 && !/[\u0000-\u001f\u007f]/.test(task.project),
     `${path}.project`, '项目标签须为不超过 256 字符的文字');
+  if (own(task, 'stage')) {
+    const at = path + '.stage';
+    shape(task.stage, ['key', 'chainId', 'definition'], at);
+    key(task.stage.key, at + '.key');
+    idText(task.stage.chainId, at + '.chainId');
+    hex64(task.stage.definition, at + '.definition');
+  }
   key(task.templateKey, `${path}.templateKey`);
   key(task.roleKey, `${path}.roleKey`);
   line(task.title, `${path}.title`, 160);
@@ -517,7 +523,7 @@ function checkTask(task, path) {
   ok(openProposals <= X.openProposalsPerTask, `${path}.proposals`, `每任务待审提案不得超过 ${X.openProposalsPerTask}`, 'CAPACITY');
   ok(historyProposals <= X.historyProposalsPerTask, `${path}.proposals`, `每任务历史提案不得超过 ${X.historyProposalsPerTask}`, 'CAPACITY');
 
-  const approvals = list(task.approvals, `${path}.approvals`, MAX_APPROVALS, 0);
+  const approvals = list(task.approvals, `${path}.approvals`, X.approvalsPerTask, 0);
   const approvalIds = [];
   for (const [index, approval] of approvals.entries()) {
     checkApproval(approval, `${path}.approvals[${index}]`);
@@ -564,9 +570,9 @@ export function validateBoardLedger(ledger, { boardId } = {}) {
     checkTask(task, `ledger.tasks[${index}]`);
     ok(task.boardId === copy.boardId, `ledger.tasks[${index}].boardId`, '任务 boardId 与台账不一致');
     taskIds.push(task.id);
-    if (!['completed', 'failed', 'cancelled'].includes(task.status)) nonTerminal++;
+    if (!isTaskTerminal(task.status)) nonTerminal++;
     else terminalCount++;
-    openBoard += task.proposals.filter(item => isProposalOpen(item.status)).length;
+    openBoard += countOpenProposals(task);
   }
   uniqueBy(taskIds, 'ledger.tasks');
   ok(nonTerminal <= X.nonTerminalTasks, 'ledger.tasks', `未终态任务不得超过 ${X.nonTerminalTasks}`, 'CAPACITY');
@@ -605,25 +611,13 @@ export function validateProposalForTask(proposal, task) {
   return copyProposal;
 }
 
-export function validateRunForTask(run, taskId) {
-  const copy = snapshot(run, 'run', X.ledgerBytes);
-  checkRun(copy, 'run', taskId);
-  return copy;
-}
-
-export function validateDraftMetaForTask(draft) {
-  const copy = snapshot(draft, 'draft', X.ledgerBytes);
-  checkDraftMeta(copy, 'draft');
-  return copy;
-}
-
-function trimTaskCollections(task) {
-  const open = task.proposals.filter(item => isProposalOpen(item.status));
+function trimTaskCollections(task, keepProposal) {
   // Keep all open proposals; retain newest 8 terminal history entries.
   const terminalProposals = task.proposals
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => !isProposalOpen(item.status))
-    .sort((a, b) => (a.item.createdAt - b.item.createdAt) || (a.index - b.index));
+    .filter(({ item }) => isProposalTerminal(item.status))
+    .sort((a, b) => Number(a.item.id === keepProposal) - Number(b.item.id === keepProposal)
+      || a.item.updatedAt - b.item.updatedAt || a.index - b.index);
   if (terminalProposals.length > X.historyProposalsPerTask) {
     const drop = new Set(terminalProposals.slice(0, terminalProposals.length - X.historyProposalsPerTask).map(entry => entry.item.id));
     task.proposals = task.proposals.filter(item => !drop.has(item.id));
@@ -642,17 +636,20 @@ function trimTaskCollections(task) {
   }
 }
 
-function trimReceipts(ledger) {
+function trimReceipts(ledger, append) {
   const entries = Object.entries(ledger.receipts);
-  if (entries.length <= X.receipts) return;
-  const ordered = entries.slice().sort(([ka, a], [kb, b]) => (a.at - b.at) || (ka < kb ? -1 : ka > kb ? 1 : 0));
-  const drop = new Set(ordered.slice(0, entries.length - X.receipts).map(([name]) => name));
-  ledger.receipts = Object.fromEntries(entries.filter(([name]) => !drop.has(name)));
+  const limit = X.receipts - (append ? 1 : 0);
+  if (entries.length > limit) {
+    entries.sort(([ka, a], [kb, b]) => a.at - b.at || (ka < kb ? -1 : ka > kb ? 1 : 0));
+    for (const [key] of entries.slice(0, entries.length - limit)) delete ledger.receipts[key];
+  }
+  // Keep the new receipt even if the clock moved backwards.
+  if (append) ledger.receipts = { ...ledger.receipts, [append.requestId]: append.receipt };
 }
 
 // Trim only the documented retention sets. Never drops an open proposal, its
 // task or its run; if the board still exceeds the byte budget, reject CAPACITY.
-export function trimLedgerForCapacity(ledger, { maxBytes = X.ledgerBytes } = {}) {
+export function trimLedgerForCapacity(ledger, { maxBytes = X.ledgerBytes, append, keepProposal } = {}) {
   ok(Number.isSafeInteger(maxBytes) && maxBytes > 0, 'maxBytes', '容量上限须为正整数');
   const copy = snapshot(ledger, 'ledger', Math.max(X.ledgerBytes * 8, maxBytes * 2));
   ok(copy.version === 1, 'ledger.version', '不支持的台账版本', 'UNAVAILABLE');
@@ -662,21 +659,22 @@ export function trimLedgerForCapacity(ledger, { maxBytes = X.ledgerBytes } = {})
     if (!task || typeof task !== 'object' || !Array.isArray(task.proposals) || !Array.isArray(task.runs)) {
       fail('INVALID', 'ledger.tasks', '台账任务缺少 runs/proposals');
     }
-    trimTaskCollections(task);
+    trimTaskCollections(task, keepProposal);
   }
   const terminal = copy.tasks
     .map((task, index) => ({ task, index }))
-    .filter(({ task }) => ['completed', 'failed', 'cancelled'].includes(task.status)
+    .filter(({ task }) => isTaskTerminal(task.status)
       && !task.proposals.some(item => isProposalOpen(item.status)))
     .sort((a, b) => ((a.task.updatedAt ?? a.task.createdAt) - (b.task.updatedAt ?? b.task.createdAt)) || (a.index - b.index));
-  const terminalCount = copy.tasks.filter(task => ['completed', 'failed', 'cancelled'].includes(task.status)).length;
+  const terminalCount = copy.tasks.filter(task => isTaskTerminal(task.status)).length;
   if (terminalCount > X.retainedTasks) {
     const excess = terminalCount - X.retainedTasks;
     if (terminal.length < excess) cap();
     const drop = new Set(terminal.slice(0, excess).map(entry => entry.task.id));
     copy.tasks = copy.tasks.filter(task => !drop.has(task.id));
   }
-  trimReceipts(copy);
+  if (append) ok(!own(copy.receipts, append.requestId), 'requestId', '回执已存在', 'DUPLICATE');
+  trimReceipts(copy, append);
   let clean;
   try { clean = validateBoardLedger(copy); }
   catch (error) {
@@ -687,57 +685,130 @@ export function trimLedgerForCapacity(ledger, { maxBytes = X.ledgerBytes } = {})
   return clean;
 }
 
-export function upsertTask(ledger, task, { maxBytes = X.ledgerBytes } = {}) {
-  const base = validateBoardLedger(ledger);
-  const candidate = validateTask(task);
-  ok(candidate.boardId === base.boardId, 'task.boardId', '任务 boardId 与台账不一致');
-  const copy = structuredClone(base);
-  const index = copy.tasks.findIndex(item => item.id === candidate.id);
-  if (index >= 0) copy.tasks[index] = candidate;
-  else copy.tasks.push(candidate);
-  const nonTerminal = copy.tasks.filter(item => !['completed', 'failed', 'cancelled'].includes(item.status)).length;
-  ok(nonTerminal <= X.nonTerminalTasks, 'ledger.tasks', `未终态任务不得超过 ${X.nonTerminalTasks}`, 'CAPACITY');
-  return trimLedgerForCapacity(copy, { maxBytes });
-}
-
-export function addReceipt(ledger, requestId, receipt, { maxBytes = X.ledgerBytes } = {}) {
-  const base = validateBoardLedger(ledger);
+export function addReceipt(ledger, requestId, receipt, { maxBytes } = {}) {
   requestKey(requestId, 'requestId');
-  const copyReceipt = snapshot(receipt, 'receipt', 4096);
-  checkReceipt(copyReceipt, 'receipt');
-  ok(!own(base.receipts, requestId), 'requestId', '回执已存在', 'DUPLICATE');
-  const copy = structuredClone(base);
-  const existing = Object.keys(copy.receipts);
-  if (existing.length >= X.receipts) {
-    // The just-added receipt is never silently dropped, even when its clock
-    // value is older than every retained entry. Evict an existing oldest one.
-    const oldest = existing.slice().sort((a, b) => (copy.receipts[a].at - copy.receipts[b].at) || (a < b ? -1 : a > b ? 1 : 0))[0];
-    delete copy.receipts[oldest];
-  }
-  copy.receipts[requestId] = copyReceipt;
-  return trimLedgerForCapacity(copy, { maxBytes });
+  const value = snapshot(receipt, 'receipt', 4096);
+  checkReceipt(value, 'receipt');
+  return trimLedgerForCapacity(ledger, {
+    maxBytes, append: { requestId, receipt: value },
+    keepProposal: value.kind === 'taskdecide' ? value.resultRef : undefined,
+  });
 }
 
 export function setLedgerHalted(ledger, halted, { now = Date.now } = {}) {
   bool(halted, 'halted');
-  const base = validateBoardLedger(ledger);
-  const copy = structuredClone(base);
+  const copy = validateBoardLedger(ledger);
   copy.halted = halted;
   if (halted) {
     const at = typeof now === 'function' ? now() : now;
     timestamp(at, 'now');
     copy.haltedAt = at;
   } else delete copy.haltedAt;
-  return validateBoardLedger(copy);
+  return copy;
 }
 
-export function normalizeLedgerOnOpen(raw, { boardId, now = Date.now } = {}) {
-  const opened = openBoardLedger(raw, { boardId });
-  const copy = structuredClone(opened);
-  normalizeStatusesAfterReopen(copy, { now });
-  return validateBoardLedger(copy, { boardId });
+// A terminal run cannot leave an in-flight step or tool call in the UI.
+export function finishRun(run, { runStatus, errorCode, finalText }, at) {
+  run.status = runStatus;
+  run.endedAt = Math.max(at, run.startedAt ?? at);
+  const completed = runStatus === RUN_STATUS.COMPLETED;
+  if (completed) {
+    delete run.error;
+    run.finalText = (finalText ?? '').slice(0, X.finalTextChars);
+  } else run.error = { code: errorCode ?? 'FAILED' };
+  const status = completed ? 'completed'
+    : runStatus === RUN_STATUS.CANCELLED || runStatus === RUN_STATUS.INTERRUPTED ? 'cancelled' : 'failed';
+  for (const step of run.steps) {
+    if (step.status === 'running') {
+      step.status = status;
+      step.endedAt = Math.max(at, step.startedAt);
+    }
+    for (const call of step.toolCalls) {
+      if (call.status !== 'pending' && call.status !== 'running') continue;
+      call.status = status;
+      call.endedAt = Math.max(at, call.startedAt ?? at);
+      if (!completed) call.code = errorCode ?? 'TOOL_FAILED';
+    }
+  }
+}
+
+// Reopening never resumes a model or resends a write. The kernel supplies
+// the set of live controls when reading a ledger already open in this process.
+export function normalizeLedgerOnOpen(raw, { boardId, now = Date.now, isLive = () => false } = {}) {
+  const ledger = openBoardLedger(raw, { boardId });
+  const at = typeof now === 'function' ? now() : now;
+  timestamp(at, 'now');
+  let changed = false;
+  for (const task of ledger.tasks) {
+    let running = false;
+    for (const run of task.runs) {
+      if (!isRunActive(run.status)) continue;
+      if (isLive(run.id)) {
+        running = true;
+        continue;
+      }
+      finishRun(run, { runStatus: RUN_STATUS.INTERRUPTED, errorCode: 'INTERRUPTED' }, at);
+      changed = true;
+    }
+    for (const proposal of task.proposals) {
+      if (proposal.status !== PROPOSAL_STATUS.COMMITTING) continue;
+      proposal.status = PROPOSAL_STATUS.UNCERTAIN;
+      proposal.updatedAt = Math.max(proposal.updatedAt, at);
+      proposal.error = { code: 'UNCERTAIN' };
+      changed = true;
+    }
+    if (running) continue;
+    if (canPauseTask(task.status)) {
+      task.status = countOpenProposals(task) ? TASK_STATUS.AWAITING_REVIEW : TASK_STATUS.PAUSED;
+      task.pauseReason = 'restart';
+    } else if (!own(task, 'activeRunId')) continue;
+    delete task.activeRunId;
+    task.updatedAt = Math.max(task.updatedAt, at);
+    changed = true;
+  }
+  return { ledger, changed };
 }
 
 export function countOpenProposals(task) {
   return task.proposals.filter(item => isProposalOpen(item.status)).length;
+}
+
+function briefProposal({ id, summary, operations, baseRevision, status }) {
+  const creates = operations.filter(op => op.op === 'create').length;
+  const updates = operations.filter(op => op.op === 'update').length;
+  return { proposalId: id, summary: summary.slice(0, X.previewChars), creates, updates, baseRevision, status };
+}
+
+export function taskSummary(task, boardRevision, preview = false) {
+  const runs = task.runs ?? [];
+  const lastRun = runs.at(-1);
+  const open = task.proposals.filter(item => isProposalOpen(item.status));
+  const pending = open.filter(item => item.status === PROPOSAL_STATUS.PENDING);
+  return {
+    id: task.id, boardId: task.boardId, project: task.project, templateKey: task.templateKey,
+    ...(task.stage && { stage: task.stage }),
+    roleKey: task.roleKey, title: task.title, status: task.status, revision: task.revision,
+    provider: task.provider, model: task.model, createdAt: task.createdAt, updatedAt: task.updatedAt,
+    ...(task.pauseReason ? { pauseReason: task.pauseReason } : {}),
+    ...(task.currentRunId ? { currentRunId: task.currentRunId } : {}),
+    ...(task.activeRunId ? { activeRunId: task.activeRunId } : {}),
+    usageTotals: structuredClone(task.usageTotals),
+    ...(task.plan ? { plan: structuredClone(task.plan) } : {}),
+    runCount: runs.length,
+    ...(lastRun ? {
+      lastRun: {
+        id: lastRun.id, attempt: lastRun.attempt, status: lastRun.status, calls: lastRun.calls,
+        stepCount: lastRun.steps.length,
+        baseRevision: lastRun.baseRevision, usage: structuredClone(lastRun.usage),
+        ...(lastRun.error ? { error: structuredClone(lastRun.error) } : {}),
+      },
+    } : {}),
+    openProposals: open.length,
+    pendingProposals: pending.length, pendingProposalIds: pending.map(p => p.id),
+    ...(preview && task.stage && { pendingItems: pending.map(briefProposal) }),
+    currentBasePending: pending.filter(item => item.baseRevision === boardRevision).length,
+    committedProposals: task.proposals.filter(item => item.status === PROPOSAL_STATUS.COMMITTED).length,
+    uncertainProposals: open.filter(item => item.status === PROPOSAL_STATUS.UNCERTAIN).length,
+    draftCount: task.drafts.length,
+  };
 }

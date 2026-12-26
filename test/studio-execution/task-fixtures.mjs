@@ -232,3 +232,9 @@ export function restockRequest(boardId, revision, overrides = {}) {
     templateKey: 'plan_restock', provider: 'fixture', model: 'model-a', consent: true, ...overrides,
   };
 }
+
+export function loseAcknowledgement(_domain, _table, id, value) {
+  if (id === 'owner' && value.pending?.length === 0 && value.entries?.some(r => r.revision === 2)) {
+    throw Error('simulated loss of acknowledgement');
+  }
+}

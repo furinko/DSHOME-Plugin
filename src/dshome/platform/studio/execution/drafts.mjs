@@ -1,7 +1,7 @@
 // Content-addressed draft revisions. Blobs are written before the ledger
 // reference; storage, clock and id generation are injected by the caller.
 import { createHash, randomUUID } from 'node:crypto';
-import { ensure, own, shape } from '../engine/guard.mjs';
+import { own, shape } from '../engine/guard.mjs';
 import { EXECUTION_LIMITS as X, DRAFT_KINDS, DRAFT_LABEL } from './contract.mjs';
 import { isProposalOpen } from './model.mjs';
 import { validateTask } from './ledger.mjs';
@@ -243,16 +243,13 @@ export function orphanDraftShas({ referenced, candidates }) {
   return [...new Set(candidates)].filter(sha => typeof sha === 'string' && !referenced.has(sha)).sort();
 }
 
-// candidates may be omitted when the injected storage can list its keys.
-export async function garbageCollectDrafts({ storage, ledgers, candidates } = {}) {
-  ok(storage && typeof storage.delete === 'function', '草稿存储不可删除', 'UNAVAILABLE');
-  let keys = candidates;
-  if (keys === undefined) {
-    if (typeof storage.list === 'function') keys = await storage.list();
-    else if (typeof storage.keys === 'function') keys = await storage.keys();
-    else fail('INVALID', '需要候选键列表或可枚举的存储');
+export async function garbageCollectDrafts({ storage, ledgers }) {
+  const referenced = referencedDraftShas(ledgers);
+  const orphans = orphanDraftShas({ referenced, candidates: await storage.listBlobKeys() });
+  if (orphans.length) {
+    await storage.deleteBlobs(orphans);
+    const remaining = new Set(await storage.listBlobKeys());
+    ok(!orphans.some(sha => remaining.has(sha)), '仍有未清理的任务草稿', 'UNAVAILABLE');
   }
-  const orphans = orphanDraftShas({ referenced: referencedDraftShas(ledgers), candidates: keys });
-  for (const sha of orphans) await storage.delete(sha);
   return orphans;
 }

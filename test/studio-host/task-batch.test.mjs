@@ -20,7 +20,7 @@ const createReportRunner = count => scriptRunner(async ({ call }) => {
   return 'ok';
 });
 
-test('executeTaskBatch 真实内核批量批准：同基线多提案只落最新完整提案，较早提案标 rejected，不残留 pending', async t => {
+test('executeTaskBatch 真实内核批量批准：同基线多提案保留原样，不替用户猜测哪份有效', async t => {
   const h = await createKernelHarness(t, { runTask: createReportRunner(3) });
   const started = await h.run(startRequest(h.board.id, 1, { requestId: 'tb-start-multi' }));
   const done = await waitTask(h, h.board.id, started.task.id);
@@ -30,18 +30,18 @@ test('executeTaskBatch 真实内核批量批准：同基线多提案只落最新
     tasks: h.kernel, boardId: h.board.id, taskId: started.task.id, access: h.access,
     requestIdFor, decision: 'approve', requireCrud: true,
   });
-  assert.equal(summary.approvedCount, 1, JSON.stringify(summary));
-  assert.equal(summary.rejectedCount, 2);
-  assert.equal(summary.supersededClosedCount, 2);
-  assert.equal(summary.staleClosedCount, 0);
-  assert.equal(summary.failedCount, 0);
-  assert.equal(summary.remainingPending, 0);
-  assert.equal(summary.stoppedReason, null);
-  const board = await h.store.run({ action: 'get', id: h.board.id });
-  assert.equal(board.data.reports.length, 1, 'only one atomic write for newest batch');
-  const props = summary.task.proposals;
-  assert.equal(props.filter(p => p.status === 'committed').length, 1);
-  assert.equal(props.filter(p => p.status === 'rejected').length, 2);
+  assert.equal(summary.stoppedReason, 'CHOICE_REQUIRED');
+  assert.equal(summary.remainingPending, 3);
+  assert.equal(summary.approvedCount, 0);
+  assert.equal(summary.rejectedCount, 0);
+  assert.equal(summary.failedCount, 1);
+  assert.equal((await h.store.run({ action: 'get', id: h.board.id })).revision, 1);
+  const confirmed = await executeTaskBatch({
+    tasks: h.kernel, boardId: h.board.id, taskId: started.task.id, access: h.access,
+    requestIdFor, decision: 'approve', proposalId: done.task.proposals[0].id,
+  });
+  assert.equal(confirmed.approvedCount, 1);
+  assert.deepEqual(confirmed.task.proposals.map(p => p.status), ['committed', 'pending', 'pending']);
 });
 
 test('executeTaskBatch 真实内核旧版本 pending：单条批准与批量批准统一经内核 CAS 标 stale、绝不写正式数据且不再阻塞', async t => {
@@ -128,9 +128,9 @@ test('executeTaskBatch 非 CRUD 保护与拒绝路径：requireCrud 下非标准
   assert.equal(pickBatchProposals(task.proposals, 7).chosen, null);
 });
 
-test('整批审批限定于首次读取的提案，同一毫秒内以最后追加的提案为准', async () => {
+test('整批审批限定于首次读取的提案，不处理落表后新到的提案', async () => {
   const proposal = (id, baseRevision) => ({ id, baseRevision, status: 'pending', createdAt: 1 });
-  const task = { proposals: [proposal('a', 1), proposal('b', 1)] };
+  const task = { proposals: [proposal('b', 1)] };
   let boardRevision = 1;
   const decisions = [];
   const tasks = {
@@ -144,7 +144,7 @@ test('整批审批限定于首次读取的提案，同一毫秒内以最后追�
     },
   };
   const summary = await executeTaskBatch({ tasks, boardId: 'b', taskId: 't', requestIdFor, decision: 'approve' });
-  assert.deepEqual(decisions, [['reject', 'a'], ['approve', 'b']]);
+  assert.deepEqual(decisions, [['approve', 'b']]);
   assert.equal(summary.remainingPending, 1);
 });
 
@@ -194,4 +194,30 @@ test('executeTaskBatch 确定性落表失败：当批立即停下不重试、提
   assert.equal(summary.approvedCount, 0);
   assert.equal(summary.remainingPending, 1);
   assert.equal(decideCalls, 1, 'failed proposal attempted once per call, never looped');
+});
+
+test('批审预检后、内核受理前发生外部写入，待审集合保留到重新预览', async t => {
+  const h = await createKernelHarness(t, { runTask: createReportRunner(1) });
+  const { id } = h.board;
+  const { task } = await h.run(startRequest(id, 1));
+  const { task: pending } = await waitTask(h, id, task.id);
+  const tasks = {
+    async run(request) {
+      if (request.action === 'taskDecide') {
+        await h.store.run({
+          action: 'edit', id, expectedRevision: 1, requestId: 'outside',
+          actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '已修改' }],
+        });
+      }
+      return h.run(request);
+    },
+  };
+  const result = await executeTaskBatch({
+    tasks, boardId: id, taskId: task.id, access: h.access, decision: 'approve', requestIdFor,
+    expectedRevision: 1, expectedProposalIds: pending.proposals.map(p => p.id),
+  });
+  assert.equal(result.stoppedReason, 'STALE');
+  assert.equal(result.remainingPending, 1);
+  assert.equal(result.task.approvals.length, 0);
+  assert.equal((await h.store.run({ action: 'get', id })).revision, 2);
 });

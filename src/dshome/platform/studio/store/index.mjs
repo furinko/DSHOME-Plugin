@@ -28,7 +28,7 @@ function signature(request) {
     ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value));
 }
 
-async function dispatch(request, entries, load, publish, session) {
+async function dispatch(request, entries, load, publish, session, { prepare, trackTasks }) {
   const { action, id, requestId, expectedRevision } = request;
   if (action === 'list') {
     const latest = new Map();
@@ -40,22 +40,23 @@ async function dispatch(request, entries, load, publish, session) {
     check(requestKey(requestId), '请提供有效操作 ID。');
     const prior = entries.find(e => e.requestId === requestId);
     const tomb = session.purges().find(item => item.requestId === requestId);
-    if (action === 'receipt') {
-      if (prior) return load(prior);
-      if (tomb) return { board: null,
-        purged: { id: tomb.id, revision: tomb.revision, updatedAt: tomb.updatedAt },
-        cleanup: session.cleanupPending(tomb.id) ? 'pending' : 'done' };
-      return null;
+    // Internal callers can bind a receipt to the exact command they sent.
+    const command = action === 'receipt' ? request.command : request;
+    if ((prior || tomb) && command !== undefined) {
+      check(command?.requestId === requestId && (prior ?? tomb).digest === signature(command),
+        '此操作 ID 已用于其他提交，请核对回执。', 'STALE');
     }
-    hash = signature(request);
-    if (prior) {
-      check(prior.digest === hash, '此操作 ID 已用于其他提交，请核对回执。', 'STALE');
-      return load(prior);
-    }
+    if (prior) return load(prior);
     if (tomb) {
-      check(tomb.digest === hash, '此操作 ID 已用于其他提交，请核对回执。', 'STALE');
-      return { purged: { id: tomb.id, revision: tomb.revision, updatedAt: tomb.updatedAt } };
+      const purged = { id: tomb.id, revision: tomb.revision, updatedAt: tomb.updatedAt };
+      if (action === 'receipt') return { board: null, purged,
+        cleanup: tomb.tasksPending || session.cleanupPending(tomb.id) ? 'pending' : 'done' };
+      // Explicit replay upgrades a pre-journal purge without scanning old ledgers on startup.
+      if (trackTasks && !prepare && tomb.tasksPending === undefined) await session.markTasks(new Set([tomb.id]), true);
+      return { purged };
     }
+    if (action === 'receipt') return null;
+    hash = signature(request);
   }
   let board;
   if (action === 'create') {
@@ -81,13 +82,15 @@ async function dispatch(request, entries, load, publish, session) {
     check(positive(expectedRevision) && expectedRevision === latest.revision, stale, 'STALE');
     if (action === 'purge') {
       check(request.confirm === true, '彻底删除需要明确确认。', 'DENIED');
-      return session.purge({ id, requestId, digest: hash, revision: latest.revision, updatedAt: Date.now(), entries: history });
+      if (prepare) return null;
+      return session.purge({ id, requestId, digest: hash, revision: latest.revision, updatedAt: Date.now(), entries: history, trackTasks });
     }
     const current = load(latest);
     if (action === 'archive') {
       // Archive and restore (archive value:false) both publish a lifecycle
       // revision. Content fields are copied verbatim; chunks stay shared.
       check(typeof request.value === 'boolean', '归档状态无效。');
+      if (prepare) return null;
       board = { ...current, archived: request.value };
     } else {
       if (action !== 'previewRefresh') check(current.archived !== true, archivedMessage, 'INVALID');
@@ -116,24 +119,83 @@ async function dispatch(request, entries, load, publish, session) {
 const queues = new WeakMap();
 export function createStore(facility) {
   const life = new AbortController();
-  let tail = Promise.resolve();
+  let tail = Promise.resolve(), pending;
+  const guard = authorized => () => {
+    try { return !life.signal.aborted && authorized() === true; } catch { return false; }
+  };
+  function enqueue(active, write, run) {
+    const queue = queues.get(facility);
+    const task = queue.tail.then(() => transaction(facility, active, run, { write }));
+    queue.tail = tail = task.then(() => {}, () => {});
+    return task;
+  }
+  function observe(session) {
+    pending = new Set(session.purges().filter(tomb => tomb.tasksPending).map(tomb => tomb.id));
+  }
   return {
     signal: life.signal,
-    async run(input, authorized = () => true) {
-      const active = () => {
-        try { return !life.signal.aborted && authorized() === true; } catch { return false; }
-      };
+    async run(input, authorized = () => true, { beforeWrite, trackTasks } = {}) {
+      const active = guard(authorized);
       check(active(), '操作已取消或授权失效。', 'DENIED');
       check(facility && typeof facility.open === 'function', '当前环境缺少工作台存储服务。', 'UNAVAILABLE');
       guardJson(input, 40 * MIB);
       check(record(input) && (reads.includes(input.action) || writes.includes(input.action) || experiments.includes(input.action)));
       const request = structuredClone(input);
       const isWrite = writes.includes(request.action) || experimentWrites.includes(request.action);
-      const previous = queues.get(facility) ?? Promise.resolve();
-      const task = previous.then(() => transaction(facility, active, (...args) => dispatch(request, ...args), { write: isWrite }));
-      tail = task.then(() => {}, () => {});
-      queues.set(facility, tail);
+      if (!queues.has(facility)) queues.set(facility, { tail, lifecycle: new Map() });
+      const { lifecycle } = queues.get(facility);
+      const claim = {};
+      function attempt(prepare) {
+        return enqueue(active, isWrite && !prepare, async (entries, load, publish, session) => {
+          // A draining task can read this board or try to commit. Reject a
+          // competing write immediately so it can finish without a lock cycle.
+          if (isWrite) for (const { held } of lifecycle.values()) {
+            if (held && held !== request) check(held.id !== request.id && held.requestId !== request.requestId, stale, 'STALE');
+          }
+          const result = await dispatch(request, entries, load, publish, session, { prepare, trackTasks });
+          if (prepare && !result) claim.held = request;
+          if (!prepare && (!pending || isWrite || request.action === 'list')) observe(session);
+          return result;
+        });
+      }
+      if (!beforeWrite) return attempt(false);
+      check(STUDIO_LIFECYCLE_ACTIONS.includes(request.action));
+      // Serialize only lifecycle commands for this board. Stop tasks between
+      // fresh transactions, with the revision and request id reserved until CAS.
+      while (lifecycle.has(request.id)) await lifecycle.get(request.id).done;
+      async function commit() {
+        const replay = await attempt(true);
+        if (replay && request.action === 'archive') return replay;
+        if (!replay) await beforeWrite();
+        return attempt(false);
+      }
+      const task = commit();
+      const release = () => lifecycle.delete(request.id);
+      claim.done = task.then(release, release);
+      lifecycle.set(request.id, claim);
       return task;
+    },
+    async recoverTasks(purgeBoard, authorized, requiredId) {
+      if (!pending?.size) return;
+      const active = guard(authorized), cleaned = new Set();
+      let confirmed = !pending.has(requiredId);
+      // The kernel may need Store reads. Acknowledge only successful work in
+      // a fresh manifest, retaining the durable markers on any interruption.
+      for (const id of pending) {
+        if (!active()) break;
+        try { await purgeBoard(id); cleaned.add(id); } catch { /* retry on next list or write */ }
+      }
+      if (cleaned.size) {
+        try {
+          confirmed = await enqueue(active, true, async (_entries, _load, _publish, session) => {
+            for (const id of cleaned) if (session.cleanupPending(id)) cleaned.delete(id);
+            await session.markTasks(cleaned, false);
+            observe(session);
+            return !pending.has(requiredId);
+          });
+        } catch { /* keep the journal authoritative */ }
+      }
+      check(confirmed, '工作台已删除，附属数据清理尚未确认，请核对删除回执。', 'UNCERTAIN');
     },
     close() { life.abort(); return tail; },
   };

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { sameData } from '../../core/data.mjs';
 import { check, ensureBoard, guardJson, MIB, problem, summary, boardLimit } from './model.mjs';
 import { scenarioSpec } from './scenarios.mjs';
 
@@ -17,6 +18,7 @@ const revision = z.strictObject({
 const tombstone = z.strictObject({
   id: z.string().uuid(), requestId: requestKey, digest: hash,
   revision: z.int().positive(), updatedAt: z.int().nonnegative(),
+  tasksPending: z.boolean().optional(),
 });
 const garbageSchema = z.strictObject({
   entries: z.array(revision).max(20000),
@@ -37,6 +39,12 @@ const pageSpec = { name: 'dshome_studio_pages', version: 1, layout: 'per-record'
 export const digest = value => createHash('sha256').update(value).digest('hex');
 function damaged() { return problem('UNAVAILABLE', '工作台清单或数据块损坏，已停止读写，请保留原数据。'); }
 function requireIntact(ok) { if (!ok) throw damaged(); }
+
+// The current handle must reflect each write before the next step can rely on it.
+async function putVerified(table, key, value) {
+  await table.put(key, value);
+  requireIntact(sameData(table.get(key), value));
+}
 
 function encode(board) {
   const refs = [], blocks = new Map();
@@ -129,7 +137,7 @@ function verify(head, chunks) {
 // exactly the new, unreferenced keys, making even an interrupted batch safe to reap.
 export async function transaction(facility, authorized, run, options = {}) {
   const write = options.write === true;
-  let index, pages, auxiliary, result, error, publishing = false, head;
+  let index, pages, auxiliary, result, error, publishing = false, scenarioWrite = false, head;
   const auth = () => check(authorized() === true, '操作已取消或授权失效。', 'DENIED');
   try {
     auth();
@@ -143,12 +151,13 @@ export async function transaction(facility, authorized, run, options = {}) {
 
     // Chunk reclamation is a prerequisite for clearing pending/garbage entries:
     // a failure here must keep the write from making the manifest inconsistent.
-    async function sweepChunks(garbage, liveRefs, pending) {
-      const drop = new Set();
-      for (const entry of garbage?.entries ?? []) for (const id of entry.refs) if (!liveRefs.has(id)) drop.add(id);
-      for (const id of pending ?? []) if (!liveRefs.has(id)) drop.add(id);
+    async function sweepChunks({ pending, garbage, entries }) {
+      const drop = new Set(pending);
+      for (const entry of garbage?.entries ?? []) for (const id of entry.refs) drop.add(id);
+      for (const entry of entries) for (const id of entry.refs) drop.delete(id);
       const keys = [...drop].filter(id => chunks.get(id) !== undefined);
       if (keys.length) await chunks.deleteMany(keys);
+      requireIntact(keys.every(id => chunks.get(id) === undefined));
     }
 
     // Scenario documents live in a separate optional domain. Its failure must
@@ -162,10 +171,15 @@ export async function transaction(facility, authorized, run, options = {}) {
         const experiments = await session.open(scenarioSpec, 'experiments');
         const existing = scenes.filter(id => experiments.get(id) !== undefined);
         if (existing.length) await experiments.deleteMany(existing);
-        return [];
+        return existing.filter(id => experiments.get(id) !== undefined);
       } catch {
         return scenes;
       }
+    }
+
+    async function commitHead(next) {
+      await session.commit(table, 'owner', next);
+      head = next;
     }
 
     // Writes finish any published-but-uncleaned purge (or interrupted staging
@@ -175,9 +189,8 @@ export async function transaction(facility, authorized, run, options = {}) {
       const pending = head.pending ?? [];
       const hasGarbage = !!(garbage && ((garbage.entries?.length ?? 0) > 0 || (garbage.scenarios?.length ?? 0) > 0));
       if (!hasGarbage && pending.length === 0) return;
-      const liveRefs = new Set(head.entries.flatMap(entry => entry.refs));
       publishing = true;
-      await sweepChunks(garbage, liveRefs, pending);
+      await sweepChunks(head);
       const remainingScenarios = await sweepScenarios(garbage);
       const changed = pending.length > 0 || (garbage?.entries?.length ?? 0) > 0 ||
         remainingScenarios.length !== (garbage?.scenarios?.length ?? 0);
@@ -187,8 +200,7 @@ export async function transaction(facility, authorized, run, options = {}) {
         if (head.purges?.length) next.purges = head.purges;
         if (remainingScenarios.length) next.garbage = { entries: [], scenarios: remainingScenarios };
         check(headSchema.safeParse(next).success, '工作台清单损坏。', 'UNAVAILABLE');
-        await table.put('owner', next);
-        head = next;
+        await commitHead(next);
       }
       publishing = false;
     }
@@ -196,18 +208,11 @@ export async function transaction(facility, authorized, run, options = {}) {
     async function publish(board, requestId, signature) {
       const { refs, blocks } = encode(board);
       const entry = { ...summary(board), requestId, digest: signature, refs };
-      const next = { entries: [...head.entries, entry], pending: [] };
-      if (head.purges?.length) next.purges = head.purges;
-      requireIntact(!head.garbage || head.garbage.entries.length === 0);
-      // A scenario-domain failure may leave only its cleanup markers behind;
-      // later writes keep them until the optional domain is reachable again.
-      if (head.garbage?.scenarios?.length) next.garbage = { entries: [], scenarios: head.garbage.scenarios };
+      // Recovery may leave scenario cleanup markers. Carry them through every step.
+      requireIntact(!head.pending?.length && !head.garbage?.entries.length);
+      const next = { ...head, entries: [...head.entries, entry], pending: [] };
       check(headSchema.safeParse(next).success, '工作台历史版本或分块数量超限。', 'CAPACITY');
       guardJson(next, 8 * MIB);
-      if (head.pending?.length) {
-        auth();
-        await chunks.deleteMany(head.pending.filter(id => chunks.get(id) !== undefined));
-      }
       const pending = [];
       let capacity = 256 * MIB;
       for (const [, value] of chunks.entries()) capacity -= value.length;
@@ -219,50 +224,44 @@ export async function transaction(facility, authorized, run, options = {}) {
       check(capacity >= 0, '工作台独立数据区（256 MiB）已满，请缩小数据范围。', 'CAPACITY');
       auth();
       if (pending.length) {
-        const staging = { entries: head.entries, pending };
-        if (head.purges?.length) staging.purges = head.purges;
-        if (head.garbage?.scenarios?.length) staging.garbage = { entries: [], scenarios: head.garbage.scenarios };
-        await table.put('owner', staging);
+        const staging = { ...head, pending };
+        await putVerified(table, 'owner', staging);
         try {
           for (const id of pending) {
             auth();
-            await chunks.put(id, blocks.get(id));
+            await putVerified(chunks, id, blocks.get(id));
           }
           auth();
         } catch (e) {
           // The old pointer is still authoritative. Failed cleanup leaves the
           // journal above for a fresh handle, never a partially visible board.
           try {
-            await chunks.deleteMany(pending.filter(id => chunks.get(id) !== undefined));
-            const restored = { entries: head.entries, pending: [] };
-            if (head.purges?.length) restored.purges = head.purges;
-            if (head.garbage?.scenarios?.length) restored.garbage = { entries: [], scenarios: head.garbage.scenarios };
-            await table.put('owner', restored);
+            await sweepChunks(staging);
+            await putVerified(table, 'owner', head);
           } catch { /* quarantined unit: the next open must read the journal */ }
           throw e;
         }
       }
-      auth();
-      publishing = true;
-      await table.put('owner', next);
-      head = next;
+      await commitHead(next);
       return board;
     }
 
     // The first manifest put is the logical commit of a purge. Any later
     // cleanup failure is reported as UNCERTAIN; retrying the same request or
     // any later write finishes removing garbage without reviving the target.
-    async function purge({ id, requestId, digest: signature, revision: targetRevision, updatedAt, entries: targetEntries }) {
+    async function purge({ id, requestId, digest: signature, revision: targetRevision, updatedAt, entries: targetEntries, trackTasks }) {
       auth();
       const remaining = head.entries.filter(entry => entry.id !== id);
       const garbage = {
         entries: [...(head.garbage?.entries ?? []), ...targetEntries],
         scenarios: [...new Set([...(head.garbage?.scenarios ?? []), id])],
       };
-      const garbageIds = new Set(garbage.entries.map(entry => entry.id));
-      const purges = [...(head.purges ?? []), { id, requestId, digest: signature, revision: targetRevision, updatedAt }];
+      const garbageIds = new Set([...garbage.scenarios, ...garbage.entries.map(entry => entry.id)]);
+      const tomb = { id, requestId, digest: signature, revision: targetRevision, updatedAt };
+      if (trackTasks) tomb.tasksPending = true;
+      const purges = [...(head.purges ?? []), tomb];
       while (purges.length > tombstoneLimit) {
-        const index = purges.findIndex(item => !garbageIds.has(item.id));
+        const index = purges.findIndex(item => !item.tasksPending && !garbageIds.has(item.id));
         check(index >= 0, '工作台历史版本或删除回执数量超限。', 'CAPACITY');
         purges.splice(index, 1);
       }
@@ -271,12 +270,8 @@ export async function transaction(facility, authorized, run, options = {}) {
       check(remaining.length + garbage.entries.length <= 20000, '工作台历史版本或分块数量超限。', 'CAPACITY');
       check(headSchema.safeParse(next).success, '工作台历史版本或分块数量超限。', 'CAPACITY');
       guardJson(next, 8 * MIB);
-      auth();
-      publishing = true;
-      await table.put('owner', next);
-      head = next;
-      const liveRefs = new Set(remaining.flatMap(entry => entry.refs));
-      await sweepChunks(garbage, liveRefs, pending);
+      await commitHead(next);
+      await sweepChunks(head);
       const remainingScenarios = await sweepScenarios(garbage);
       // The logical delete is already published. Failing to clean the optional
       // scenario domain leaves its marker in garbage and surfaces UNCERTAIN;
@@ -287,8 +282,7 @@ export async function transaction(facility, authorized, run, options = {}) {
       if (purges.length) cleared.purges = purges;
       check(headSchema.safeParse(cleared).success, '工作台历史版本或删除回执数量超限。', 'CAPACITY');
       guardJson(cleared, 8 * MIB);
-      await table.put('owner', cleared);
-      head = cleared;
+      await commitHead(cleared);
       return { purged: { id, revision: targetRevision, updatedAt } };
     }
 
@@ -307,9 +301,18 @@ export async function transaction(facility, authorized, run, options = {}) {
       async commit(target, key, value) {
         auth();
         publishing = true;
-        await target.put(key, value);
+        scenarioWrite = target !== table;
+        await putVerified(target, key, value);
       },
       purges: () => head.purges ?? [],
+      async markTasks(ids, tasksPending) {
+        const purges = session.purges().map(tomb => ids.has(tomb.id) && tomb.tasksPending !== tasksPending
+          ? { ...tomb, tasksPending } : tomb);
+        if (purges.every((tomb, i) => tomb === head.purges[i])) return;
+        const next = { ...head, purges };
+        guardJson(next, 8 * MIB);
+        await commitHead(next);
+      },
       cleanupPending: id => (head.garbage?.entries ?? []).some(entry => entry.id === id) ||
         (head.garbage?.scenarios ?? []).includes(id),
       purge,
@@ -322,7 +325,7 @@ export async function transaction(facility, authorized, run, options = {}) {
     try { await pages?.close(); } catch (e) { error ??= e; }
     try { await index?.close(); } catch (e) { error ??= e; }
   }
-  if (publishing && (error || !authorized())) throw problem('UNCERTAIN', auxiliary ? '保存结果不明，请重新读取试算情景。' : '保存结果不明，请先查询操作回执。');
+  if (publishing && (error || !authorized())) throw problem('UNCERTAIN', scenarioWrite ? '保存结果不明，请重新读取试算情景。' : '保存结果不明，请先查询操作回执。');
   if (error?.publicMessage) throw error;
   if (error) throw problem('UNAVAILABLE', '工作台存储不可用，未确认新版本。');
   auth();

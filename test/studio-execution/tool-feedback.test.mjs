@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createTaskTools } from '../../src/dshome/platform/studio/execution/tools.mjs';
-import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import {
   createKernelHarness, boardB, boardA, restockRequest, startRequest, waitTask,
 } from './task-fixtures.mjs';

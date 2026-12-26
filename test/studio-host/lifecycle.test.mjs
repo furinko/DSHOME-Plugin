@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createController } from '../../src/dshome/platform/studio/host/controller.mjs';
 import { createStudioHost } from '../../src/dshome/platform/studio/host/index.mjs';
-import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
+import { parse, STUDIO_REQUESTS } from '../../src/dshome/platform/studio/host/requests.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../../src/dshome/platform/studio/store/resolve.mjs';
 import { isStudioWrite } from '../../src/dshome/platform/wire.mjs';
 import { memory } from '../studio-store/fixtures.mjs';
@@ -100,11 +100,24 @@ test('controller dispatches archive/purge and receipt purged shape; archive/purg
   ownerValid = true;
   await assert.rejects(call({ action: 'purge', ...base, confirm: true }, undefined, undefined, () => ownerValid),
     { code: 'UNCERTAIN' });
-  // Sanity: the shared write vocabulary covers the platform fence too.
-  for (const action of STUDIO_WRITE_ACTIONS) {
-    assert.equal(isStudioWrite({ action: 'studio', request: { action } }), true, action);
+});
+
+test('every public Studio request has a transport policy for lost responses', () => {
+  const reads = [
+    'list', 'get', 'history', 'receipt', 'scenarios', 'export', 'preflight', 'poll',
+    'operationPoll', 'operationList', 'triggerStatus', 'taskList', 'taskGet', 'taskDraft',
+    'playbookStatus', 'assistantGet', 'assistantCardDetail',
+  ];
+  const transient = [
+    'manual', 'import', 'upgrade', 'compose', 'start', 'refresh', 'revise', 'inspectBinding',
+    'bind', 'amend', 'renew', 'stop', 'operationStart', 'operationBatch', 'operationStop',
+    'operationDiscard', 'triggerArm', 'triggerDisarm',
+  ];
+  const nonWrites = [...reads, ...transient];
+  assert.deepEqual([...nonWrites, ...STUDIO_WRITE_ACTIONS].sort(), Object.keys(STUDIO_REQUESTS).sort());
+  for (const action of Object.keys(STUDIO_REQUESTS)) {
+    assert.equal(isStudioWrite({ action: 'studio', request: { action } }), !nonWrites.includes(action), action);
   }
-  assert.equal(isStudioWrite({ action: 'studio', request: { action: 'list' } }), false);
   assert.equal(isStudioWrite({ action: 'dispatch' }), false);
 });
 

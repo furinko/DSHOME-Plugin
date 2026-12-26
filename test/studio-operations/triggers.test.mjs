@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createStudioHost } from '../../src/dshome/platform/studio/host/index.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { exportPackage, importPackage, composeDefinitions } from '../../src/dshome/platform/studio/portable/index.mjs';
-import { feedbackProbe, novelProbe, stockProbe, PROBES, memory, fakeLlm, waitRun, createBoard, operationStart, triggerArm } from './probes.mjs';
+import { feedbackProbe, PROBES, memory, fakeLlm, waitRun, createBoard, operationStart, triggerArm } from './probes.mjs';
 
 const clone = value => structuredClone(value);
 

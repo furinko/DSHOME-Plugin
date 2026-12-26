@@ -351,7 +351,7 @@ test('capabilities add execution without rewriting operations facts or guides', 
   assert.ok(ENGINE_GUIDE.indexOf(wiredLine) >= 0);
   assert.ok(ENGINE_GUIDE.indexOf(wiredLine) + wiredLine.length <= 4000, 'execution wired facts fit the default inspect slice');
   const defaultSlice = ENGINE_GUIDE.slice(0, 4000);
-  for (const fact of ['propose-only', '不自动审批/提交/重试', '无后台', '正式写入须 owner 批准']) {
+  for (const fact of ['propose-only', '不自动审批/提交/重试', '无后台', '正式写入须 owner 批准', '本台自动批准、阶段托管']) {
     assert.ok(CAPABILITY_GUIDE.includes(fact), `CAPABILITY_GUIDE keeps ${fact}`);
     assert.ok(defaultSlice.includes(fact), `default 4000-char inspect slice keeps ${fact}`);
   }

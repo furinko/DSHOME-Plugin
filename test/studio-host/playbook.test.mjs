@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sampleDefinition, boardA, createHostHarness, scriptRunner, until, seedBoard } from '../studio-execution/task-fixtures.mjs';
+import {
+  sampleDefinition, boardA, createHostHarness, createKernelHarness, scriptRunner, startRequest, taskMemory, until, waitTask, seedBoard,
+} from '../studio-execution/task-fixtures.mjs';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
 import { createTaskKernel } from '../../src/dshome/platform/studio/execution/kernel.mjs';
 import { createModelBudget } from '../../src/dshome/platform/studio/engine/budget.mjs';
 import { openSources } from '../../src/dshome/platform/studio/sources/index.mjs';
-import { taskMemory } from '../studio-execution/task-fixtures.mjs';
-import { resolveStageInputs, resolvePlaybookTransition, loopVisitKey, pickBatchProposals, nextStageKey, stageDefinitionsFor, createPlaybookRunner } from '../../src/dshome/platform/studio/host/playbook.mjs';
+import { resolveStageInputs, resolvePlaybookTransition, loopVisitKey, nextStageKey, stageDefinitionsFor } from '../../src/dshome/platform/studio/host/playbook-graph.mjs';
+import { pickBatchProposals } from '../../src/dshome/platform/studio/host/task-batch.mjs';
+import { createPlaybookRunner } from '../../src/dshome/platform/studio/host/playbook.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
+import { requestDigest } from '../../src/dshome/platform/studio/execution/identity.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../../src/dshome/platform/studio/store/resolve.mjs';
 import { stageGraphHasCycle } from '../../scripts/lib/stage-graph.mjs';
@@ -29,6 +33,11 @@ function withTimeout(promise, ms, label) {
     promise,
     new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('withTimeout: ' + label)), ms); }),
   ]).finally(() => clearTimeout(timer));
+}
+
+function selection(snapshot, key) {
+  const stage = snapshot.stages.find(s => s.key === key);
+  return { taskId: stage.taskId, proposalIds: stage.pendingItems.map(p => p.proposalId), expectedRevision: snapshot.revision };
 }
 
 function makePbDef() {
@@ -85,6 +94,12 @@ function pbRunnerScript(counter, opts = {}) {
   });
 }
 
+async function tickStatus(h, peer, focusStageKey) {
+  const id = h.board.id;
+  await h.host.playbookTick(id);
+  return h.run({ action: 'playbookStatus', id, ...(focusStageKey && { focusStageKey }) }, peer);
+}
+
 async function runPbHost(t, { definition = makePbDef(), runTask, playbookOpts } = {}) {
   const counter = { n: 0 };
   const h = await createHostHarness(t, {
@@ -105,7 +120,7 @@ test('playbook wire parse: 白名单字段、mode/decision/stageKey/consent/sele
   assert.throws(() => parse({ action: 'playbookRun', id: 'b1', expectedRevision: 2, consent: true, requestId: 'r1', provider: 'p-only' }));
   assert.throws(() => parse({ action: 'playbookDecide', id: 'b1', expectedRevision: 1, decision: 'reject', requestId: 'r1' }));
   assert.throws(() => parse({ action: 'playbookDecide', id: 'b1', expectedRevision: 1, decision: 'purge', proposalId: 'p1', requestId: 'r1' }));
-  assert.ok(parse({ action: 'playbookDecide', id: 'b1', expectedRevision: 1, stageKey: 'plan', decision: 'approve', continueNext: true, requestId: 'r1' }).continueNext);
+  assert.ok(parse({ action: 'playbookDecide', id: 'b1', expectedRevision: 1, stageKey: 'plan', taskId: 'tx', proposalIds: ['p1'], decision: 'approve', continueNext: true, requestId: 'r1' }).continueNext);
   for (const action of ['playbookRun', 'playbookDecide', 'playbookStop']) assert.ok(STUDIO_WRITE_ACTIONS.includes(action), action);
   assert.ok(!STUDIO_WRITE_ACTIONS.includes('playbookStatus'));
 });
@@ -125,7 +140,7 @@ test('resolveStageInputs 纯函数: 选中优先、单选/多选取数、可选�
   assert.equal(r1.ok, true);
   assert.deepEqual(r1.inputs, [{ key: 'single', rowIds: ['b'] }, { key: 'multi', rowIds: ['b'] }]);
   const rNoSel = resolveStageInputs({ board, template, stage: { label: 'S', allowEmptyInputs: ['emptyRef'] }, selected: {} });
-  assert.deepEqual(rNoSel.inputs[1].rowIds, ['a', 'b', 'c'], 'unselected multiple input takes up to 8 table rows');
+  assert.deepEqual(rNoSel.inputs.find(inp => inp.key === 'multi').rowIds, ['a', 'b', 'c'], 'unselected multiple input takes up to 8 table rows');
   assert.equal(r1.skipped.length, 2);
 
   const r2 = resolveStageInputs({ board, template, stage: { label: 'S', allowEmptyInputs: [] }, selected: { t1: ['b'] } });
@@ -187,7 +202,7 @@ test('手动步进: 阶段发起→待审不自动批→批准落表→continueN
   assert.equal((await h.run({ action: 'get', id: h.board.id }, peer)).revision, 1, 'step mode never auto-commits');
 
   const dec = await h.run({
-    action: 'playbookDecide', id: h.board.id, expectedRevision: 1, stageKey: 'plan',
+    action: 'playbookDecide', id: h.board.id, stageKey: 'plan', ...selection(sWaiting, 'plan'),
     decision: 'approve', continueNext: true, requestId: 'd-1',
   }, peer);
   assert.equal(dec.lastAction.approvedCount, 1, JSON.stringify(dec.lastAction));
@@ -232,9 +247,9 @@ test('continueNext 在模型仍在运行时不提前推进下一阶段', async t
   const r = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, expectedRevision: 1, stageKey: 'plan', mode: 'step', consent: true, requestId: 'early-1' }, peer);
   const taskId = r.lastAction.taskId;
   await withTimeout(stagedPromise, 6000, 'stagedPromise');
-  await until(() => h.run({ action: 'taskGet', id: h.board.id, taskId }, peer), d => d.task.proposals.some(p => p.status === 'pending'));
+  const early = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].pendingItems.length);
 
-  const dec = await h.run({ action: 'playbookDecide', id: h.board.id, expectedRevision: 1, stageKey: 'plan', decision: 'approve', continueNext: true, requestId: 'early-d' }, peer);
+  const dec = await h.run({ action: 'playbookDecide', id: h.board.id, ...selection(early, 'plan'), stageKey: 'plan', decision: 'approve', continueNext: true, requestId: 'early-d' }, peer);
   assert.equal(dec.lastAction.approvedCount, 1);
   assert.equal(dec.lastAction.next?.outcome, 'paused_review', JSON.stringify(dec.lastAction));
   const list = await h.run({ action: 'taskList', id: h.board.id }, peer);
@@ -265,7 +280,7 @@ test('auto 托管接力: 自动批 CRUD 提案并按顺序跑完两阶段后自�
   assert.equal(r0.pipelineActive, true);
 
   const finalSnap = await until(
-    () => h.run({ action: 'playbookStatus', id: h.board.id, focusStageKey: 'plan' }, peer),
+    () => tickStatus(h, peer, 'plan'),
     s => s.pipelineActive === false && s.stages.every(x => x.state === 'done'),
     { timeout: 8000, message: 'auto pipeline completes both stages' },
   );
@@ -303,7 +318,7 @@ test('auto 异常即停: 外部提交导致版本偏移时剩余旧基线提案�
   // Let model finish its run so task settles with pending proposal at old baseRevision.
   releaseGate();
   const after = await until(
-    () => h.run({ action: 'playbookStatus', id: h.board.id }, peer),
+    () => tickStatus(h, peer),
     s => s.pipelineActive === false,
     { timeout: 8000 },
   );
@@ -325,7 +340,7 @@ test('auto 模型失败即停 & next 回环受默认 maxVisits=3 干净暂停收
   });
   const peer = new AbortController().signal;
   await hFail.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: hFail.board.id, mode: 'auto', stageKey: 'plan', consent: true, requestId: 'fail-run' }, peer);
-  const fSnap = await until(() => hFail.run({ action: 'playbookStatus', id: hFail.board.id }, peer), s => s.pipelineActive === false, { timeout: 8000 });
+  const fSnap = await until(() => tickStatus(hFail, peer), s => s.pipelineActive === false, { timeout: 8000 });
   assert.equal(fSnap.mode, 'step');
   assert.equal(fSnap.stages[0].state, 'error');
   assert.ok(fSnap.error && fSnap.stages.every(s => s.state !== 'running'));
@@ -335,7 +350,7 @@ test('auto 模型失败即停 & next 回环受默认 maxVisits=3 干净暂停收
   cycDef.playbook.stages[1].next = 'plan';
   const hCyc = await runPbHost(t, { definition: cycDef, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
   await hCyc.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: hCyc.board.id, mode: 'auto', stageKey: 'plan', consent: true, requestId: 'cyc-run' }, peer);
-  const cycSnap = await until(() => hCyc.run({ action: 'playbookStatus', id: hCyc.board.id }, peer), s => s.loopPause !== null || s.pipelineActive === false, { timeout: 15000 });
+  const cycSnap = await until(() => tickStatus(hCyc, peer), s => s.loopPause !== null || s.pipelineActive === false, { timeout: 15000 });
   assert.equal(cycSnap.error, null, 'default loop visit cap pauses cleanly without error');
   assert.equal(cycSnap.pipelineActive, false);
   assert.equal(cycSnap.mode, 'step');
@@ -347,7 +362,7 @@ test('auto 模型失败即停 & next 回环受默认 maxVisits=3 干净暂停收
   const stoppedCyc = await hCyc.run({ action: 'playbookStop', id: hCyc.board.id, requestId: 'cyc-stop-1' }, peer);
   assert.equal(stoppedCyc.loopPause, null, 'playbookStop clears loopPause state');
   await hCyc.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: hCyc.board.id, mode: 'auto', stageKey: 'plan', consent: true, requestId: 'cyc-run-2' }, peer);
-  await until(() => hCyc.run({ action: 'playbookStatus', id: hCyc.board.id }, peer), s => s.loopPause !== null, { timeout: 15000, message: 'second loop batch pauses at visit cap' });
+  await until(() => tickStatus(hCyc, peer), s => s.loopPause !== null, { timeout: 15000, message: 'second loop batch pauses at visit cap' });
   const listCyc2 = await hCyc.run({ action: 'taskList', id: hCyc.board.id }, peer);
   assert.equal(listCyc2.tasks.length, 12, 'fresh user run resets chain budget and executes another bounded 6-task batch, got ' + listCyc2.tasks.length);
 });
@@ -418,7 +433,9 @@ test('optional required:false 输入未显式选中时不预填首行、显式�
     { key: 'ref', label: '参照', table: 'ch', multiple: false, required: false },
   ] };
   const noSel = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: {} });
-  assert.deepEqual(noSel.inputs, [{ key: 'target', rowIds: ['c1'] }], 'optional input omitted when user did not select rows');
+  assert.deepEqual(noSel.inputs, []);
+  assert.equal(noSel.missing[0].reason, 'ambiguous');
+  assert.match(noSel.message, /c1、c2/);
   assert.equal(noSel.skipped.some(s => s.key === 'ref' && s.optional), true);
   const withSel = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: { ch: ['c2'] } });
   assert.ok(withSel.inputs.some(i => i.key === 'ref' && i.rowIds[0] === 'c2'), 'selected rows on optional input are included');
@@ -434,7 +451,7 @@ test('auto 良性 0 提案默认跳过并接力下游：前段目标已存在不
   const h = await runPbHost(t, { runTask: runner, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
   const peer = new AbortController().signal;
   await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'plan', mode: 'auto', provider: 'fixture', model: 'model-a', consent: true, requestId: 'nc-continue-1' }, peer);
-  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 10000 });
+  const snap = await until(() => tickStatus(h, peer), s => s.pipelineActive === false, { timeout: 10000 });
   assert.equal(snap.error, null, JSON.stringify(snap.error));
   assert.equal(snap.mode, 'auto', 'auto pipeline stays in auto mode and finishes rather than dropping to manual on benign skip');
   assert.equal(snap.stages[0].state, 'no_change', 'skipped stage keeps no_change historical marker on its cell');
@@ -454,7 +471,7 @@ test('auto 阶段显式 onNoChange:pause 时 0 提案即干净暂停且不跑下
   const h = await runPbHost(t, { definition: def, runTask: skipRunner, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
   const peer = new AbortController().signal;
   await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'plan', mode: 'auto', provider: 'fixture', model: 'model-a', consent: true, requestId: 'nc-pause-1' }, peer);
-  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 8000 });
+  const snap = await until(() => tickStatus(h, peer), s => s.pipelineActive === false, { timeout: 8000 });
   assert.equal(snap.mode, 'step');
   assert.equal(snap.error, null, 'explicit onNoChange pause is a clean pause without error');
   assert.equal(snap.stages[0].state, 'no_change', JSON.stringify(snap.stages[0]));
@@ -476,7 +493,7 @@ test('auto 连续 3 阶段均 0 落表提案触发防空转熔断暂停；再次
   const h = await runPbHost(t, { definition: def, runTask: skipRunner, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
   const peer = new AbortController().signal;
   await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'k1', mode: 'auto', provider: 'fixture', model: 'model-a', consent: true, requestId: 'nc-streak-1' }, peer);
-  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 10000 });
+  const snap = await until(() => tickStatus(h, peer), s => s.pipelineActive === false, { timeout: 10000 });
   assert.equal(snap.error, null, 'no-progress circuit breaker pauses cleanly without red error');
   assert.equal(snap.mode, 'step');
   assert.ok(snap.notice.includes('连续 3 个阶段'), snap.notice);
@@ -484,8 +501,8 @@ test('auto 连续 3 阶段均 0 落表提案触发防空转熔断暂停；再次
     const list = await h.run({ action: 'taskList', id: h.board.id }, peer);
     const out = {};
     for (const s of list.tasks) {
-      const m = String(s.title || '').match(/\[阶段:(k[123])\]/);
-      if (m) out[m[1]] = (out[m[1]] ?? 0) + 1;
+      const key = s.stage?.key;
+      if (key) out[key] = (out[key] ?? 0) + 1;
     }
     return { total: list.tasks.length, out };
   };
@@ -493,7 +510,7 @@ test('auto 连续 3 阶段均 0 落表提案触发防空转熔断暂停；再次
   assert.deepEqual(c1, { total: 3, out: { k1: 1, k2: 1, k3: 1 } }, 'stopped right after 3rd consecutive no-op instead of cycling to maxVisits');
 
   await h.run({ action: 'playbookRun', id: h.board.id, stageKey: 'k1', mode: 'auto', provider: 'fixture', model: 'model-a', consent: true, requestId: 'nc-streak-2' }, peer);
-  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 10000 });
+  await until(() => tickStatus(h, peer), s => s.pipelineActive === false, { timeout: 10000 });
   const c2 = await countByTag();
   assert.deepEqual(c2, { total: 6, out: { k1: 2, k2: 2, k3: 2 } }, 'fresh user run resets streak and runs another bounded 3-task batch');
 });
@@ -562,7 +579,7 @@ test('queued 排队任务在阶段状态单独显示 queued（排队中）而非
   const peer = new AbortController().signal;
   await h.run({ action: 'taskStart', id: h.board.id, expectedRevision: 1, requestId: 'q-t1', templateKey: 'step_report', provider: 'fixture', model: 'model-a', consent: true, inputs: [{ key: 'contract_ref', rowIds: ['c1'] }] }, peer);
   await withTimeout(firstP, 5000, 'first-entered');
-  await h.run({ action: 'taskStart', id: h.board.id, expectedRevision: 1, requestId: 'q-t2', templateKey: 'step_report', title: '[阶段:report] 撰写报告', provider: 'fixture', model: 'model-a', consent: true, inputs: [{ key: 'contract_ref', rowIds: ['c1'] }] }, peer);
+  await h.run({ action: 'playbookRun', id: h.board.id, expectedRevision: 1, requestId: 'q-t2', stageKey: 'report', mode: 'step', provider: 'fixture', model: 'model-a', consent: true }, peer);
   const s = await h.run({ action: 'playbookStatus', id: h.board.id, focusStageKey: 'report' }, peer);
   const rs = s.stages.find(x => x.key === 'report');
   assert.equal(rs.taskStatus, 'queued');
@@ -629,7 +646,7 @@ function parsePromptInputs(options) {
   return m ? JSON.parse(m[1]) : [];
 }
 
-test('resolveStageInputs 目标游标 pins：仅单目标输入优先沿用 pins，多值输入忽略 pins，失效 pin 回退正常', () => {
+test('resolveStageInputs 目标游标 pins：仅单目标输入优先沿用 pins，多值输入忽略 pins，失效 pin 暂停补选', () => {
   const board = { definition: { tables: [{ key: 't1', label: '目标表' }, { key: 't2', label: '他表' }] }, data: { t1: [{ _id: 'a' }, { _id: 'b' }, { _id: 'c' }], t2: [{ _id: 'x' }] } };
   const template = { inputs: [
     { key: 'single', label: '单目标', table: 't1', multiple: false, required: true },
@@ -643,7 +660,9 @@ test('resolveStageInputs 目标游标 pins：仅单目标输入优先沿用 pins
   const rNoSel = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: {}, pins: { t1: ['b'] } });
   assert.deepEqual(rNoSel.inputs.find(i => i.key === 'single').rowIds, ['b']);
   const rStale = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: {}, pins: { t1: ['gone-row'] } });
-  assert.deepEqual(rStale.inputs.find(i => i.key === 'single').rowIds, ['a'], 'deleted pin id is ignored and falls back to first row');
+  assert.equal(rStale.ok, false);
+  assert.equal(rStale.missing[0].reason, 'lost');
+  assert.equal(rStale.inputs.some(i => i.key === 'single'), false);
 });
 
 test('resolvePlaybookTransition 按 pin 行求值分支、支持 branch.table 指定表、运行时求值异常安全回退', () => {
@@ -659,7 +678,13 @@ test('resolvePlaybookTransition 按 pin 行求值分支、支持 branch.table �
   const auditStage = stages[1];
   assert.equal(resolvePlaybookTransition({ board, stages, stage: auditStage, template, pins: { jobs: ['j1'] } }).nextKey, 'finish', 'pinned j1 satisfies branch -> finish');
   assert.equal(resolvePlaybookTransition({ board, stages, stage: auditStage, template, pins: { jobs: ['j2'] } }).nextKey, 'revise', 'pinned j2 misses branch -> fallback revise (not fooled by j1=95 in table)');
-  assert.equal(resolvePlaybookTransition({ board, stages, stage: auditStage, template, pins: {} }).nextKey, 'finish', 'no pin falls back to stage single-target input row j1');
+  const missing = resolvePlaybookTransition({ board, stages, stage: auditStage, pins: {} });
+  assert.equal(missing.nextKey, null);
+  assert.match(missing.blocked, /J1、J2/);
+  const lost = resolvePlaybookTransition({ board: { ...board, data: { ...board.data, jobs: board.data.jobs.slice(0, 1) } },
+    stages, stage: auditStage, pins: { jobs: ['j2'] } });
+  assert.equal(lost.nextKey, null);
+  assert.match(lost.blocked, /不存在/);
   const def2 = makeLoopDef();
   def2.playbook.stages[1].branches = [{ when: 'score / div > 1', table: 'jobs', next: 'finish' }];
   const v2 = validateDefinition(def2);
@@ -708,7 +733,7 @@ test('auto 非线性闭环：新建行 pin 传给下游单目标、按分支走 
   const h = await createHostHarness(t, { definition: def, data: { jobs: [{ _id: 'j-old', code: 'J-OLD', state: 'done', score: 80, div: 1 }], notes: [] }, runTask: runner, playbook: { timer: false, pumpThrottleMs: 0 } });
   const peer = new AbortController().signal;
   await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'seed', mode: 'auto', consent: true, requestId: 'loop-e2e-1' }, peer);
-  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 12000, message: 'nonlinear loop finishes via pass branch' });
+  const snap = await until(() => tickStatus(h, peer), s => s.pipelineActive === false, { timeout: 12000, message: 'nonlinear loop finishes via pass branch' });
   assert.equal(snap.error, null, JSON.stringify(snap.error));
   assert.equal(snap.loopPause, null);
   assert.deepEqual(callsLog, ['seed', 'audit', 'revise', 'audit', 'finish']);
@@ -769,7 +794,7 @@ test('auto 条件分支未命中持续回环到 loop.maxVisits 干净暂停，�
   const h = await createHostHarness(t, { definition: def, data: { jobs: [], notes: [] }, runTask: runner, playbook: { timer: false, pumpThrottleMs: 0 } });
   const peer = new AbortController().signal;
   await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'seed', mode: 'auto', consent: true, requestId: 'lp-1' }, peer);
-  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 12000 });
+  const snap = await until(() => tickStatus(h, peer), s => s.pipelineActive === false, { timeout: 12000 });
   assert.equal(snap.error, null, 'loop limit pause is not an error');
   assert.equal(snap.mode, 'step');
   assert.ok(snap.loopPause && snap.loopPause.attemptedStageKey === 'audit' && snap.loopPause.fromStageKey === 'revise' && snap.loopPause.visits === 2 && snap.loopPause.maxVisits === 2, JSON.stringify(snap.loopPause));
@@ -778,7 +803,7 @@ test('auto 条件分支未命中持续回环到 loop.maxVisits 干净暂停，�
   // Resume auto from loopPause.attemptedStageKey like the panel's primary button does (loopVisits reset -> another bounded batch).
   const rResume = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: snap.loopPause.attemptedStageKey, mode: 'auto', consent: true, requestId: 'lp-resume-auto' }, peer);
   assert.equal(rResume.loopPause, null, 'resuming auto clears loopPause immediately');
-  const snap2 = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.loopPause !== null, { timeout: 12000, message: 'resumed loop pauses again at maxVisits cleanly' });
+  const snap2 = await until(() => tickStatus(h, peer), s => s.loopPause !== null, { timeout: 12000, message: 'resumed loop pauses again at maxVisits cleanly' });
   assert.equal(snap2.error, null);
   assert.ok(snap2.loopPause && snap2.loopPause.visits >= 2);
 });
@@ -808,8 +833,8 @@ test('手动步进 playbookDecide：continueNext:false 也更新 pins；continue
   const peer = new AbortController().signal;
   const r1 = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 's_seed', mode: 'step', consent: true, requestId: 'md-1' }, peer);
   assert.equal(r1.lastAction.outcome, 'started');
-  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].state === 'needs_review', { timeout: 8000 });
-  const dec = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 's_seed', decision: 'approve', continueNext: true, requestId: 'md-d1' }, peer);
+  const seed = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].state === 'needs_review', { timeout: 8000 });
+  const dec = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 's_seed', ...selection(seed, 's_seed'), decision: 'approve', continueNext: true, requestId: 'md-d1' }, peer);
   assert.equal(dec.lastAction.approvedCount, 1);
   assert.equal(dec.lastAction.next?.stageKey, 's_finish', 'continueNext honors branch target s_finish over array next s_audit: ' + JSON.stringify(dec.lastAction));
   assert.equal(dec.activeStageKey, 's_finish');
@@ -823,8 +848,8 @@ test('手动步进 playbookDecide：continueNext:false 也更新 pins；continue
   assert.deepEqual(det.task.inputs.find(i => i.key === 'target')?.rowIds, [newJob._id], 'branch target started with pinned newly created row id');
 
   // continueNext:false approval also refreshes pins without starting next stage.
-  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages.find(x => x.key === 's_finish').state === 'needs_review', { timeout: 8000 });
-  const decOnly = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 's_finish', decision: 'approve', continueNext: false, requestId: 'md-d2' }, peer);
+  const finish = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages.find(x => x.key === 's_finish').state === 'needs_review', { timeout: 8000 });
+  const decOnly = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 's_finish', ...selection(finish, 's_finish'), decision: 'approve', continueNext: false, requestId: 'md-d2' }, peer);
   assert.equal(decOnly.lastAction.approvedCount, 1);
   const list2 = await h.run({ action: 'taskList', id: h.board.id }, peer);
   assert.equal(list2.tasks.length, 2, 'continueNext:false starts no further tasks');
@@ -885,7 +910,7 @@ test('同一自动链游标切到新目标行后重新计算 loop.maxVisits（�
   const peer = new AbortController().signal;
   try {
     await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'a', mode: 'auto', selected: { jobs: ['j1'] }, consent: true, requestId: 'vs-1' }, peer);
-    const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), () => callsLog.length >= 5, { timeout: 8000, message: 'third audit model call entered' });
+    const snap = await until(() => tickStatus(h, peer), () => callsLog.length >= 5, { timeout: 8000, message: 'third audit model call entered' });
     assert.equal(snap.error, null, JSON.stringify(snap.error));
     assert.equal(snap.loopPause, null, 'chain never hit loopPause before starting 3rd audit on new target');
     assert.equal(snap.pipelineActive, true, 'auto pipeline still actively running on 3rd audit');
@@ -917,7 +942,7 @@ test('单轮总步数保险丝 maxStepsThisRun 独立生效：小步数上限触
       if (req.action === 'taskList') return { tasks: [...fakeTasks.values()].map(t => ({ ...t, pendingProposals: 0 })) };
       if (req.action === 'taskStart') {
         const id = 'gt-' + (++seq);
-        const t = { id, templateKey: req.templateKey, title: req.title, status: 'running', proposals: [], runs: [], updatedAt: seq, createdAt: seq };
+        const t = { id, templateKey: req.templateKey, stage: req.stage, title: req.title, status: 'running', proposals: [], runs: [], updatedAt: seq, createdAt: seq };
         fakeTasks.set(id, t);
         return { task: { ...t } };
       }
@@ -967,7 +992,10 @@ test('跨 Runner/内核生命周期重启：自动链 requestId 不与持久化 
   const l1 = await mkLifetime();
   try {
     await l1.runner.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: seeded.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'life1-start' }, access);
-    const s1 = await until(() => l1.runner.run({ action: 'playbookStatus', id: seeded.id }, access), s => s.pipelineActive === false, { timeout: 10000 });
+    const s1 = await until(async () => {
+      await l1.runner.tick(seeded.id);
+      return l1.runner.run({ action: 'playbookStatus', id: seeded.id }, access);
+    }, s => s.pipelineActive === false, { timeout: 10000 });
     assert.equal(s1.error, null, JSON.stringify(s1.error));
     const b1 = await l1.store.run({ action: 'get', id: seeded.id });
     assert.equal(b1.data.reports.length, 2, 'lifetime 1 produced 2 report rows');
@@ -989,7 +1017,10 @@ test('跨 Runner/内核生命周期重启：自动链 requestId 不与持久化 
   await l2.store.run({ action: 'edit', id: seeded.id, expectedRevision: bBeforeEdit.revision, requestId: 'between-life-edit', actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '跨生命周期外部改标题' }] });
 
   await l2.runner.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: seeded.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'life2-start' }, access);
-  const s2 = await until(() => l2.runner.run({ action: 'playbookStatus', id: seeded.id }, access), s => s.pipelineActive === false, { timeout: 10000 });
+  const s2 = await until(async () => {
+      await l2.runner.tick(seeded.id);
+      return l2.runner.run({ action: 'playbookStatus', id: seeded.id }, access);
+    }, s => s.pipelineActive === false, { timeout: 10000 });
   assert.equal(s2.error, null, 'lifetime 2 must not hit persisted receipt collision STALE: ' + JSON.stringify(s2.error));
   const tasks2 = await l2.runner.run({ action: 'playbookStatus', id: seeded.id }, access);
   assert.equal(tasks2.stages[0].state, 'done');
@@ -999,7 +1030,7 @@ test('跨 Runner/内核生命周期重启：自动链 requestId 不与持久化 
   assert.equal(l2Tasks.tasks.length, 4, 'ledger holds 4 distinct task instances across two lifetimes');
 });
 
-test('阶段启动持续失败 halt 带 stageKey：格子标 error(已停止) 而不是旧任务的 no_change，且同步步重试保持同一 requestId', async () => {
+test('阶段启动持续失败 halt 带 stageKey：格子标 error(已停止) 而不是旧任务的 no_change，且显式重发保持同一 requestId', async () => {
   const def = validateDefinition(makePbDef());
   const board = { id: 'sf-b1', name: '启动失败台', revision: 5, archived: false, definition: def, data: makeData() };
   const oldDone = { id: 'old-done-task', templateKey: 'step_plan', title: '[阶段:plan] 规划', status: 'completed', proposals: [], runs: [{ status: 'completed' }], createdAt: 1, updatedAt: 1 };
@@ -1021,7 +1052,10 @@ test('阶段启动持续失败 halt 带 stageKey：格子标 error(已停止) �
   const access = { signal: new AbortController().signal, authorized: () => true };
   const runner = createPlaybookRunner({ store: storeMock, tasks: tasksMock }, { timer: false, pumpThrottleMs: 0 });
   try {
-    await runner.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: board.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'sf-run' }, access);
+    const command = { action: 'playbookRun', provider: 'fixture', model: 'model-a', id: board.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'sf-run' };
+    await runner.run(command, access);
+    assert.equal(startReqIds.length, 1, 'do not silently retry a rejected revision');
+    await runner.run(command, access);
     const s = await runner.run({ action: 'playbookStatus', id: board.id, focusStageKey: 'plan' }, access);
     assert.equal(s.pipelineActive, false);
     assert.equal(s.mode, 'step');
@@ -1067,6 +1101,29 @@ test('读取提案期间关闭本台开关，内核不再收到有效的自动�
   assert.equal(writes, 0);
 });
 
+test('本台自动批准选定唯一候选后，另一任务在审批前新增同版提案，两份都须留待人工选择', async t => {
+  const h = await createKernelHarness(t, { runTask: pbRunnerScript({ n: 0 }) });
+  const { id } = h.board;
+  async function propose(requestId) {
+    const { task } = await h.run(startRequest(id, 1, { requestId }));
+    await waitTask(h, id, task.id, task => task.status === 'awaiting_review');
+  }
+  await propose('first');
+  const tasks = {
+    actions: h.kernel.actions,
+    async run(request, access) {
+      if (request.action === 'taskDecide') await propose('second');
+      return h.kernel.run(request, access);
+    },
+  };
+  const runner = createPlaybookRunner({ store: h.store, tasks }, { timer: false });
+  t.after(() => runner.dispose());
+  const status = await runner.run({ action: 'playbookAutoApprove', id, enabled: true, requestId: 'on' }, h.access);
+  assert.equal(status.revision, 1);
+  assert.equal(status.autoApprove, false);
+  assert.deepEqual((await h.run({ action: 'taskList', id })).tasks.map(task => task.pendingProposals), [1, 1]);
+});
+
 test('自动批准首次执行失败要保留停因，托管失败后本台开关也不能在下次轮询重试', async t => {
   const board = { id: 'b1', revision: 1, definition: validateDefinition(makePbDef()), data: makeData() };
   const access = { authorized: () => true };
@@ -1074,13 +1131,18 @@ test('自动批准首次执行失败要保留停因，托管失败后本台开�
     let attempts = 0;
     let ready = mode === 'step';
     const task = {
-      id: 't1', title: '[阶段:plan] 规划', status: 'awaiting_review', pendingProposals: 1, currentBasePending: 1,
+      id: 't1', title: '规划', templateKey: 'step_plan', stage: { key: 'plan', definition: requestDigest(board.definition), chainId: 'c1' }, status: 'awaiting_review', pendingProposals: 1, currentBasePending: 1,
       proposals: [{ id: 'p1', status: 'pending', baseRevision: 1, operations: [{ op: 'create' }] }],
     };
     const tasks = {
       actions: ['taskStart', 'taskDecide'],
       async run(req) {
         if (req.action === 'taskList') return { tasks: ready ? [task] : [] };
+        if (req.action === 'taskStart') {
+          task.stage = req.stage;
+          ready = true;
+          return { task };
+        }
         if (req.action === 'taskGet') return { task, boardRevision: 1 };
         assert.equal(req.action, 'taskDecide');
         attempts++;
@@ -1093,8 +1155,9 @@ test('自动批准首次执行失败要保留停因，托管失败后本台开�
     let status = await run('playbookAutoApprove', { enabled: true });
     if (mode === 'auto') {
       assert.equal(status.autoApprove, true);
-      ready = true;
-      status = await run('playbookRun', { stageKey: 'plan', mode });
+      await run('playbookRun', { stageKey: 'plan', mode, provider: 'fixture', model: 'model-a', requestId: 'auto' });
+      await runner.tick(board.id);
+      status = await run('playbookStatus');
     }
     assert.equal(status.autoApprove, false);
     assert.match(status.notice, /CAPACITY/);
@@ -1103,7 +1166,7 @@ test('自动批准首次执行失败要保留停因，托管失败后本台开�
   }
 });
 
-test('pickBatchProposals 纯函数：同基线取最新提案、较早同基线进 superseded、非当前版本进 stale、非 pending 忽略', () => {
+test('pickBatchProposals 纯函数：同基线须选一份、非当前版本进 stale、非 pending 忽略', () => {
   const list = [
     { id: 'p_old_same', status: 'pending', baseRevision: 5, createdAt: 100 },
     { id: 'p_new_same', status: 'pending', baseRevision: 5, createdAt: 200 },
@@ -1111,16 +1174,16 @@ test('pickBatchProposals 纯函数：同基线取最新提案、较早同基线�
     { id: 'p_done', status: 'committed', baseRevision: 5, createdAt: 120 },
   ];
   const b1 = pickBatchProposals(list, 5);
-  assert.equal(b1.chosen?.id, 'p_new_same');
-  assert.deepEqual(b1.superseded.map(p => p.id), ['p_old_same']);
+  assert.equal(b1.chosen, null);
+  assert.equal(b1.choiceRequired, true);
   assert.deepEqual(b1.stale.map(p => p.id), ['p_stale_other']);
   const b2 = pickBatchProposals(list, 6);
   assert.equal(b2.chosen, null);
-  assert.equal(b2.superseded.length, 0);
+  assert.equal(b2.choiceRequired, false);
   assert.equal(b2.stale.length, 3);
 });
 
-test('auto 同一运行模型连提两份提案：自动批最后提交的完整提案、关闭被覆盖/失效旧提案并继续下游，绝不误批简陋首版后停机', async t => {
+test('auto 同一运行模型连提两份提案：暂停托管，保留两份并等待用户显式选择', async t => {
   const runner = scriptRunner(async ({ call, options }) => {
     if (options.prompt.includes('依据参考资料与目标合同制定规划')) {
       const s1 = await call('proposal_stage', { summary: '先交的简版', operations: [{ op: 'create', table: 'reports', fields: { report_code: 'R-OLD', contract_code: 'C-1', summary: '简版', content: '仅一条旧稿' } }] });
@@ -1139,24 +1202,25 @@ test('auto 同一运行模型连提两份提案：自动批最后提交的完整
   const h = await runPbHost(t, { runTask: runner, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
   const peer = new AbortController().signal;
   await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'multi-prop-auto-1' }, peer);
-  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 10000 });
-  assert.equal(snap.error, null, 'chain must NOT halt STALE after committing latest batch and cleaning superseded sibling: ' + JSON.stringify(snap.error));
-  assert.equal(snap.mode, 'auto');
-  const boardNow = await h.run({ action: 'get', id: h.board.id }, peer);
-  const codes = boardNow.data.reports.map(r => r.report_code).sort();
-  assert.deepEqual(codes, ['R-DOWN', 'R-NEW'], 'newest complete proposal and downstream ran; older R-OLD was superseded and never committed');
-  assert.equal(boardNow.data.contracts[0].risk_level, '中', 'update from newest proposal applied');
-  const tl = await h.run({ action: 'taskList', id: h.board.id }, peer);
-  let pendingLeft = 0, rejectedSuperseded = 0;
-  for (const sum of tl.tasks) {
-    const d = await h.run({ action: 'taskGet', id: h.board.id, taskId: sum.id }, peer);
-    for (const p of d.task.proposals) {
-      if (p.status === 'pending') pendingLeft += 1;
-      if (p.status === 'rejected') rejectedSuperseded += 1;
-    }
-  }
-  assert.equal(pendingLeft, 0, 'zero lingering pending proposals left to wedge stage');
-  assert.ok(rejectedSuperseded >= 1, 'earlier superseded proposal explicitly closed as rejected with feedback');
+  const snap = await until(() => tickStatus(h, peer), s => s.pipelineActive === false, { timeout: 10000 });
+  assert.equal(snap.error.code, 'CHOICE_REQUIRED');
+  assert.equal(snap.mode, 'step');
+  const id = h.board.id;
+  const stage = snap.stages[0];
+  const ids = stage.pendingItems.map(p => p.proposalId);
+  assert.equal(ids.length, 2);
+  const command = { action: 'playbookDecide', id, taskId: stage.taskId, stageKey: stage.key, expectedRevision: 1, decision: 'approve' };
+  const batch = await h.run({ ...command, proposalIds: ids, requestId: 'both' }, peer);
+  assert.equal(batch.lastAction.approvedCount, 0);
+  assert.equal((await h.run({ action: 'get', id }, peer)).revision, 1);
+  assert.equal((await h.run({ action: 'taskList', id }, peer)).tasks.length, 1);
+  const one = await h.run({ ...command, proposalId: ids[1], requestId: 'one' }, peer);
+  assert.equal(one.lastAction.approvedCount, 1);
+  const board = await h.run({ action: 'get', id }, peer);
+  assert.deepEqual(board.data.reports.map(r => r.report_code), ['R-NEW']);
+  assert.equal(board.data.contracts[0].risk_level, '中');
+  const { task } = await h.run({ action: 'taskGet', id, taskId: stage.taskId }, peer);
+  assert.deepEqual(task.proposals.map(p => p.status), ['pending', 'committed']);
 });
 
 test('手动 playbookDecide 点批准旧基线提案：走内核关闭为 stale、阶段解锁可重跑，不再留 pending 死锁', async t => {
@@ -1238,7 +1302,7 @@ test('playbookAutoApprove 开关：wire 严格校验、默认关保持人工、�
   assert.equal((await h.run({ action: 'taskList', id: h.board.id }, peer)).tasks.length, 1, 'autoApprove does NOT chain into next stage');
 
   await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'step', consent: true, requestId: 'aa-step-2' }, peer);
-  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].pendingProposals === 0 && s.stages[0].taskStatus === 'completed', { timeout: 8000 });
+  await until(() => tickStatus(h, peer), s => s.stages[0].pendingProposals === 0 && s.stages[0].taskStatus === 'completed', { timeout: 8000 });
   const b2 = await h.run({ action: 'get', id: h.board.id }, peer);
   assert.equal(b2.data.reports.length, 2, 'subsequent manual stage run auto-approved by pump during status polls');
 

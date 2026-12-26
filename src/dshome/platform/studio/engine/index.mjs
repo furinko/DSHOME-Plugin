@@ -11,8 +11,10 @@ export { fieldHardChars } from './schema.mjs';
 
 export function validateDefinition(definition) { return build(definition).definition; }
 export function validateData(definition,data) { return checkData(build(definition),data); }
-export function createEngine(definition) {
-  const plan = build(definition);
+export function createEngine(definition) { return engineFromPlan(build(definition)); }
+
+// Internal callers that already resolved grants must rehearse against that same plan.
+export function engineFromPlan(plan) {
   Object.values(plan.units).forEach(Object.freeze);
   Object.freeze(plan.units);
   let previous;

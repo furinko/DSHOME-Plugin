@@ -294,9 +294,15 @@ test('uncertain lifecycle writes keep the requestId for verify; receipt board or
   secondBoards = [];
   await second.session.verifyLifecycle();
   assert.equal(second.session.read().lifecycle.pending, null);
-  assert.equal(second.session.read().lifecycle.notice, 'DeletedNotice');
+  assert.equal(second.session.read().lifecycle.notice, 'DeletedCleanupPending');
   assert.equal(second.session.read().tabs.includes(purgeTab), false);
   assert.equal(second.session.read().boards.some(b => b.id === baseBoard.id), false);
+  receipt = { ...receipt, cleanup: 'done', purged: { ...receipt.purged, id: otherBoard.id } };
+  await second.session.reload();
+  assert.equal(second.session.read().lifecycle.notice, 'DeletedCleanupPending');
+  receipt.purged.id = baseBoard.id;
+  await second.session.reload();
+  assert.equal(second.session.read().lifecycle.notice, 'DeletedNotice');
 
   // A live board receipt (archive/restore success) closes the tab and shows the archived state.
   const third = setup(t, {

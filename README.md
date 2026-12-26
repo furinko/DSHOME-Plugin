@@ -12,9 +12,9 @@
 
 **受控执行（`execution@1`）** 支持按角色授权、发起任务、查看进度与草稿、审核提案和对账。模型使用固定工具读取授权内容、维护草稿、提交提案。任务台账与草稿独立存储，批准后才通过一次 `store.edit` 原子写入正式表。详见[受控执行契约](docs/STUDIO-EXECUTION.md)。
 
-**阶段流程（`playbook@1`）** 支持手动步进、条件分支和有限回环。默认由负责人手动审批。开启本台「自动批准提案」后，任务结束时自动处理新增和修改提案。选择托管推进还会按流程进入下一阶段。重启后自动批准关闭，托管流程不会自行恢复。
+**阶段流程（`playbook@1`）** 支持手动步进、条件分支和有限回环。默认手动审批。「托管推进」只处理本轮流程启动的任务。「自动批准提案」覆盖本台符合条件的受控任务，开启时就可能写表。两项授权在重启后关闭。当前版本有多份候选、目标丢失或提交结果未明时，先选择、补选或核对，再继续。
 
-**鲸鱼助手** 在右侧抽屉中使用宿主会话，跟随当前工作台和选中行。助手可查表、生成改台或数据修改确认卡、发起受控任务。抽屉内的手动、数据自动、全托管三档仅控制确认卡，删行始终需要手动确认。模型没有审批任务提案的工具。详见[鲸鱼助手说明](docs/WHALE-ASSISTANT.md)。
+**鲸鱼助手** 在右侧抽屉使用宿主会话，跟随当前工作台和选中行。手动、数据自动和全托管三档只控制确认卡。卡片内容发生变化或重开后恢复到待审状态时，必须核对新卡。删行、移除表或字段、将原有存储值改为公式等操作始终需要人工确认。模型没有审批任务提案的工具。详见[鲸鱼助手说明](docs/WHALE-ASSISTANT.md)。
 
 **主题与入口**：通过官方 `theme` 与槽位服务叠加 DSHOME 浅深色令牌与品牌字标/版本号，聊天内容与原生导航仍由宿主提供。卸载时归还全部槽位、令牌与事件监听。
 
@@ -42,9 +42,10 @@
 
 ## 离线构建
 
-从源码根使用 Node 24 与已锁定依赖（pnpm，离线 store 可用）：
+推荐使用 Node 24 和 pnpm 11.25.0。首次安装按 `pnpm-lock.yaml` 校验所有依赖。已有完整本地缓存时，可在安装命令中加 `--offline`。
 
 ```sh
+pnpm install --frozen-lockfile --ignore-scripts
 node scripts/build-dshome.mjs <尚不存在的仓外绝对目录>
 ```
 
@@ -52,18 +53,17 @@ node scripts/build-dshome.mjs <尚不存在的仓外绝对目录>
 
 ## 测试与复核
 
-```sh
-node --test "test/platform-*/*.test.mjs" "test/studio-*/*.test.mjs"
-node --test test/studio-acceptance/cross-check.mjs
-node test/dshome/entry/package.mjs
-node test/platform-mode/run.mjs <已审核的临时候选目录>
-```
+| 验证范围 | 从源码根运行 | 额外条件 |
+|---|---|---|
+| 平台与 Studio 全量回归 | `npm test` | 包含下列审查回归、状态机和重复构建。未指定 SDK 时单独跳过真实存储探针。 |
+| 审查回归 | `npm run test:integrity` | 19 条失败断言、2 个对照、1 项查询成本检查。夹具都在仓库内。 |
+| 托管状态机 | `npm run test:playbook-invariants` | 用 `PB_INV_EXTRA_COUNT`、`PB_INV_SEED_START`、`PB_INV_STEPS` 可复跑更多随机序列。 |
+| 可重复构建 | `npm run test:build` | 校验双入口及两次内存构建所有文件的 SHA-256。 |
+| 独立 Python 对账 | `npm run test:studio-cross-check` | `STUDIO_QA_PYTHON` 指向安装了 `openpyxl` 和 `xlsxwriter` 的 Python。 |
+| 模拟挂载与存储 | `npm run test:package` | `DSH_SDK_ROOT` 或 `DSH_INSTALL_DIR` 指向 0.3.0-rc.5 SDK。使用 ASAR 时还要设置 `DSH_NODE_EXECUTABLE`。 |
+| 打包后的切换、导航与重开 | `node test/platform-mode/run.mjs <临时候选目录>` | 设置 `DSH_INSTALL_DIR` 与 `DSH_NODE_EXECUTABLE`，候选包位于系统临时目录。 |
 
-- 前两条分别覆盖保留的平台/Studio 单元与集成回归，以及 Studio 来源/XLSX/公式/删除/停止等对账；`cross-check` 需 `STUDIO_QA_PYTHON` 指向带 `xlsxwriter`、`openpyxl` 的 Python。
-- `package.mjs` 需 `DSH_SDK_ROOT` 或 `DSH_INSTALL_DIR` 指向 0.3.0-rc.5 SDK；SDK 位于 ASAR 时同时设 `DSH_NODE_EXECUTABLE`。它输出 `identical:true` 的 SHA-256 报告并运行隔离 SDK 挂载。
-- `platform-mode/run.mjs` 需 `DSH_INSTALL_DIR` 与 `DSH_NODE_EXECUTABLE`，使用桌面 Electron-as-Node 在两个独立进程中验证打包后的模式切换、导航、卸载释放与重开持久化。
-
-上述离线验证使用确定性模型适配器、合成来源和隔离存储；真实桌面 GUI、在线模型、真实 provider usage 口径、真实断网/多连接与真实用户数据不在离线验证内。安装、切换桌面或重启宿主需另行明确同意，详见 [随包说明](docs/DSHOME-C.md)。
+这些检查使用合成输入和隔离存储。真实桌面与在线模型验收需另行明确启用。`npm test` 不切换桌面，也不调用在线模型。
 
 ## 边界
 

@@ -67,6 +67,14 @@ test('reject arbitrary effects, formula writes, invalid names, non-deltas and ex
   assert.equal((await store.run(list(a))).scenarios.length,20);
 });
 
+test('a silently ignored scenario write cannot report success', async () => {
+  const db = memory(), store = createStore(db), board = await store.run(create());
+  db.experiments.set = () => false;
+  await assert.rejects(store.run(save(board, scenario())), { code: 'UNCERTAIN' });
+  assert.deepEqual(await store.run(list(board)), { scenarios: [] });
+  assert.deepEqual(await store.run(latest(board.id)), board);
+});
+
 test('ambiguous scenario commit can be checked by list after reopening; no blind replay', async () => {
   const db = memory(), store = createStore(db), a = await store.run(create()), item = scenario();
   db.after = name => { if (name === 'experiments') throw Error('dropped'); };

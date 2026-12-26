@@ -2,7 +2,7 @@
 // the role grants captured for this run; the Agent host only delivers raw JSON.
 // No shell, filesystem, network, script or arbitrary path tool is ever defined.
 import {
-  EXECUTION_LIMITS as X, DRAFT_KINDS, TASK_RUN_DEFAULTS,
+  EXECUTION_LIMITS as X, DRAFT_KINDS,
 } from './contract.mjs';
 import {
   PLAN_ITEM_STATUSES,
@@ -91,9 +91,6 @@ function failurePayload(code, rawPath, rawReason) {
     ok: false, code: known, ...(path ? { path } : {}),
     error: path ? (reason.startsWith(path) ? reason : `${path}: ${reason}`) : reason,
   };
-}
-function fail(code, message) {
-  return failurePayload(code, undefined, message);
 }
 function toolError(code, message, path) {
   throw Object.assign(new Error(message ?? SAFE[code] ?? '工具未能完成'), {
@@ -386,7 +383,7 @@ export function createTaskTools(context) {
       description: 'Literal (string ≤8192 chars, number, boolean, or null for non-required fields) OR draft reference {"draftId":"草稿ID","revision":正整数} whose text becomes the field value (must satisfy target field type/length). No arrays or other objects.',
     };
     add('proposal_stage',
-      'Validate and stage a pending proposal (never writes board data; owner approval is required later). Call at most ONCE per task run: repeated calls create SEPARATE coexisting pending proposals (a later call never replaces or withdraws an earlier one), and once one commits the board revision advances so all other proposals still on the old baseRevision become stale/uncommittable. For multiple pending proposals from one run at the same base, the newest staged proposal is treated as the final batch and earlier same-batch ones are closed as superseded. Put ALL intended creates/updates into ONE combined operations array in your single final stage call. operations has 1–16 items, each exactly one of: (1) create row: {"op":"create","table":"目标表key","fields":{"字段key":值,...}} — fields must be granted create fields and include table primary (unless defaulted) and required fields; omit rowId/id. (2) update ONE field on an existing row: {"op":"update","table":"目标表key","id":"目标行 _id 字符串","field":"单个字段key","value":新值} — id is _id from board_query; field is one granted update field; for enum status fields with transitions also use op "update" with value equal to an allowed target status string (never op "transition", never actionType/to). To update several fields on the same row, emit one update item per field with distinct field names. Check board_describe for enum options, transitions, primary, required, min/max. sources: omit entirely unless citing this run project_read receipts (receipt from read/inspect/sample/query or matches[].receipt from search); never pass table names, paths or invented strings, and omit when role has no project_read. Returns failure {ok:false, code, path?, error} on invalid input; fix the named path instead of retrying unchanged.',
+      'Validate and stage a pending proposal (never writes board data; owner approval is required later). Call at most ONCE per task run: repeated calls create SEPARATE coexisting pending proposals (a later call never replaces or withdraws an earlier one), and once one commits the board revision advances so all other proposals still on the old baseRevision become stale/uncommittable. Multiple proposals on the same revision pause automatic approval and require the user to choose one. Put ALL intended creates/updates into ONE combined operations array in your single final stage call. operations has 1–16 items, each exactly one of: (1) create row: {"op":"create","table":"目标表key","fields":{"字段key":值,...}} — fields must be granted create fields and include table primary (unless defaulted) and required fields; omit rowId/id. (2) update ONE field on an existing row: {"op":"update","table":"目标表key","id":"目标行 _id 字符串","field":"单个字段key","value":新值} — id is _id from board_query; field is one granted update field; for enum status fields with transitions also use op "update" with value equal to an allowed target status string (never op "transition", never actionType/to). To update several fields on the same row, emit one update item per field with distinct field names. Check board_describe for enum options, transitions, primary, required, min/max. sources: omit entirely unless citing this run project_read receipts (receipt from read/inspect/sample/query or matches[].receipt from search); never pass table names, paths or invented strings, and omit when role has no project_read. Returns failure {ok:false, code, path?, error} on invalid input; fix the named path instead of retrying unchanged.',
       {
         type: 'object',
         properties: {
@@ -523,11 +520,3 @@ export function createTaskTools(context) {
 
   return tools;
 }
-
-export const TASK_TOOL_LIMITS = Object.freeze({
-  boardQueryResultChars: BOARD_QUERY_RESULT_CHARS,
-  boardQueryResultBytes: BOARD_QUERY_RESULT_BYTES,
-  defaults: TASK_RUN_DEFAULTS,
-});
-
-export { fail as toolFailure };

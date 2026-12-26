@@ -91,7 +91,7 @@ export function inspectBehavior(config) {
 // program per view or command rather than once per record.
 export function evaluateFields({ columns, formulas, editable }, data) {
   checkShape(data, editable.map(field => field.key), '可编辑字段值');
-  const raw = Object.keys(data).length ? readRows([data], columns, true).rows[0] : {};
+  const raw = Object.keys(data).length ? readRows([data], columns).rows[0] : {};
   for (const { key, type } of editable) raw[key] ??= type === 'text' ? '' : 0;
   const row = { ...raw };
   for (const [key, read] of formulas) row[key] = read(row);

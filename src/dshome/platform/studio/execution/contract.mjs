@@ -52,6 +52,7 @@ export const EXECUTION_LIMITS = freeze({
   proposalCreateFieldsMax: 64,
   proposalSummaryChars: 1000,
   proposalReasonChars: 2000,
+  approvalsPerTask: 64,
   approvalFeedbackChars: 2000,
   sourceLocators: 64,
   beforePreviews: 16,
@@ -69,7 +70,6 @@ export const EXECUTION_LIMITS = freeze({
 export const DRAFT_KINDS = freeze(['markdown', 'text', 'json']);
 export const DRAFT_LABEL = 'AI 草稿';
 
-export const TASK_BUDGET_KEYS = freeze(Object.keys(TASK_BUDGET_DEFAULTS));
 export const RUN_LIMIT_KEYS = freeze(Object.keys(TASK_RUN_DEFAULTS));
 
 function plainObject(value) {
@@ -128,24 +128,4 @@ export function resolveRunLimits(roleLimits = {}, requested = {}) {
     timeoutMs: Object.hasOwn(task, 'timeoutMs') ? task.timeoutMs : (Object.hasOwn(role, 'timeoutMs') ? role.timeoutMs : TASK_RUN_DEFAULTS.timeoutMs),
     maxTokensPerRun: Object.hasOwn(task, 'maxTokensPerRun') ? task.maxTokensPerRun : (Object.hasOwn(role, 'maxTokensPerRun') ? role.maxTokensPerRun : TASK_RUN_DEFAULTS.maxTokensPerRun),
   });
-}
-
-// Task-level totals can only be tightened from the fixed defaults. Per-run
-// limits stay separate; no currency amount is represented anywhere.
-export function resolveTaskBudget(requested = {}) {
-  strictObject(requested, TASK_BUDGET_KEYS, 'requested');
-  const result = { ...TASK_BUDGET_DEFAULTS };
-  for (const key of TASK_BUDGET_KEYS) {
-    if (!Object.hasOwn(requested, key)) continue;
-    const value = requested[key];
-    if (key === 'maxTokens') {
-      if (value !== null && (!Number.isSafeInteger(value) || value < 1)) throw budgetError('INVALID');
-      result[key] = value;
-      continue;
-    }
-    if (!Number.isSafeInteger(value) || value < 1) throw budgetError('INVALID');
-    if (value > TASK_BUDGET_DEFAULTS[key]) throw budgetError('OVER_BUDGET');
-    result[key] = value;
-  }
-  return freeze(result);
 }

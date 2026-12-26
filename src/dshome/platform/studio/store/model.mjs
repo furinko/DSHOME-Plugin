@@ -1,5 +1,7 @@
-import { assertData } from '../../core/data.mjs';
-import { validateDefinition, validateData, createEngine } from '../engine/index.mjs';
+import { assertData, sameData } from '../../core/data.mjs';
+import { createEngine } from '../engine/index.mjs';
+import { build } from '../engine/schema.mjs';
+import { checkData } from '../engine/runtime.mjs';
 
 export const MIB = 1024 * 1024;
 export const boardLimit = 32 * MIB;
@@ -22,12 +24,6 @@ export function engine(fn) {
   catch (error) {
     throw problem(error.code === 'LIMIT' ? 'CAPACITY' : 'INVALID', String(error.message || '工作台校验失败。').slice(0, 512));
   }
-}
-export function same(a, b) {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && same(a[k], b[k]));
 }
 export const text = (x, size = 512) => typeof x === 'string' && x.length > 0 && x.length <= size && !/[\x00-\x1f\x7f]/.test(x);
 export const summary = ({ id, name, project, revision, updatedAt, archived }) =>
@@ -92,10 +88,16 @@ function consistentSources(draft) {
   }
   return draft;
 }
+// One plan per validation. The base and current rows share the same definition.
+function validator(input) {
+  const plan = engine(() => build(input));
+  return { definition: plan.definition, validate: data => engine(() => checkData(plan, data)) };
+}
+
 export function parseDraft(input) {
   check(record(input));
-  const definition = engine(() => validateDefinition(input.definition));
-  const data = engine(() => validateData(definition, input.data ?? {}));
+  const { definition, validate } = validator(input.definition);
+  const data = validate(input.data ?? {});
   return consistentSources({ definition, data, ...metadata(definition, input, data) });
 }
 export function ensureBoard(board) {
@@ -104,12 +106,10 @@ export function ensureBoard(board) {
   check(board.name === board.definition.name);
   board.archived = board.archived ?? false;
   check(typeof board.archived === 'boolean', '工作台归档状态无效。');
-  engine(() => {
-    validateDefinition(board.definition);
-    validateData(board.definition, board.base);
-    validateData(board.definition, board.data);
-  });
-  check(same(metadata(board.definition, board, board.base), {
+  const { validate } = validator(board.definition);
+  validate(board.base);
+  validate(board.data);
+  check(sameData(metadata(board.definition, board, board.base), {
     bindings: board.bindings, evidence: board.evidence, assumptions: board.assumptions, checks: board.checks, warnings: board.warnings,
   }));
   return board;
@@ -129,7 +129,7 @@ export function editData(board, actions) {
 // current rows and source rows separately, even if the user deleted a source row.
 export function revisionOf(board, draft) {
   check(record(draft));
-  const definition = engine(() => validateDefinition(draft.definition));
+  const { definition, validate } = validator(draft.definition);
   const bindings = {}, data = {}, base = {};
   const existing = new Map(board.definition.tables.map(t => [t.key, t]));
   for (const table of definition.tables) {
@@ -179,7 +179,7 @@ export function revisionOf(board, draft) {
     } else check(!draft.bindings?.[key], '已有表增加新来源须另建工作台。');
   }
   const result = {
-    definition, data: engine(() => validateData(definition, data)), base: engine(() => validateData(definition, base)),
+    definition, data: validate(data), base: validate(base),
     ...metadata(definition, { ...board, ...draft, bindings }, base),
   };
   return consistentSources(result);

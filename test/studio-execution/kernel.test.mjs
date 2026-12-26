@@ -4,14 +4,10 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  boardA, boardB, sampleDefinition, taskMemory, createKernelHarness, createHostHarness, waitTask, until,
-  scriptRunner, waitingRunner, startRequest, restockRequest, waitAbort, seedBoard,
+  boardA, boardB, sampleDefinition, createKernelHarness, createHostHarness, waitTask, scriptRunner,
+  startRequest, restockRequest,
 } from './task-fixtures.mjs';
-import { createModelBudget } from '../../src/dshome/platform/studio/engine/budget.mjs';
 import { createEngine } from '../../src/dshome/platform/studio/engine/index.mjs';
-import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
-import { createTaskKernel } from '../../src/dshome/platform/studio/execution/kernel.mjs';
-import { createTaskStorage } from '../../src/dshome/platform/studio/execution/storage.mjs';
 
 const clone = value => structuredClone(value);
 const toolNames = names => [...names].sort();

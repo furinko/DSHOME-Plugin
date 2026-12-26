@@ -308,6 +308,7 @@ async function runScenario({ seed, steps, groupLabel }) {
       const act = pickAction();
       lastActionTag.tag = `${step}:${act}`;
       clock.t += 2000;
+      await stepRpc('tick', () => life.runner.tick(boardId));
 
       if (act === 'poll') {
         await stepRpc(`stepPoll-${step}`, () => life.runner.run({ action: 'playbookStatus', id: boardId }, access()));
@@ -342,13 +343,13 @@ async function runScenario({ seed, steps, groupLabel }) {
           if (pend.length) {
             stats.proposalsSeen += pend.length;
             const chosenP = pend[randInt(rng, 0, pend.length - 1)];
-            const m = String(sum.title || '').match(/\[阶段:([a-zA-Z0-9_]+)\]/);
-            const stageKey = m && ['s1', 's2', 's3'].includes(m[1]) ? m[1] : 's1';
+            const stageKey = sum.stage?.key ?? 's1';
             const decision = act === 'decideContinue' ? 'approve' : (rng() < 0.6 ? 'approve' : 'reject');
             const useSpecific = act !== 'decideContinue' && rng() < 0.7;
             const req = {
               action: 'playbookDecide', id: boardId, stageKey, decision, continueNext: decision === 'approve' && act === 'decideContinue',
-              ...(useSpecific || decision === 'reject' ? { proposalId: chosenP.id } : {}),
+              ...(useSpecific || decision === 'reject' ? { proposalId: chosenP.id }
+                : { taskId: sum.id, proposalIds: pend.map(p => p.id), expectedRevision: d.boardRevision }),
               requestId: nextReq('decide'),
             };
             const dr = await tryDomain(life.runner.run(req, access()), `stepDecide-${step} [seed=${seed}]`, stats);
@@ -446,6 +447,7 @@ test('自动链有界停机不变量：多组初始模型行为下托管自动�
       let settled = null;
       const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {
+        await withTimeout(runner.tick(seeded.id), 10000, 'auto tick');
         const s = await withTimeout(runner.run({ action: 'playbookStatus', id: seeded.id }, access), 10000, `auto status ${seed}`);
         if (!s.pipelineActive) { settled = s; break; }
         await sleepMs(10);
@@ -496,6 +498,7 @@ test('连续硬重启与恢复压力不变量：同一持久台账跨 8 个生�
       const deadline = Date.now() + 15000;
       let settled = null;
       for (;;) {
+        await withTimeout(runner.tick(seeded.id), 10000, 'auto tick');
         const s = await withTimeout(runner.run({ action: 'playbookStatus', id: seeded.id }, access), 10000, `gen ${gen} status`);
         const tl = await kernel.run({ action: 'taskList', id: seeded.id }, access);
         const active = (tl.tasks ?? []).some(x => ACTIVE.has(x.status));

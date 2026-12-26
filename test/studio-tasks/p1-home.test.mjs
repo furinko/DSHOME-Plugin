@@ -134,7 +134,7 @@ test('board overview surfaces pending and uncertain proposal counts and jumps to
   const banner = runtime.find(node => node.props?.['data-pending-overview'] === 'true');
   assert.ok(banner, 'overview banner rendered');
   const bannerText = runtime.textOf(banner);
-  assert.ok(bannerText.includes('待人工批准提案：1 项'), bannerText);
+  assert.ok(bannerText.includes('待审批提案：1 项'), bannerText);
   assert.ok(bannerText.includes('待对账（结果未确认）：1 项'), bannerText);
   assert.doesNotMatch(bannerText, /%[a-z]+%/);
 
@@ -158,7 +158,7 @@ test('overview banner handles uncertain-only boards and stays hidden when nothin
   const banner = first.runtime.find(node => node.props?.['data-pending-overview'] === 'true');
   assert.ok(banner);
   assert.match(first.runtime.textOf(banner), /待对账（结果未确认）：1 项/);
-  assert.doesNotMatch(first.runtime.textOf(banner), /待人工批准提案：/);
+  assert.doesNotMatch(first.runtime.textOf(banner), /待审批提案：/);
 
   const done = makeTask({ id: 'task-done', status: 'completed', proposals: [] });
   const second = mountTasks(t, { board, api: makeApi({ board, tasks: [done] }).api, pollMs: 1000 });
