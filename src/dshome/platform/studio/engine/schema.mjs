@@ -153,7 +153,7 @@ export function build(input) {
     const stageKeys = new Set(), stages = [], branchSpecs = [];
     for (const [i,st] of rawStages.entries()) {
       const at = `playbook.stages[${i}]`;
-      shape(st,['key','label','taskKey','views','allowEmptyInputs','outputTable','next','branches','loop'],at);
+      shape(st,['key','label','taskKey','views','allowEmptyInputs','outputTable','next','branches','loop','onNoChange'],at);
       key(st.key,`${at}.key`);
       ensure(!stageKeys.has(st.key),at,`重复阶段键 ${st.key}`,'DUPLICATE');
       stageKeys.add(st.key);
@@ -204,6 +204,7 @@ export function build(input) {
         integer(st.loop.maxVisits,`${at}.loop.maxVisits`,1,20);
         loop = Object.freeze({ maxVisits: st.loop.maxVisits });
       }
+      if (own(st,'onNoChange')) ensure(st.onNoChange === 'continue' || st.onNoChange === 'pause',`${at}.onNoChange`,'onNoChange 仅支持 continue 或 pause');
       stages.push(Object.freeze({
         key:st.key,label:st.label,taskKey:task.key,
         ...(stageViews ? {views:stageViews} : {}),
@@ -212,6 +213,7 @@ export function build(input) {
         ...(own(st,'next') ? {next:st.next} : {}),
         ...(branches ? {branches} : {}),
         ...(loop ? {loop} : {}),
+        ...(own(st,'onNoChange') ? {onNoChange:st.onNoChange} : {}),
       }));
     }
     for (const st of stages) {

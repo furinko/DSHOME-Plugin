@@ -8,6 +8,7 @@ const TITLE_TAG = '[阶段:';
 const MAX_STAGES_FALLBACK = 16;
 const MAX_DETAIL_FETCH = 12;
 const DEFAULT_LOOP_MAX_VISITS = 3;
+const NO_PROGRESS_LIMIT = 3;
 const planWeakCache = new WeakMap();
 
 function compiledPlanFor(definition) {
@@ -239,7 +240,7 @@ export function createPlaybookRunner(deps, options = {}) {
         boardId, mode: 'step', pipelineActive: false, activeStageKey: null, route: null,
         recs: new Map(), stepsThisRun: 0, maxStepsThisRun: 24, runEpoch: 0, stageSignature: null,
         chainId: idFactory(),
-        pins: Object.create(null), loopVisits: Object.create(null), loopPause: null,
+        pins: Object.create(null), loopVisits: Object.create(null), loopPause: null, zeroCommitStreak: 0,
         lastNotice: null, lastError: null, runAbort: new AbortController(),
         ticking: null, lastTickAt: 0, peer: null, owner: null, stableSignal: null, updatedAt: now(),
       };
@@ -607,22 +608,36 @@ export function createPlaybookRunner(deps, options = {}) {
 
         if (task.status === 'completed') {
           const committedInTask = (task.proposals ?? []).filter(p => p.status === 'committed').length;
+          let noOpSkip = false;
           if (committedInTask === 0) {
-            const rawFinal = String((task.runs ?? []).at(-1)?.finalText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
-            st.pipelineActive = false;
-            st.mode = 'step';
-            st.loopPause = null;
-            st.lastNotice = `阶段「${stage.label}」完成但未产生落表提案（目标可能已存在或无需写入）。${rawFinal ? `模型说明：${rawFinal}。` : ''}已暂停自动推进并切回手动，请查看后手动继续下一阶段或调整目标。`.slice(0, 600);
-            st.lastError = null;
-            st.updatedAt = now();
-            break outer;
+            noOpSkip = true;
+            const noChangePolicy = stage.onNoChange ?? 'continue';
+            const streakAfter = (st.zeroCommitStreak ?? 0) + 1;
+            st.zeroCommitStreak = streakAfter;
+            if (noChangePolicy === 'pause' || streakAfter >= NO_PROGRESS_LIMIT) {
+              const rawFinal = String((task.runs ?? []).at(-1)?.finalText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
+              st.pipelineActive = false;
+              st.mode = 'step';
+              st.loopPause = null;
+              st.lastNotice = (noChangePolicy === 'pause'
+                ? `阶段「${stage.label}」完成但未产生落表提案（该阶段设置为无提案即停；目标可能已存在或无需写入）。${rawFinal ? `模型说明：${rawFinal}。` : ''}已暂停自动推进并切回手动，请查看后手动继续或调整目标。`
+                : `连续 ${streakAfter} 个阶段完成但未产生落表提案（疑似连续空转），已自动熔断并暂停推进切回手动。${rawFinal ? `最近模型说明：${rawFinal}。` : ''}请核对目标后再次启动托管或调整阶段。`).slice(0, 600);
+              st.lastError = null;
+              st.updatedAt = now();
+              syncTimer();
+              break outer;
+            }
+          } else {
+            st.zeroCommitStreak = 0;
           }
           const trans = resolvePlaybookTransition({ board, stages, stage, template, pins: st.pins ?? {} });
           const nextKey = trans.nextKey;
           if (!nextKey) {
             st.pipelineActive = false;
             st.loopPause = null;
-            st.lastNotice = `阶段「${stage.label}」已完成，全部阶段流程已走完。`;
+            st.lastNotice = noOpSkip
+              ? `阶段「${stage.label}」无新提案已跳过，后续阶段流程已走完。`
+              : `阶段「${stage.label}」已完成，全部阶段流程已走完。`;
             st.lastError = null;
             st.updatedAt = now();
             break outer;
@@ -650,9 +665,11 @@ export function createPlaybookRunner(deps, options = {}) {
           st.activeStageKey = nextKey;
           recFor(st, nextKey).taskId = null;
           st.loopPause = null;
-          st.lastNotice = trans.matchedBranch
-            ? `阶段「${stage.label}」已完成，命中条件分支进入「${targetStage?.label ?? nextKey}」。`
-            : `阶段「${stage.label}」已完成，自动进入下一阶段「${targetStage?.label ?? nextKey}」。`;
+          st.lastNotice = noOpSkip
+            ? `阶段「${stage.label}」本次未产生落表提案（目标已存在或无需写入），已自动跳过并继续进入「${targetStage?.label ?? nextKey}」。`
+            : (trans.matchedBranch
+              ? `阶段「${stage.label}」已完成，命中条件分支进入「${targetStage?.label ?? nextKey}」。`
+              : `阶段「${stage.label}」已完成，自动进入下一阶段「${targetStage?.label ?? nextKey}」。`);
           continue;
         }
 
@@ -899,6 +916,7 @@ export function createPlaybookRunner(deps, options = {}) {
       if (r.mode) st.mode = r.mode;
       st.lastSelected = r.selected ?? st.lastSelected ?? {};
       st.loopPause = null;
+      st.zeroCommitStreak = 0;
       seedPinsFromSelected(st, board, r.selected);
       st.lastRoot = typeof r.root === 'string' ? r.root : undefined;
       if (r.provider && r.model) st.route = { provider: r.provider, model: r.model };
@@ -944,7 +962,7 @@ export function createPlaybookRunner(deps, options = {}) {
         st.lastNotice = null;
         syncTimer();
         await tick(st.boardId, { force: true });
-        lastAction = st.lastError ? { outcome: 'halted', message: st.lastError.message } : (st.lastNotice && st.lastNotice.includes('未产生落表提案') ? { outcome: 'no_change', message: st.lastNotice } : { outcome: st.pipelineActive ? 'running' : 'settled', message: st.lastNotice });
+        lastAction = st.lastError ? { outcome: 'halted', message: st.lastError.message } : { outcome: st.pipelineActive ? 'running' : 'settled', message: st.lastNotice };
       } else {
         st.pipelineActive = false;
         st.activeStageKey = stage.key;

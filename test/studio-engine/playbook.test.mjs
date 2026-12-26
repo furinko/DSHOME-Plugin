@@ -136,11 +136,13 @@ test('playbook@1: 16 阶段、branches(when/next/table) 与 loop.maxVisits 通�
     loop: { maxVisits: 5 },
   }];
   for (let i = 1; i < 16; i++) stages.push({ key: 's' + i, label: '阶段' + i, taskKey: 'write_output' });
+  stages[1].onNoChange = 'pause';
   def.playbook = { stages };
   const validated = validateDefinition(def);
   assert.equal(validated.playbook.stages.length, 16);
   assert.deepEqual(validated.playbook.stages[0].branches[0], { when: "title == 'ok'", next: 's1' });
   assert.deepEqual(validated.playbook.stages[0].loop, { maxVisits: 5 });
+  assert.equal(validated.playbook.stages[1].onNoChange, 'pause');
   const plan = build(def);
   assert.equal(plan.playbook.stages.length, 16);
   assert.equal(plan.playbook.stages[0].branches[0].expr.kind.type, 'boolean');
@@ -164,6 +166,7 @@ test('playbook@1: branches 与 loop 非法声明 fail-closed（自指、坏引�
     pb => { pb.stages[0].loop = { maxVisits: 21 }; },
     pb => { pb.stages[0].loop = { maxVisits: 2.5 }; },
     pb => { pb.stages[0].loop = {}; },
+    pb => { pb.stages[0].onNoChange = 'skip'; },
   ]) {
     const def = baseDef();
     def.playbook = validPlaybook();
