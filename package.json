@@ -21,7 +21,9 @@
     "test:platform": "node --test \"test/platform-*/*.test.mjs\"",
     "test:studio": "node --test \"test/studio-*/*.test.mjs\"",
     "test:studio-cross-check": "node --test test/studio-acceptance/cross-check.mjs",
-    "test:package": "node test/dshome/entry/package.mjs"
+    "test:package": "node test/dshome/entry/package.mjs",
+    "test:playbook-invariants": "node --test --test-timeout=60000 test/studio-host/playbook-invariants.test.mjs",
+    "test:playbook-real-model": "node scripts/playbook-real-model-gate.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.2",

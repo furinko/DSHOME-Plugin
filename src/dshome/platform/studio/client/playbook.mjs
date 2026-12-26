@@ -284,6 +284,11 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
       dirty ? h('div', { className: 'wsc-pb-warn', 'data-playbook-dirty-hint': 'true' }, dirtyHintText) : null,
 
+      (focusStage?.stalePendingCount ?? 0) > 0 && focusStage.state !== 'needs_review'
+        ? h('div', { className: 'wsc-pb-info', 'data-playbook-stale-pending-note': 'true' },
+            t2('有 ' + focusStage.stalePendingCount + ' 项基于旧版本的失效提案（不阻塞运行；可直接运行本阶段生成新提案，或在下方单独点批准将其关闭）。', focusStage.stalePendingCount + ' stale proposal(s) from older revisions (do not block running).'))
+        : null,
+
       reasonText && focusStage?.state !== 'running'
         ? h('div', { className: focusStage?.state === 'needs_input' ? 'wsc-pb-warn' : 'wsc-pb-info', 'data-playbook-reason': 'true' }, reasonText)
         : null,

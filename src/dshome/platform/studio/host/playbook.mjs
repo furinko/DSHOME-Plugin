@@ -6,7 +6,7 @@ import { materialize, checkData, checkUI, makeContext } from '../engine/runtime.
 const ACTIVE_TASK = new Set(['queued', 'running']);
 const TITLE_TAG = '[阶段:';
 const MAX_STAGES_FALLBACK = 16;
-const MAX_DETAIL_FETCH = 12;
+const MAX_DETAIL_FETCH = 32;
 const DEFAULT_LOOP_MAX_VISITS = 3;
 const NO_PROGRESS_LIMIT = 3;
 const planWeakCache = new WeakMap();
@@ -429,10 +429,18 @@ export function createPlaybookRunner(deps, options = {}) {
       return { outcome: 'already_running', taskId: existing.id, message: `阶段「${stage.label}」已有正在运行的任务，继续跟踪该任务而不重复发起。` };
     }
     if (existing && (existing.pendingProposals ?? 0) > 0) {
-      const rec = recFor(st, stage.key);
-      rec.taskId = existing.id;
-      rec.taskStatus = existing.status;
-      return { outcome: 'needs_review', taskId: existing.id, message: `阶段「${stage.label}」还有 ${existing.pendingProposals} 项待审提案未处理，请先批准或处理后再重新发起。` };
+      let committableExisting = existing.pendingProposals;
+      try {
+        const dExist = await tasks.run({ action: 'taskGet', id: freshBoard.id, taskId: existing.id }, ka);
+        const pExist = dExist?.task?.proposals ?? [];
+        committableExisting = pExist.filter(p => p.status === 'pending' && p.baseRevision === freshBoard.revision).length;
+      } catch { /* fall back to summary count conservatively */ }
+      if (committableExisting > 0) {
+        const rec = recFor(st, stage.key);
+        rec.taskId = existing.id;
+        rec.taskStatus = existing.status;
+        return { outcome: 'needs_review', taskId: existing.id, message: `阶段「${stage.label}」还有 ${committableExisting} 项当前版本待审提案未处理，请先批准或处理后再重新发起。` };
+      }
     }
 
     const resolved = resolveStageInputs({ board: freshBoard, template, stage, selected: opts.selected, pins: st.pins });
@@ -606,11 +614,20 @@ export function createPlaybookRunner(deps, options = {}) {
           try { listRes = await tasks.run({ action: 'taskList', id: boardId }, ka); }
           catch (err) { haltPipeline(st, `读取任务台账失败（${err?.code || 'FAILED'}），已切回手动。`, err?.code || 'FAILED'); break; }
           const summaries = listRes.tasks ?? [];
-          const inflight = summaries.filter(s => {
-            const tag = `${TITLE_TAG}${stage.key}]`;
-            return typeof s.title === 'string' && s.title.startsWith(tag)
-              && (ACTIVE_TASK.has(s.status) || (s.pendingProposals ?? 0) > 0);
-          }).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
+          const tagPrefix = `${TITLE_TAG}${stage.key}]`;
+          const sameStageSums = summaries.filter(s => typeof s.title === 'string' && s.title.startsWith(tagPrefix))
+            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+          let inflight = sameStageSums.find(s => ACTIVE_TASK.has(s.status)) ?? null;
+          if (!inflight) {
+            const reviewCandidates = sameStageSums.filter(s => (s.pendingProposals ?? 0) > 0).slice(0, 4);
+            for (const cand of reviewCandidates) {
+              try {
+                const dc = await tasks.run({ action: 'taskGet', id: boardId, taskId: cand.id }, ka);
+                const cp = dc?.task?.proposals ?? [];
+                if (cp.some(p => p.status === 'pending' && p.baseRevision === board.revision)) { inflight = cand; break; }
+              } catch { /* candidate may have been trimmed */ }
+            }
+          }
           if (inflight) {
             rec.taskId = inflight.id;
             rec.taskStatus = inflight.status;
@@ -875,6 +892,9 @@ export function createPlaybookRunner(deps, options = {}) {
         ? (detailTask.proposals ?? []).filter(p => p.status === 'pending')
         : [];
       const pendingCount = detailTask ? pendingProps.length : (sum?.pendingProposals ?? 0);
+      const committableProps = detailTask ? pendingProps.filter(p => p.baseRevision === board.revision) : pendingProps;
+      const committableCount = detailTask ? committableProps.length : pendingCount;
+      const stalePendingCount = Math.max(0, pendingCount - committableCount);
       const resolved = template
         ? resolveStageInputs({ board, template, stage: s, selected, pins: st?.pins ?? null })
         : { ok: false, message: '阶段任务模板不存在。', missing: [] };
@@ -885,7 +905,7 @@ export function createPlaybookRunner(deps, options = {}) {
       let state = 'idle';
       if (taskStatus === 'queued') state = 'queued';
       else if (taskStatus === 'running') state = 'running';
-      else if (pendingCount > 0) state = 'needs_review';
+      else if (committableCount > 0) state = 'needs_review';
       else if (!resolved.ok) state = 'needs_input';
       else if (taskStatus === 'failed' || (st?.lastError?.stageKey === s.key && !st?.pipelineActive && st.lastError.code !== 'NEEDS_INPUT')) state = 'error';
       else if (taskStatus === 'completed') state = committedInTask === 0 ? 'no_change' : 'done';
@@ -914,6 +934,7 @@ export function createPlaybookRunner(deps, options = {}) {
         outputTable: s.outputTable ?? null, rowCount,
         state, taskId: sum?.id ?? null, taskStatus,
         pendingProposals: pendingCount,
+        stalePendingCount,
         pendingItems: pendingProps.slice(0, 5).map(briefProposal),
         canRun, runDisabledReason,
         missingInputs: resolved.missing ?? [],

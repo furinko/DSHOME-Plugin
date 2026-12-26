@@ -1090,8 +1090,9 @@ test('手动 playbookDecide 点批准旧基线提案：走内核关闭为 stale�
     actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '外部先行修改推进版本' }],
   }, peer);
   const sBefore = await h.run({ action: 'playbookStatus', id: h.board.id, focusStageKey: 'plan' }, peer);
-  assert.equal(sBefore.stages[0].state, 'needs_review');
-  assert.equal(sBefore.stages[0].canRun, false);
+  assert.notEqual(sBefore.stages[0].state, 'needs_review');
+  assert.equal(sBefore.stages[0].canRun, true, 'stale-only pending proposals must NOT block fresh stage run');
+  assert.equal(sBefore.stages[0].stalePendingCount, 1);
   const propId = (await h.run({ action: 'taskGet', id: h.board.id, taskId }, peer)).task.proposals.find(p => p.status === 'pending').id;
 
   const dec = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 'plan', proposalId: propId, decision: 'approve', continueNext: false, requestId: 'stale-manual-approve-1' }, peer);
@@ -1110,6 +1111,25 @@ test('手动 playbookDecide 点批准旧基线提案：走内核关闭为 stale�
 
   const reRun = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'step', consent: true, requestId: 'stale-manual-rerun' }, peer);
   assert.equal(reRun.lastAction.outcome, 'started', 'user can re-run stage immediately after stale close');
+});
+
+test('旧版本残留 pending 提案未处理时直接 playbookRun：不被 needs_review 拦截而是立即发起新任务', async t => {
+  const h = await runPbHost(t);
+  const peer = new AbortController().signal;
+  const r1 = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, expectedRevision: 1, stageKey: 'plan', mode: 'step', consent: true, requestId: 'stale-block-run-1' }, peer);
+  assert.equal(r1.lastAction.outcome, 'started');
+  const taskId1 = r1.lastAction.taskId;
+  await until(() => h.run({ action: 'taskGet', id: h.board.id, taskId: taskId1 }, peer), d => d.task.proposals.some(p => p.status === 'pending') && !['queued', 'running'].includes(d.task.status), { timeout: 8000 });
+  await h.run({
+    action: 'edit', id: h.board.id, expectedRevision: 1, requestId: 'stale-block-ext-edit',
+    actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '外部改版本令旧提案失效但仍 pending' }],
+  }, peer);
+  const midTask = await h.run({ action: 'taskGet', id: h.board.id, taskId: taskId1 }, peer);
+  assert.ok(midTask.task.proposals.some(p => p.status === 'pending' && p.baseRevision === 1), 'old proposal still pending on old base');
+
+  const r2 = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'plan', mode: 'step', consent: true, requestId: 'stale-block-run-2' }, peer);
+  assert.equal(r2.lastAction.outcome, 'started', `must start new task instead of needs_review: ${JSON.stringify(r2.lastAction)}`);
+  assert.ok(r2.lastAction.taskId && r2.lastAction.taskId !== taskId1, 'fresh task instance created');
 });
 
 test('playbookAutoApprove 开关：wire 严格校验、默认关保持人工、开启后手动步进也自动批 CRUD 且不自动跳阶段、关闭恢复手动', async t => {
