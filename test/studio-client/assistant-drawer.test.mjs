@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createAssistantDrawer, normalizeSelected, sortDrawerCards, readSavedHostSessions, writeSavedHostSessions, SESSION_MAP_KEY,
+  SESSION_HISTORY_KEY, readSessionHistory, withSessionInHistory, buildSwitchableSessions,
 } from '../../src/dshome/platform/studio/client/assistant.mjs';
 import { createWhaleHostSlotComponents, registerWhaleHostSlots, computeWhaleEmbeddedPhase, WHALE_SESSION_SLOT } from '../../src/dshome/platform/studio/client/assistant-host.mjs';
 import { assistantLocales } from '../../src/dshome/platform/studio/client/assistant-locale.mjs';
@@ -496,4 +497,87 @@ test('every retained session reference requests conversation facet (official emb
   await settleUntil(runtime, () => bridge.retained.length >= 1, 'session retained');
   assert.ok(bridge.retained.length >= 1);
   for (const r of bridge.retained) assert.equal(r.opts?.facets?.conversation, true, 'every retain call passes facets.conversation=true');
+});
+
+
+test('pure history helpers and buildSwitchableSessions dedupe, filter archived/subagent/stale and prioritize board history', () => {
+  let m = withSessionInHistory({}, 'b1', 's1');
+  m = withSessionInHistory(m, 'b1', 's2');
+  m = withSessionInHistory(m, 'b1', 's1');
+  assert.deepEqual(m.b1, ['s1', 's2'], 'most recent first and deduped');
+  m = withSessionInHistory(m, 'b1', 's3', 2);
+  assert.deepEqual(m.b1, ['s3', 's1'], 'capped at max');
+
+  const byId = {
+    s1: { id: 's1', title: '鲸鱼助手 · A', displayTitle: '鲸鱼助手 · A', updatedAt: 100, blank: false },
+    s2: { id: 's2', title: '鲸鱼助手 · A', displayTitle: '鲸鱼助手 · A', updatedAt: 200, blank: false },
+    s3: { id: 's3', title: '鲸鱼助手 · A', displayTitle: '鲸鱼助手 · A', updatedAt: 150, blank: false },
+    sub: { id: 'sub', title: '鲸鱼助手 · sub', displayTitle: 'sub', parentId: 's1', origin: 'subagent', updatedAt: 300 },
+    other: { id: 'other', title: '普通聊天', displayTitle: '普通聊天', updatedAt: 999 },
+    arch: { id: 'arch', title: '鲸鱼助手 · 归档', displayTitle: '鲸鱼助手 · 归档', updatedAt: 400 },
+  };
+  const list = buildSwitchableSessions({
+    historyIds: ['s1', 'stale-missing', 'arch'], currentSessionId: 's2',
+    sessionsSnapshot: { ids: Object.keys(byId), byId }, archivedIds: ['arch'],
+  });
+  const ids = list.map(x => x.sessionId);
+  assert.deepEqual(ids.slice(0, 2), ['s1', 's2'], 'board history first, then other whale sessions by recency');
+  assert.ok(!ids.includes('sub'), 'subagent sessions excluded');
+  assert.ok(!ids.includes('other'), 'unrelated non-whale sessions excluded');
+  assert.ok(!ids.includes('arch'), 'archived sessions excluded');
+  assert.ok(!ids.includes('stale-missing'), 'stale missing history ids excluded');
+  assert.equal(list.find(x => x.sessionId === 's2').active, true);
+});
+
+test('drawer session switcher lists board history, New Chat preserves old session in switcher, and user can switch back and forth', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const bridge = makeHostBridge(runtime);
+  const sessionRows = {
+    'hs-orig': { id: 'hs-orig', title: '鲸鱼助手 · 长篇小说', displayTitle: '鲸鱼助手 · 长篇小说', updatedAt: 1000, blank: false },
+  };
+  bridge.sessions.list = { getSnapshot: () => ({ ids: Object.keys(sessionRows), byId: sessionRows }), subscribe: () => () => {} };
+  bridge.workspaces = { list: { getSnapshot: () => ({ archivedSessionIds: [] }), subscribe: () => () => {} } };
+
+  const storage = fakeStorage();
+  writeSavedHostSessions(storage, { 'b-novel': 'hs-orig' });
+  let counter = 0;
+  const { api, calls } = mockApi(req => {
+    if (req.action === 'assistantOpen') {
+      const sid = req.sessionId ?? ('hs-new-' + (++counter));
+      sessionRows[sid] = { id: sid, title: '鲸鱼助手 · 长篇小说', displayTitle: '鲸鱼助手 · 长篇小说', updatedAt: 1000 + counter, blank: false };
+      return { sessionId: sid, hostSession: true, status: 'bound', seq: 1, cards: [], boardId: req.boardId };
+    }
+    if (req.action === 'assistantGet') {
+      const row = sessionRows[req.sessionId] ?? { updatedAt: 0 };
+      return { sessionId: req.sessionId, hostSession: true, status: 'bound', seq: 1, cards: [], boardId: req.boardId, approvalMode: 'manual' };
+    }
+    throw new Error('unexpected ' + req.action);
+  });
+  const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 500, storage });
+  runtime.mount(runtime.h(Drawer, { api, board: boardObj, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted() {}, hostBridge: bridge }));
+  await settleUntil(runtime, () => runtime.find(n => n.props?.['data-assistant-drawer'] === 'true')?.props['data-host-session-id'] === 'hs-orig', 'initial orig session bound');
+
+  // Click New Chat -> hs-new-1 created and bound; old session hs-orig stays in history.
+  runtime.click(runtime.find(n => n.props?.['data-assistant-new-chat'] === 'true'));
+  await settleUntil(runtime, () => runtime.find(n => n.props?.['data-assistant-drawer'] === 'true')?.props['data-host-session-id'] === 'hs-new-1', 'new chat switched to hs-new-1');
+  assert.ok((readSessionHistory(storage)['b-novel'] ?? []).includes('hs-orig'), 'old session recorded in history after New Chat');
+
+  // Open switcher and switch back to hs-orig.
+  runtime.click(runtime.find(n => n.props?.['data-assistant-session-switcher-toggle'] === 'true'));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-switch-to'] === 'hs-orig')), 'switcher lists previous hs-orig session');
+  assert.ok(runtime.find(n => n.props?.['data-assistant-switch-to'] === 'hs-new-1'), 'switcher also lists current hs-new-1');
+  assert.equal(runtime.inputs().length, 0, 'switcher uses buttons only, zero input/select/textarea');
+
+  runtime.click(runtime.find(n => n.props?.['data-assistant-switch-to'] === 'hs-orig'));
+  await settleUntil(runtime, () => runtime.find(n => n.props?.['data-assistant-drawer'] === 'true')?.props['data-host-session-id'] === 'hs-orig', 'switched back to hs-orig');
+  assert.equal(readSavedHostSessions(storage)['b-novel'], 'hs-orig', 'localStorage pointer updated to switched session hs-orig');
+  assert.ok(calls.some(c => c.action === 'assistantOpen' && c.sessionId === 'hs-orig'), 'switch called assistantOpen with target sessionId');
+
+  // Switch forward to hs-new-1 again -> proves switching back is repeatable.
+  runtime.click(runtime.find(n => n.props?.['data-assistant-session-switcher-toggle'] === 'true'));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-switch-to'] === 'hs-new-1')), 'switcher reopened');
+  runtime.click(runtime.find(n => n.props?.['data-assistant-switch-to'] === 'hs-new-1'));
+  await settleUntil(runtime, () => runtime.find(n => n.props?.['data-assistant-drawer'] === 'true')?.props['data-host-session-id'] === 'hs-new-1', 'switched forward to hs-new-1 again');
+  assert.equal(readSavedHostSessions(storage)['b-novel'], 'hs-new-1');
 });

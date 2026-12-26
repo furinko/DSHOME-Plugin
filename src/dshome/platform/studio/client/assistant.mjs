@@ -8,6 +8,59 @@ const ACTIVE_TASK_UI = new Set(['queued', 'running', 'awaiting_review']);
 const uid = () => `ui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
 export const SESSION_MAP_KEY = 'whale.assistant.hostSessionByBoard.v1';
+export const SESSION_HISTORY_KEY = 'whale.assistant.hostSessionHistory.v1';
+
+export function readSessionHistory(storage) {
+  try {
+    const raw = storage?.getItem?.(SESSION_HISTORY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [k, arr] of Object.entries(parsed)) {
+      if (Array.isArray(arr)) out[k] = arr.filter(x => typeof x === 'string' && x.length > 0 && x.length <= 160).slice(0, 30);
+    }
+    return out;
+  } catch { return {}; }
+}
+
+export function withSessionInHistory(map, ctxKey, sessionId, max = 30) {
+  const base = map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+  const prev = Array.isArray(base[ctxKey]) ? base[ctxKey].filter(x => typeof x === 'string' && x !== sessionId) : [];
+  return { ...base, [ctxKey]: [sessionId, ...prev].slice(0, max) };
+}
+
+export function writeSessionHistory(storage, map) {
+  try { storage?.setItem?.(SESSION_HISTORY_KEY, JSON.stringify(map)); } catch {}
+}
+
+export function buildSwitchableSessions({ historyIds = [], sessionsSnapshot = null, archivedIds = [], currentSessionId = null, limit = 30 } = {}) {
+  const byId = sessionsSnapshot?.byId ?? {};
+  const archived = new Set(archivedIds ?? []);
+  const seen = new Set();
+  const out = [];
+  const push = (id, isHistory) => {
+    if (!id || seen.has(id) || archived.has(id)) return;
+    const row = byId[id] ?? null;
+    if (row && (row.origin === 'subagent' || row.parentId)) return;
+    if (row && row.blank === true && id !== currentSessionId && !isHistory) return;
+    if (sessionsSnapshot && !row && id !== currentSessionId) return;
+    seen.add(id);
+    const title = String(row?.displayTitle || row?.title || '').trim() || ('会话 ' + String(id).slice(0, 8));
+    out.push({ sessionId: id, title, updatedAt: Number.isFinite(row?.updatedAt) ? row.updatedAt : 0, running: Boolean(row?.running), active: id === currentSessionId });
+  };
+  for (const id of historyIds) push(id, true);
+  const extra = [];
+  for (const id of sessionsSnapshot?.ids ?? Object.keys(byId)) {
+    const row = byId[id];
+    if (!row) continue;
+    const title = String(row.title ?? row.displayTitle ?? '');
+    if (title.startsWith('鲸鱼助手')) extra.push(row);
+  }
+  extra.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  for (const r of extra) push(r.id, false);
+  return out.slice(0, Math.max(1, limit));
+}
 
 export function readSavedHostSessions(storage) {
   try {
@@ -60,6 +113,10 @@ const style = `
 .wsc-asst-fallback{padding:12px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--ws-muted)}
 .wsc-asst-notice{font-size:12px;color:var(--ws-muted);padding:2px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .wsc-asst-error{font-size:12px;color:var(--ws-danger)}
+.wsc-asst-sessbar{flex:none;display:flex;align-items:center;gap:6px;padding:4px 10px;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);font-size:12px}
+.wsc-asst-sesslist{flex:none;max-height:28%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);padding:6px;display:flex;flex-direction:column;gap:4px}
+.wsc-asst-sessitem{display:flex;align-items:center;gap:6px;width:100%;text-align:left;font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid transparent;background:none;cursor:pointer;color:inherit}
+.wsc-asst-sessitem[aria-pressed=true]{background:var(--ws-tint);border-color:color-mix(in srgb,var(--ws-accent) 25%,var(--ws-line))}
 .wsc-asst-warn{font-size:12px;color:var(--ws-warning,#b45309);background:rgba(245,158,11,0.09);padding:6px 10px;border-bottom:1px solid var(--ws-line);flex:none;white-space:pre-wrap}
 .wsc-asst-card{border:1px solid var(--ws-line);border-radius:12px;padding:10px;background:var(--ws-paper);display:flex;flex-direction:column;gap:6px;font-size:13px}
 .wsc-asst-card .wsc-card{padding:10px}
@@ -171,6 +228,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const [details, setDetails] = React.useState({});
     const [cardsOpen, setCardsOpen] = React.useState(true);
     const [taskBoxOpen, setTaskBoxOpen] = React.useState(true);
+    const [switcherOpen, setSwitcherOpen] = React.useState(false);
+    const [, setSessListTick] = React.useState(0);
     const [taskBusy, setTaskBusy] = React.useState('');
     const refsRef = React.useRef(new Map());
     const openSeqRef = React.useRef(0);
@@ -179,6 +238,14 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const committedSeenRef = React.useRef(new Set());
     const seenTaskCommitSeqRef = React.useRef(new Map());
     const prevSidForAutoRebindRef = React.useRef(null);
+    React.useEffect(() => {
+      const cleanups = [];
+      try {
+        if (typeof hostBridge?.sessions?.list?.subscribe === 'function') cleanups.push(hostBridge.sessions.list.subscribe(() => setSessListTick(v => v + 1)));
+        if (typeof hostBridge?.workspaces?.list?.subscribe === 'function') cleanups.push(hostBridge.workspaces.list.subscribe(() => setSessListTick(v => v + 1)));
+      } catch {}
+      return () => { for (const fn of cleanups) { if (typeof fn === 'function') { try { fn(); } catch {} } } };
+    }, [hostBridge]);
     const latestSelectedRef = React.useRef(selected);
     latestSelectedRef.current = selected;
 
@@ -265,6 +332,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
           writeSavedHostSessions(storage, nextMap);
         }
         if (seq !== openSeqRef.current) return;
+        try { writeSessionHistory(storage, withSessionInHistory(readSessionHistory(storage), ctxKey, res.sessionId)); } catch {}
         applyBoundResult(res, { notifyCommit: false });
         setCardsOpen(true);
       } catch (err) {
@@ -402,6 +470,28 @@ export function createAssistantDrawer(React, ui, options = {}) {
       finally { setTaskBusy(''); }
     }
 
+    async function switchToSession(sid) {
+      if (!sid || !sessionId) return;
+      if (sid === sessionId) { setSwitcherOpen(false); return; }
+      const seq = ++openSeqRef.current;
+      setIssue(''); setUiBusy('switch'); setSwitcherOpen(false);
+      try {
+        const contextPayload = { selected: normalizeSelected(latestSelectedRef.current) };
+        const res = await api.studio({ action: 'assistantOpen', boardId: boardIdArg, sessionId: sid, context: contextPayload });
+        if (seq !== openSeqRef.current) return;
+        if (res?.sessionId !== sid) throw new Error('会话切换未生效');
+        applyBoundResult(res, { notifyCommit: false });
+        const nextMap = readSavedHostSessions(storage);
+        nextMap[ctxKey] = res.sessionId;
+        writeSavedHostSessions(storage, nextMap);
+        writeSessionHistory(storage, withSessionInHistory(readSessionHistory(storage), ctxKey, res.sessionId));
+      } catch (err) {
+        if (seq === openSeqRef.current) setIssue(err?.message || t('OpenSessionFailed'));
+      } finally {
+        if (seq === openSeqRef.current) setUiBusy('');
+      }
+    }
+
     async function stopMyTasks() {
       if (!sessionId || taskBusy) return;
       setTaskBusy('stop'); setIssue('');
@@ -453,6 +543,42 @@ export function createAssistantDrawer(React, ui, options = {}) {
           : null);
     }
 
+    function switcherItems() {
+      let snapList = null, archivedIds = [];
+      try { snapList = hostBridge?.sessions?.list?.getSnapshot?.() ?? null; } catch { snapList = null; }
+      try { archivedIds = hostBridge?.workspaces?.list?.getSnapshot?.()?.archivedSessionIds ?? []; } catch { archivedIds = []; }
+      const hist = readSessionHistory(storage)[ctxKey] ?? [];
+      const mergedHist = sessionId && !hist.includes(sessionId) ? [sessionId, ...hist] : hist;
+      return buildSwitchableSessions({ historyIds: mergedHist, sessionsSnapshot: snapList, archivedIds, currentSessionId: sessionId, limit: 30 });
+    }
+
+    function renderSessionSwitcher() {
+      if (!sessionId) return null;
+      const items = switcherItems();
+      const activeItem = items.find(it => it.sessionId === sessionId);
+      const shortTitle = (activeItem?.title ?? sessionId).slice(0, 22);
+      const fmtTime = ts => {
+        if (!ts || !Number.isFinite(ts) || ts <= 0) return '';
+        try { const d = new Date(ts); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); } catch { return ''; }
+      };
+      return h('div', { 'data-assistant-session-bar': 'true' },
+        h('div', { className: 'wsc-asst-sessbar' },
+          btn('会话：' + shortTitle + (switcherOpen ? ' ▴' : ' ▾'), () => setSwitcherOpen(v => !v), false, 'plain', {
+            'aria-expanded': switcherOpen, 'data-assistant-session-switcher-toggle': 'true',
+            style: { fontSize: '12px', padding: '2px 6px', minHeight: '24px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+          })),
+        switcherOpen ? h('div', { className: 'wsc-asst-sesslist', 'data-assistant-session-switcher': 'true' },
+          btn('＋ ' + t('NewChat'), () => { setSwitcherOpen(false); void openRef.current(true); }, Boolean(uiBusy), 'plain', { 'data-assistant-switch-new': 'true', style: { justifyContent: 'flex-start', fontSize: '12px' } }),
+          ...items.map(it => h('button', {
+            key: it.sessionId, type: 'button', className: 'wsc-asst-sessitem',
+            'data-assistant-switch-to': it.sessionId, 'aria-pressed': it.sessionId === sessionId,
+            onClick: () => { void switchToSession(it.sessionId); },
+          },
+            h('span', { style: { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, it.title),
+            it.running ? h('span', { style: { fontSize: '11px', color: 'var(--ws-accent)' } }, '●') : null,
+            h('span', { style: { fontSize: '11px', color: 'var(--ws-muted)', flex: 'none' } }, fmtTime(it.updatedAt))))) : null);
+    }
+
     function renderApprovalBar() {
       if (!sessionId) return null;
       const mode = snap?.approvalMode ?? 'manual';
@@ -496,6 +622,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
       h('div', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true', title: contextText }, contextText),
       issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
       snap?.turnNotice?.text ? h('div', { className: 'wsc-asst-warn', role: 'status', 'data-assistant-turn-notice': 'true' }, snap.turnNotice.text) : null,
+      renderSessionSwitcher(),
       renderApprovalBar(),
       renderTasksPanel(),
       allCards.length > 0 && h('div', { className: 'wsc-asst-cardsbox', 'data-assistant-cards': 'true' },

@@ -78,6 +78,7 @@ export function registerPlatform(ctx, React, api, version, Studio) {
     const hostBridge = {
       renderSlot: undefined, SessionProvider: undefined,
       sessions: safeService('sessions'),
+      workspaces: safeService('workspaces'),
       openSession: id => {
         try {
           const svc = safeService('uiWorkspace');
