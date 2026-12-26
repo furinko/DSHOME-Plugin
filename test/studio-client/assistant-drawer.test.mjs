@@ -174,6 +174,10 @@ test('drawer renders nothing and sends zero RPCs when closed; opening mounts emb
   assert.match(runtime.text(), /长篇小说工作台 · v9/);
   assert.equal(runtime.inputs().length, 0, 'no self-written textarea/select in drawer (host official composer supplies input/model/permissions)');
   assert.equal(readSavedHostSessions(storage)['b-novel'], 'hs-new-1', 'session id persisted per board for reopen/resume');
+  const openHostBtn = runtime.find(n => n.props?.['data-assistant-open-host'] === 'true');
+  assert.ok(openHostBtn);
+  runtime.click(openHostBtn);
+  assert.deepEqual(bridge.openedInHost, ['hs-new-1'], 'Open in host chat calls hostBridge.openSession with current host session id');
 });
 
 test('reopen resumes saved host session; fallback creates fresh host session when saved session is gone; New Chat creates fresh host session and releases old ref', async t => {

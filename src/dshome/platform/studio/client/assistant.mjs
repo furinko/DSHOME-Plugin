@@ -365,7 +365,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
         h('strong', { style: { whiteSpace: 'nowrap' } }, t('Title')),
         h('div', { style: { flex: '1' } }),
         sessionId && typeof hostBridge?.openSession === 'function'
-          ? btn(t('OpenInHostChat'), () => { try { hostBridge.openSession(sessionId); } catch {} }, false, 'plain', { 'data-assistant-open-host': 'true', style: { whiteSpace: 'nowrap', fontSize: '12px' } })
+          ? btn(t('OpenInHostChat'), () => { const err = hostBridge.openSession(sessionId); if (err) setIssue(String(err)); }, false, 'plain', { 'data-assistant-open-host': 'true', style: { whiteSpace: 'nowrap', fontSize: '12px' } })
           : null,
         btn(t('NewChat'), () => { void openRef.current(true); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none' } }),
         btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none' } })),

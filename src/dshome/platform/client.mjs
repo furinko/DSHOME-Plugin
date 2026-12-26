@@ -79,8 +79,12 @@ export function registerPlatform(ctx, React, api, version, Studio) {
       renderSlot: undefined, SessionProvider: undefined,
       sessions: safeService('sessions'),
       openSession: id => {
-        try { ctx.uiWorkspace?.openSession?.(id); } catch {}
-        try { navigation?.leave?.(); } catch {}
+        try {
+          const svc = safeService('uiWorkspace');
+          if (!svc || typeof svc.openSession !== 'function') return 'uiWorkspace service unavailable';
+          svc.openSession(id);
+          return null;
+        } catch (err) { return String(err?.stack || err?.message || err).slice(0, 600); }
       },
     };
     const Main = (props = {}) => {
