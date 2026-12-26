@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
-import { createAssistantManager, buildAssistantSystemPrompt, defaultSessionTarget } from '../../src/dshome/platform/studio/host/assistant.mjs';
+import { createAssistantManager, buildAssistantSystemPrompt, buildBoardDigest, defaultSessionTarget } from '../../src/dshome/platform/studio/host/assistant.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { createHostHarness, seedBoard, taskMemory } from '../studio-execution/task-fixtures.mjs';
 import { novelDef, seedData } from './assistant-fixtures.mjs';
@@ -207,7 +207,7 @@ test('wb_* host tools read bound board by default, support explicit boardId, and
   const livePrompt = liveSpec.text();
   assert.ok(livePrompt.includes('revision=' + after.revision), 'live dynamic prompt section closure reflects committed revision');
   assert.ok(livePrompt.includes('[系统事件]'), 'live prompt includes confirmation system event');
-  assert.ok(livePrompt.includes('宿主会话原生工具'));
+  assert.ok(livePrompt.includes('宿主原生文件/终端'));
   assert.ok(!livePrompt.includes('不声称自己拥有 shell') && !livePrompt.includes('不读取或输出凭据、密钥、本机绝对路径'), 'old sandbox self-ban removed');
 });
 
@@ -417,7 +417,111 @@ test('defaultSessionTarget prefers explicit cwd, then host first workspaceId, th
   const peer = new AbortController().signal;
   const access = { peer, owner: () => true, authorized: () => !peer.aborted };
   await manager.run({ action: 'assistantOpen', boardId: '' }, access);
-  assert.deepEqual(wsSc.calls.create[0], { agentPreset: 'standard', workspaceId: 'ws-9' });
+  assert.equal(typeof wsSc.calls.create[0].cwd, 'string');
+  assert.equal('workspaceId' in wsSc.calls.create[0], false, 'without fs service dedicated workspace is skipped cleanly');
   await manager.run({ action: 'assistantOpen', boardId: '', cwd: 'D:/custom-dir' }, access);
   assert.deepEqual(wsSc.calls.create[1], { agentPreset: 'standard', cwd: 'D:/custom-dir' });
+});
+
+test('whale assistant creates and reuses its own dedicated workspace instead of joining unrelated first workspace', async t => {
+  const registry = new Map();
+  const creates = [], writes = [];
+  const envFs = {
+    resolve: async p => ({ path: p }),
+    writeText: async (target, content) => { writes.push({ path: target.path, content }); return { version: 1 }; },
+  };
+  const wsRegistry = {
+    list: () => [{ id: 'ws-other-project', path: 'D:/unrelated-code-repo' }],
+    resolveByPath: async p => registry.get(p) ?? null,
+    create: async (p, title) => {
+      const ws = { id: 'ws-whale-dedicated-1', path: p.replace(/\//g, '/'), title };
+      creates.push({ p, title });
+      registry.set(p, ws);
+      return ws;
+    },
+  };
+  const sc = fakeSessionController();
+  let n = 0;
+  const origCreate = sc.create;
+  sc.create = async req => { const r = await origCreate(req); return { sessionId: 'dedicated-sess-' + (++n) }; };
+  const store = createStore(taskMemory());
+  const board = await seedBoard(store, novelDef(), seedData());
+  const hostCtx = {
+    get: name => {
+      if (name === 'fs') return envFs;
+      if (name === 'workspaceRegistry') return wsRegistry;
+      return null;
+    },
+  };
+  const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null });
+  const peer = new AbortController().signal;
+  const access = { peer, owner: () => true, authorized: () => !peer.aborted };
+  t.after(async () => { await manager.dispose(); await store.close(); });
+
+  const o1 = await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
+  const o2 = await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
+  assert.notEqual(o1.sessionId, o2.sessionId);
+  assert.equal(creates.length, 1, 'dedicated workspace created once and reused for subsequent sessions');
+  assert.equal(creates[0].title, '鲸鱼助手工作区');
+  assert.ok(creates[0].p.endsWith('/whale-assistant-workspace'));
+  assert.equal(sc.calls.create.length, 2);
+  for (const c of sc.calls.create) assert.deepEqual(c, { agentPreset: 'standard', workspaceId: 'ws-whale-dedicated-1' }, 'whale sessions never join unrelated first project workspace');
+  assert.equal(writes.length >= 1, true);
+  assert.ok(writes[0].path.endsWith('/whale-assistant-workspace/README.md'));
+});
+
+test('dedicated workspace write failure degrades gracefully to cwd fallback without blocking session creation', async t => {
+  const sc = fakeSessionController();
+  const store = createStore(taskMemory());
+  const hostCtx = {
+    get: name => {
+      if (name === 'fs') return { resolve: async p => ({ path: p }), writeText: async () => { throw new Error('simulated fs failure'); } };
+      if (name === 'workspaceRegistry') return { list: () => [{ id: 'ws-other', path: 'D:/other' }], create: async () => { throw new Error('unused'); } };
+      return null;
+    },
+  };
+  const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null });
+  const peer = new AbortController().signal;
+  const access = { peer, owner: () => true, authorized: () => !peer.aborted };
+  t.after(async () => { await manager.dispose(); await store.close(); });
+  const opened = await manager.run({ action: 'assistantOpen', boardId: '' }, access);
+  assert.equal(opened.hostSession, true);
+  assert.equal(sc.calls.create.length, 1);
+  assert.equal(sc.calls.create[0].agentPreset, 'standard');
+});
+
+test('assistantGet refreshes live boardDigest so prompt section reflects external edits and row counts; collaboration cognition present', async t => {
+  const { manager, store, board, access, env } = await directManager(t);
+  env.addAgent('cog-sess');
+  const sid = 'cog-sess';
+  await manager.run({ action: 'assistantOpen', boardId: board.id, sessionId: sid }, access);
+  const spec = env.sections.filter(s => s.sid === sid).at(-1).spec;
+  const p1 = spec.text();
+  assert.ok(p1.includes('实时协作搭档'));
+  assert.ok(p1.includes('boardDigest') && p1.includes('rowCount'));
+  assert.ok(p1.includes('工作台 propose-only 铁律（最高优先级）'));
+  assert.ok(p1.includes('鲸鱼助手专属工作区'));
+  assert.ok(p1.includes('"revision":' + board.revision));
+
+  // External edit bumps board revision and changes row count.
+  await store.run({
+    action: 'add' in {} ? 'add' : 'edit', id: board.id, expectedRevision: board.revision, requestId: 'cog-ext-1',
+    actions: [{ type: 'add', table: 'chapter', id: 'c77', values: { ch_no: 77, title: '外部新增章', content: '正文' } }],
+  });
+  const afterExt = await store.run({ action: 'get', id: board.id });
+  assert.equal(afterExt.revision, board.revision + 1);
+
+  const refreshed = await manager.run({ action: 'assistantGet', sessionId: sid }, access);
+  assert.equal(refreshed.boardDigest.tables.find(tb => tb.key === 'chapter').rowCount, 2, 'assistantGet snapshot exposes live boardDigest rowCount');
+  const p2 = spec.text();
+  assert.ok(p2.includes('"revision":' + afterExt.revision), 'prompt section reflects new board revision after assistantGet refresh');
+  const digest = buildBoardDigest(afterExt);
+  const chTable = digest.tables.find(tb => tb.key === 'chapter');
+  assert.equal(chTable.rowCount, 2, 'boardDigest rowCount updated to 2 chapters');
+  assert.ok(p2.includes('"rowCount":2'));
+});
+
+test('pure buildBoardDigest summarizes tables and views safely', () => {
+  const d = buildBoardDigest(null);
+  assert.equal(d, null);
 });
