@@ -374,3 +374,49 @@ test('PlaybookPanel 非线性扩展：锁定目标条、分支提示与轮次、
   await settleUntil(runtime, () => calls.some(c => c.action === 'playbookStop') && !runtime.find(n => n.props?.['data-playbook-loop-pause'] === 'true'), 'loop dismiss calls stop and clears loop box');
   assert.equal(runtime.inputs().length, 0);
 });
+
+test('PlaybookPanel dirty 锁定：未保存时禁运行/托管/批准（含 runStageRef 与按钮回调守卫），提示明确，驳回/停止/聚焦仍可用', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const pb = basePbState();
+  pb.stages[0] = { ...pb.stages[0], state: 'idle', canRun: true, taskStatus: null, taskId: null };
+  const calls = [];
+  const focusEvents = [];
+  const api = {
+    t: (_k, fb) => fb,
+    async studio(req) {
+      calls.push(structuredClone(req));
+      if (req.action === 'playbookStatus') return structuredClone(pb);
+      return structuredClone(pb);
+    },
+  };
+  const runStageRef = { current: null };
+  const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
+  runtime.mount(runtime.h(Panel, { api, board: { id: 'b-dirty', revision: 3 }, selected: {}, locale: 'zh', dirty: true, runStageRef, onStageFocusChange: v => focusEvents.push(v) }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-dirty-hint'] === 'true')), 'dirty hint rendered');
+  assert.equal(runtime.find(n => n.props?.['data-playbook-run-stage'])?.props?.disabled, true, 'run stage disabled when dirty');
+  assert.equal(runtime.find(n => n.props?.['data-playbook-run-auto'])?.props?.disabled, true, 'run auto disabled when dirty');
+  assert.match(runtime.text(), /只读取已保存的工作台数据/);
+
+  // Imperative bridge / ref path must also be guarded.
+  runStageRef.current('s1', 'auto');
+  await runtime.settle(5);
+  assert.equal(calls.filter(c => c.action === 'playbookRun').length, 0, 'runStageRef imperative call blocked while dirty');
+
+  // Stage focus switching still works while dirty.
+  runtime.click(runtime.find(n => n.props?.['data-playbook-stage'] === 's2'));
+  await settleUntil(runtime, () => focusEvents.at(-1)?.stageKey === 's2', 'stage focus still works while dirty');
+  assert.equal(runtime.find(n => n.props?.['data-playbook-approve-only'])?.props?.disabled, true);
+  assert.equal(runtime.find(n => n.props?.['data-playbook-approve-next'])?.props?.disabled, true);
+  assert.equal(runtime.find(n => n.props?.['data-playbook-prop-approve'])?.props?.disabled, true);
+  assert.equal(runtime.find(n => n.props?.['data-playbook-prop-reject'])?.props?.disabled, false, 'reject proposal remains enabled while dirty');
+
+  // Direct onClick invocation bypassing disabled prop is still guarded.
+  runtime.click(runtime.find(n => n.props?.['data-playbook-approve-only']));
+  await runtime.settle(5);
+  assert.equal(calls.filter(c => c.action === 'playbookDecide' && c.decision === 'approve').length, 0, 'approve decide blocked while dirty');
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-prop-reject']));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookDecide' && c.decision === 'reject'), 'reject decide allowed while dirty');
+  assert.equal(runtime.inputs().length, 0);
+});

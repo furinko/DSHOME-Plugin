@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sampleDefinition, boardA, createHostHarness, scriptRunner, until, seedBoard } from '../studio-execution/task-fixtures.mjs';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
+import { createTaskKernel } from '../../src/dshome/platform/studio/execution/kernel.mjs';
+import { createModelBudget } from '../../src/dshome/platform/studio/engine/budget.mjs';
+import { openSources } from '../../src/dshome/platform/studio/sources/index.mjs';
 import { taskMemory } from '../studio-execution/task-fixtures.mjs';
 import { resolveStageInputs, resolvePlaybookTransition, loopVisitKey, nextStageKey, stageDefinitionsFor, createPlaybookRunner } from '../../src/dshome/platform/studio/host/playbook.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
@@ -857,6 +860,94 @@ test('单轮总步数保险丝 maxStepsThisRun 独立生效：小步数上限触
     assert.equal(s.mode, 'step');
     assert.equal(s.error?.code, 'LOOP_GUARD', JSON.stringify({ error: s.error, loopPause: s.loopPause }));
     assert.ok(fakeTasks.size <= 4, 'backstop halted before loopVisits default 3 cap: started ' + fakeTasks.size);
+  } finally {
+    runner.dispose();
+  }
+});
+
+test('跨 Runner/内核生命周期重启：自动链 requestId 不与持久化 receipts 旧键碰撞，也不误回放旧任务', async t => {
+  const def = makePbDef();
+  const facility = taskMemory();
+  const seed = createStore(facility);
+  const seeded = await seedBoard(seed, def, makeData());
+  await seed.close();
+  const counter = { n: 0 };
+  const access = { authorized: () => true, owner: () => true, signal: new AbortController().signal };
+  const mkLifetime = async () => {
+    const store = createStore(facility);
+    const kernel = createTaskKernel({
+      store, facility, budget: createModelBudget(), runTask: pbRunnerScript(counter),
+      authorizeModel: async () => {}, openSources,
+    });
+    const runner = createPlaybookRunner({ store, tasks: kernel }, { timer: false, pumpThrottleMs: 0 });
+    return { store, kernel, runner };
+  };
+  const l1 = await mkLifetime();
+  try {
+    await l1.runner.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: seeded.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'life1-start' }, access);
+    const s1 = await until(() => l1.runner.run({ action: 'playbookStatus', id: seeded.id }, access), s => s.pipelineActive === false, { timeout: 10000 });
+    assert.equal(s1.error, null, JSON.stringify(s1.error));
+    const b1 = await l1.store.run({ action: 'get', id: seeded.id });
+    assert.equal(b1.data.reports.length, 2, 'lifetime 1 produced 2 report rows');
+    assert.equal(b1.revision, 3);
+  } finally {
+    l1.runner.dispose();
+    await l1.kernel.dispose();
+    await l1.store.close();
+  }
+
+  // Fresh host lifetime on same persisted facility, plus an external board revision bump between lifetimes.
+  const l2 = await mkLifetime();
+  t.after(async () => {
+    l2.runner.dispose();
+    await l2.kernel.dispose().catch(() => {});
+    await l2.store.close().catch(() => {});
+  });
+  const bBeforeEdit = await l2.store.run({ action: 'get', id: seeded.id });
+  await l2.store.run({ action: 'edit', id: seeded.id, expectedRevision: bBeforeEdit.revision, requestId: 'between-life-edit', actions: [{ type: 'edit', table: 'contracts', id: 'c1', field: 'title', value: '跨生命周期外部改标题' }] });
+
+  await l2.runner.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: seeded.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'life2-start' }, access);
+  const s2 = await until(() => l2.runner.run({ action: 'playbookStatus', id: seeded.id }, access), s => s.pipelineActive === false, { timeout: 10000 });
+  assert.equal(s2.error, null, 'lifetime 2 must not hit persisted receipt collision STALE: ' + JSON.stringify(s2.error));
+  const tasks2 = await l2.runner.run({ action: 'playbookStatus', id: seeded.id }, access);
+  assert.equal(tasks2.stages[0].state, 'done');
+  const b2 = await l2.store.run({ action: 'get', id: seeded.id });
+  assert.equal(b2.data.reports.length, 4, 'lifetime 2 created 2 brand-new reports instead of replaying lifetime 1 tasks or failing STALE');
+  const l2Tasks = await l2.kernel.run({ action: 'taskList', id: seeded.id }, access);
+  assert.equal(l2Tasks.tasks.length, 4, 'ledger holds 4 distinct task instances across two lifetimes');
+});
+
+test('阶段启动持续失败 halt 带 stageKey：格子标 error(已停止) 而不是旧任务的 no_change，且同步步重试保持同一 requestId', async () => {
+  const def = validateDefinition(makePbDef());
+  const board = { id: 'sf-b1', name: '启动失败台', revision: 5, archived: false, definition: def, data: makeData() };
+  const oldDone = { id: 'old-done-task', templateKey: 'step_plan', title: '[阶段:plan] 规划', status: 'completed', proposals: [], runs: [{ status: 'completed' }], createdAt: 1, updatedAt: 1 };
+  const startReqIds = [];
+  const tasksMock = {
+    actions: ['taskStart', 'taskDecide', 'taskCancel'],
+    async run(req) {
+      if (req.action === 'taskList') return { tasks: [{ ...oldDone, pendingProposals: 0 }] };
+      if (req.action === 'taskStart') {
+        startReqIds.push(req.requestId);
+        throw Object.assign(new Error('simulated persistent receipt conflict'), { code: 'STALE', publicMessage: '该请求 ID 已用于其他操作。' });
+      }
+      if (req.action === 'taskGet') return { task: oldDone, boardRevision: board.revision };
+      if (req.action === 'taskCancel') return { ok: true };
+      throw new Error('unexpected tasks action ' + req.action);
+    },
+  };
+  const storeMock = { async run() { return board; } };
+  const access = { signal: new AbortController().signal, authorized: () => true };
+  const runner = createPlaybookRunner({ store: storeMock, tasks: tasksMock }, { timer: false, pumpThrottleMs: 0 });
+  try {
+    await runner.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: board.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'sf-run' }, access);
+    const s = await runner.run({ action: 'playbookStatus', id: board.id, focusStageKey: 'plan' }, access);
+    assert.equal(s.pipelineActive, false);
+    assert.equal(s.mode, 'step');
+    assert.equal(s.error?.code, 'STALE');
+    assert.equal(s.stages.find(x => x.key === 'plan').state, 'error', 'failed start stage shows error(已停止) rather than old no_change');
+    assert.equal(s.stages.find(x => x.key === 'plan').canRun, true, 'stage remains manually re-runnable after start failure');
+    assert.equal(startReqIds.length, 2);
+    assert.equal(startReqIds[0], startReqIds[1], 'retry of the SAME chain step reuses deterministic requestId for idempotency');
   } finally {
     runner.dispose();
   }

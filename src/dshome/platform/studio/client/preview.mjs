@@ -223,7 +223,7 @@ export function preview(React, ui, options = {}) {
       archived && note(t('ArchivedReadOnly')),
       !archived && dirty && note(t('UnsavedHint')), !archived && !s.valid && note(t('Invalid')),
       scenarioBusy(s) && note(t('ScenarioBusy')),
-      hasExecution && h(PlaybookPanel, { key: board.id, api: x.api, board, selected: s.ui?.selected ?? {}, locale: x.locale,
+      hasExecution && h(PlaybookPanel, { key: board.id, api: x.api, board, selected: s.ui?.selected ?? {}, locale: x.locale, dirty: dirty || !!s.busy || s.stale,
         onStageFocusChange: setStageViewFilter, runStageRef: stageRunRef,
         onBoardRevisionChange: rev => { if (!dirty && rev !== board.revision) tab.load(); } }),
       h('div', { 'data-desk-canvas': 'true' }, h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived,

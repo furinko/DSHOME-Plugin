@@ -238,6 +238,7 @@ export function createPlaybookRunner(deps, options = {}) {
       st = {
         boardId, mode: 'step', pipelineActive: false, activeStageKey: null, route: null,
         recs: new Map(), stepsThisRun: 0, maxStepsThisRun: 24, runEpoch: 0, stageSignature: null,
+        chainId: idFactory(),
         pins: Object.create(null), loopVisits: Object.create(null), loopPause: null,
         lastNotice: null, lastError: null, runAbort: new AbortController(),
         ticking: null, lastTickAt: 0, peer: null, owner: null, stableSignal: null, updatedAt: now(),
@@ -431,7 +432,7 @@ export function createPlaybookRunner(deps, options = {}) {
     }
 
     const route = await resolveRoute(st, freshBoard, stage, opts, list);
-    const rawId = opts.deterministicId ? `auto_${st.runEpoch}_${st.stepsThisRun}_${stage.key}` : (opts.requestId || idFactory());
+    const rawId = opts.deterministicId ? `${st.chainId}_${st.runEpoch}_${st.stepsThisRun}_${stage.key}` : (opts.requestId || idFactory());
     const req = {
       action: 'taskStart', id: freshBoard.id, expectedRevision: freshBoard.revision,
       requestId: reqToken('pbs_', rawId), templateKey: template.key,
@@ -521,9 +522,9 @@ export function createPlaybookRunner(deps, options = {}) {
                   started = await startStageRun(st, stage, { deterministicId: true, selected: st.lastSelected, root: st.lastRoot }, ka, summaries, {
                     authorized: ka.authorized,
                   });
-                } catch (err2) { haltPipeline(st, `发起阶段任务失败（${err2?.code || 'FAILED'}），已切回手动。`, err2?.code || 'FAILED'); break outer; }
+                } catch (err2) { haltPipeline(st, `发起阶段任务失败（${err2?.code || 'FAILED'}），已切回手动。`, err2?.code || 'FAILED', { stageKey: stage.key }); break outer; }
               } else {
-                haltPipeline(st, `发起阶段「${stage.label}」任务失败（${err?.code || 'FAILED'}）：${String(err?.publicMessage || err?.message || '').slice(0, 160)}`, err?.code || 'FAILED');
+                haltPipeline(st, `发起阶段「${stage.label}」任务失败（${err?.code || 'FAILED'}）：${String(err?.publicMessage || err?.message || '').slice(0, 160)}`, err?.code || 'FAILED', { stageKey: stage.key });
                 break outer;
               }
             }
@@ -915,6 +916,7 @@ export function createPlaybookRunner(deps, options = {}) {
         if (st.pipelineActive && !wasAutoActive) {
           st.stepsThisRun = 0;
           st.maxStepsThisRun = stepCapFor(stages);
+          st.chainId = idFactory();
           st.runEpoch += 1;
           st.runAbort = new AbortController();
         }
@@ -932,6 +934,7 @@ export function createPlaybookRunner(deps, options = {}) {
           st.stepsThisRun = 0;
           st.maxStepsThisRun = stepCapFor(stages);
           st.loopVisits = Object.create(null);
+          st.chainId = idFactory();
           st.runEpoch += 1;
           st.runAbort = new AbortController();
         }
@@ -1047,6 +1050,7 @@ export function createPlaybookRunner(deps, options = {}) {
               st.pipelineActive = true;
               st.stepsThisRun = 0;
               st.maxStepsThisRun = stepCapFor(stages);
+              st.chainId = idFactory();
               st.loopVisits = Object.create(null);
               st.stageSignature = stageSignature(stages);
               st.runEpoch += 1;
