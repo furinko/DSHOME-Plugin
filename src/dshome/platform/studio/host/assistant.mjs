@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { domainError, safeMessage, concealPaths, DOMAIN_CODES } from './assistant-core.mjs';
 import { buildAssistantTools, publicCard } from './assistant-tools.mjs';
@@ -164,6 +164,7 @@ export function createAssistantManager(deps, options = {}) {
   const idFactory = typeof options.idFactory === 'function' ? options.idFactory : randomUUID;
 
   const sessions = new Map();
+  const pendingPersists = new Set();
   let disposed = false;
 
   const getSessionController = () => options.sessionController ?? deps.sessionController ?? safeGetService(hostCtx, 'sessionController');
@@ -273,6 +274,95 @@ export function createAssistantManager(deps, options = {}) {
     if (agent?.ctx && s.sectionAgentCtx !== agent.ctx) attachPromptSection(s, agent.ctx);
   }
 
+  function stateFsOps() {
+    if (options.stateFs) return options.stateFs;
+    if (options.workspaceFs) return null;
+    return { mkdir, writeFile, readFile };
+  }
+
+  function sessionStatePaths(sid) {
+    const base = dedicatedWorkspaceDir();
+    if (!base || !sid) return null;
+    const dir = join(base, '.session-state');
+    const safe = String(sid).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120);
+    return { dir, file: join(dir, safe + '.json') };
+  }
+
+  async function persistSessionState(s) {
+    const fsOps = stateFsOps();
+    const paths = sessionStatePaths(s?.sessionId);
+    if (!fsOps || !paths) return;
+    const isEmptyState = s.cards.size === 0 && s.drafts.size === 0 && s.designDrafts.size === 0 && s.dataDrafts.size === 0;
+    if (isEmptyState && !s.persistedOnce) return;
+    try {
+      const cards = [...s.cards.values()].map(c => {
+        const rest = { ...c };
+        delete rest.promise;
+        return JSON.parse(JSON.stringify(rest));
+      });
+      const drafts = [...s.drafts.values()].map(d => JSON.parse(JSON.stringify(d)));
+      let designDrafts = [...s.designDrafts.values()].map(d => JSON.parse(JSON.stringify(d)));
+      let dataDrafts = [...s.dataDrafts.values()].map(d => JSON.parse(JSON.stringify(d)));
+      let text = JSON.stringify({ version: 1, savedAt: now(), cards, drafts, designDrafts, dataDrafts });
+      if (text.length > 6 * 1024 * 1024) {
+        designDrafts = []; dataDrafts = [];
+        text = JSON.stringify({ version: 1, savedAt: now(), cards, drafts, designDrafts, dataDrafts });
+      }
+      await fsOps.mkdir(paths.dir, { recursive: true });
+      await fsOps.writeFile(paths.file, text, 'utf8');
+      s.persistedOnce = true;
+    } catch { /* best-effort persistence never breaks card flow */ }
+  }
+
+  function trackPersist(p) {
+    pendingPersists.add(p);
+    p.then(() => pendingPersists.delete(p), () => pendingPersists.delete(p));
+    return p;
+  }
+
+  function schedulePersist(s) {
+    if (!stateFsOps() || !s) return;
+    if (s.persistTimer) clearTimeout(s.persistTimer);
+    s.persistTimer = setTimeout(() => {
+      s.persistTimer = null;
+      trackPersist(persistSessionState(s));
+    }, 200);
+    s.persistTimer.unref?.();
+  }
+
+  async function restoreSessionState(s) {
+    const fsOps = stateFsOps();
+    const paths = sessionStatePaths(s?.sessionId);
+    if (!fsOps || !paths) return;
+    try {
+      const text = await fsOps.readFile(paths.file, 'utf8');
+      const data = JSON.parse(text);
+      if (!data || data.version !== 1 || !Array.isArray(data.cards)) return;
+      s.persistedOnce = true;
+      s.cards = new Map();
+      s.drafts = new Map();
+      s.designDrafts = new Map();
+      s.dataDrafts = new Map();
+      s.items = s.items.filter(it => it.role !== 'card');
+      for (const raw of data.cards) {
+        if (!raw || typeof raw.cardId !== 'string') continue;
+        const card = { ...raw };
+        delete card.promise;
+        if (card.status === 'committing') {
+          card.status = 'pending';
+          card.message = '上次确认在重启前未完成，已安全恢复为待确认；可在核对后重新点击确认。';
+        }
+        s.cards.set(card.cardId, card);
+      }
+      const sortedCards = [...s.cards.values()].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+      for (const card of sortedCards) s.items.push({ seq: ++s.seq, role: 'card', cardId: card.cardId, ts: card.createdAt ?? now() });
+      for (const d of (Array.isArray(data.drafts) ? data.drafts : [])) if (d?.draftId) s.drafts.set(d.draftId, { ...d });
+      for (const d of (Array.isArray(data.designDrafts) ? data.designDrafts : [])) if (d?.boardId) s.designDrafts.set(d.boardId, { ...d });
+      for (const d of (Array.isArray(data.dataDrafts) ? data.dataDrafts : [])) if (d?.boardId) s.dataDrafts.set(d.boardId, { ...d });
+      s.trimItems();
+    } catch { /* ENOENT or invalid file -> start with empty scratchpads */ }
+  }
+
   function closeSession(s, remove = true) {
     s.closed = true;
     linkage.onClose(s);
@@ -281,6 +371,8 @@ export function createAssistantManager(deps, options = {}) {
       try { s.removePeerListener(); } catch {}
       s.removePeerListener = null;
     }
+    if (s.persistTimer) { clearTimeout(s.persistTimer); s.persistTimer = null; }
+    trackPersist(persistSessionState(s));
     if (remove) sessions.delete(s.sessionId);
   }
 
@@ -353,6 +445,7 @@ export function createAssistantManager(deps, options = {}) {
         }
         const runTool = s.toolMap.get(meta.name);
         const out = await runTool(args ?? {}, exec?.signal);
+        schedulePersist(s);
         return JSON.stringify(out ?? { ok: true });
       } catch (err) {
         const code = exec?.signal?.aborted || err?.code === 'CANCELLED' ? 'CANCELLED' : (err?.code || 'FAILED');
@@ -625,6 +718,7 @@ export function createAssistantManager(deps, options = {}) {
   const actions = {
     async assistantOpen(r, access) {
       pruneSessions();
+      const hadRecordBefore = typeof r.sessionId === 'string' && r.sessionId ? sessions.has(r.sessionId) : false;
       let s, resumed = false;
       if (typeof r.sessionId === 'string' && r.sessionId) {
         if (isHostSessionArchived(r.sessionId)) throw domainError('NOT_FOUND', '该会话已归档，请新建会话或先取消归档。');
@@ -661,6 +755,7 @@ export function createAssistantManager(deps, options = {}) {
       }
       if (typeof r.provider === 'string' && r.provider && typeof r.model === 'string' && r.model) s.taskModelRoute = { provider: r.provider, model: r.model };
       linkage.register(s);
+      if (!hadRecordBefore) await restoreSessionState(s).catch(() => {});
       if (!s.removePeerListener && s.peer && typeof s.peer.addEventListener === 'function') {
         const onAbort = () => closeSession(s);
         s.peer.addEventListener('abort', onAbort, { once: true });
@@ -727,6 +822,7 @@ export function createAssistantManager(deps, options = {}) {
     async assistantConfirmCard(r, access) {
       const s = ownedSession(r.sessionId, access);
       await confirmCard(s, r.cardId, access);
+      await trackPersist(persistSessionState(s));
       s.updatedAt = now();
       return snapshot(s);
     },
@@ -747,6 +843,7 @@ export function createAssistantManager(deps, options = {}) {
           false,
         );
       }
+      trackPersist(persistSessionState(s));
       s.updatedAt = now();
       return snapshot(s);
     },
@@ -762,6 +859,7 @@ export function createAssistantManager(deps, options = {}) {
       s.seq = 0;
       s.toolMap = null;
       linkage.setMode(s, 'manual');
+      trackPersist(persistSessionState(s));
       s.updatedAt = now();
       return snapshot(s, { reset: true });
     },
@@ -825,12 +923,17 @@ export function createAssistantManager(deps, options = {}) {
       disposed = true;
       for (const s of [...sessions.values()]) closeSession(s);
       linkage.dispose();
+      await Promise.allSettled([...pendingPersists]);
       if (typeof offSessionEvent === 'function') { try { offSessionEvent(); } catch {} offSessionEvent = null; }
       for (const off of toolDisposers.splice(0)) { try { off(); } catch {} }
     },
     async pumpTasks(sessionId) {
       const s = sessions.get(sessionId);
       if (s) await linkage.pumpSession(s, { force: true });
+    },
+    async flushPersistence(sessionId) {
+      const s = sessions.get(sessionId);
+      if (s) await trackPersist(persistSessionState(s));
     },
     snapshotForTest(sessionId) {
       const s = sessions.get(sessionId);

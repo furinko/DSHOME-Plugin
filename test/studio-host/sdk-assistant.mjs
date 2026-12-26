@@ -1,5 +1,8 @@
 // Offline rc.5 probe: production createStudioHost + host-registered wb_* tools driven by real host AgentLoop and LlmRuntime.
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { withKernel, route, createUserMessage } from '../studio-hostproof/kernel.mjs';
 import { createStudioHost } from '../../src/dshome/platform/studio/host/index.mjs';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
@@ -107,6 +110,8 @@ const def = makeDef();
 
 // Run via withKernel with boardId captured in holder.
 const boardHolder = { id: '' };
+const tmpBase = await mkdtemp(join(tmpdir(), 'whale-sdk-probe-'));
+try {
 await withKernel(options => script(options, boardHolder.id), async ({ ctx, requests }) => {
   const facility = taskMemory();
   ctx.provide('storageDomain', facility);
@@ -115,7 +120,7 @@ await withKernel(options => script(options, boardHolder.id), async ({ ctx, reque
   await seed.close();
   boardHolder.id = seeded.id;
 
-  const host = createStudioHost(childFacade(ctx), { assistant: { authorizeModel: async () => {} } });
+  const host = createStudioHost(childFacade(ctx), { assistant: { authorizeModel: async () => {}, workspaceBaseDir: tmpBase } });
   const peer = new AbortController().signal;
   const run = (req, p = peer) => host.run(req, undefined, p, owner);
 
@@ -212,5 +217,8 @@ await withKernel(options => script(options, boardHolder.id), async ({ ctx, reque
     assert.equal(ctx.tools.getAll().filter(t => t.name.startsWith('wb_')).length, 0, 'host wb_* tools unregistered after host.dispose()');
   }
 }, { usageForCall: () => ({ inputTokens: 30, outputTokens: 20, totalTokens: 50 }) });
+} finally {
+  await rm(tmpBase, { recursive: true, force: true });
+}
 
 console.log('SDK_ASSISTANT_HOST_SESSION_PASS');

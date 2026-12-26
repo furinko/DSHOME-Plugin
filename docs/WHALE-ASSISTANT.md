@@ -83,3 +83,5 @@
 - **嵌入会话正文加载前提**：`sessions.retain(sid)` 必须带 `facets: { conversation: true }`（对齐宿主 `mainView`/`sidebarChat`/`sidebarView` 官方用法），否则只挂载会话基础绑定不订阅消息正文投影，表现为「输入框可用但历史与新消息正文空白」。
 
 - **会话切换器与按台历史**：抽屉上下文栏下方提供「当前会话 ▾」切换条（纯按钮实现），列出本工作台历史会话与其它鲸鱼助手会话（排除子代理、空白占位与已归档会话，本台历史优先）。本地除 `SESSION_MAP_KEY` 当前指针外新增 `SESSION_HISTORY_KEY`（`whale.assistant.hostSessionHistory.v1`）按台保存最近 30 个会话 ID，点「新对话」不再丢失切回旧会话的入口；点列表项经 `assistantOpen(sessionId)` 切换并同时更新当前指针与历史顺序。
+
+- **确认卡与草案重启持久化**：`assistant.mjs` 将确认卡（剥离运行时 `promise`）、会话文本草稿、改台/数据草案经防抖与关闭落盘写入专属目录 `.session-state/<sessionId>.json`（仅持久化纯 JSON，超大载荷时优先保留卡片与文本草稿）。`assistantOpen` 仅在管理器内存中无该会话记录时恢复（不覆盖活跃内存）；重启遗留的 `committing` 卡安全恢复为 `pending` 供重新确认（依赖既有 `baseRevision` CAS 与 `asrc_<cardId>` 幂等防重复写入）；确认、暂不应用、重置后即时落盘。
