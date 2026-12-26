@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
-import { createAssistantManager, buildAssistantSystemPrompt } from '../../src/dshome/platform/studio/host/assistant.mjs';
+import { createAssistantManager, buildAssistantSystemPrompt, defaultSessionTarget } from '../../src/dshome/platform/studio/host/assistant.mjs';
 import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { createHostHarness, seedBoard, taskMemory } from '../studio-execution/task-fixtures.mjs';
 import { novelDef, seedData } from './assistant-fixtures.mjs';
@@ -400,4 +400,24 @@ test('studio RPC wire accepts provider-less assistantOpen with host sessionId an
   const withCwd = await run({ action: 'assistantOpen', boardId: h.board.id, cwd: 'D:/资料/拆书' });
   assert.equal(withCwd.sessionId, 'host-sess-2');
   assert.equal(sc.calls.create.at(-1).cwd, 'D:/资料/拆书');
+});
+
+test('defaultSessionTarget prefers explicit cwd, then host first workspaceId, then process cwd without hardcoded paths', async t => {
+  assert.deepEqual(defaultSessionTarget({ cwd: ' E:/books ' }, [{ id: 'w1' }], 'C:/proc'), { cwd: 'E:/books' });
+  assert.deepEqual(defaultSessionTarget({}, [{ id: 'w1' }], 'C:/proc'), { workspaceId: 'w1' });
+  assert.deepEqual(defaultSessionTarget({}, [], 'C:/proc'), { cwd: 'C:/proc' });
+  assert.deepEqual(defaultSessionTarget({}, [], undefined), {});
+
+  const wsSc = fakeSessionController();
+  const store = createStore(taskMemory());
+  const manager = createAssistantManager({ store, hostCtx: { get: name => name === 'workspaceRegistry' ? { list: () => [{ id: 'ws-9', path: 'D:/ws' }] } : null } }, {
+    sessionController: wsSc, agents: null,
+  });
+  t.after(async () => { await manager.dispose(); await store.close(); });
+  const peer = new AbortController().signal;
+  const access = { peer, owner: () => true, authorized: () => !peer.aborted };
+  await manager.run({ action: 'assistantOpen', boardId: '' }, access);
+  assert.deepEqual(wsSc.calls.create[0], { agentPreset: 'standard', workspaceId: 'ws-9' });
+  await manager.run({ action: 'assistantOpen', boardId: '', cwd: 'D:/custom-dir' }, access);
+  assert.deepEqual(wsSc.calls.create[1], { agentPreset: 'standard', cwd: 'D:/custom-dir' });
 });

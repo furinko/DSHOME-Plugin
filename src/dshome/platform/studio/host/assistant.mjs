@@ -91,6 +91,14 @@ export function buildAssistantSystemPrompt(session) {
   ].join('\n');
 }
 
+export function defaultSessionTarget(r = {}, workspaceList = [], processCwd) {
+  if (typeof r.cwd === 'string' && r.cwd.trim()) return { cwd: r.cwd.trim() };
+  const first = Array.isArray(workspaceList) && workspaceList.length ? workspaceList[0] : null;
+  if (first && typeof first.id === 'string' && first.id) return { workspaceId: first.id };
+  const cwd = typeof processCwd === 'string' && processCwd ? processCwd : undefined;
+  return cwd ? { cwd } : {};
+}
+
 function cardDetailPayload(card) {
   if (card.kind === 'design') return { ...publicCard(card), definition: card.draftDefinition };
   return { ...publicCard(card), detailOps: card.detailOps };
@@ -393,13 +401,20 @@ export function createAssistantManager(deps, options = {}) {
   async function createHostSession(r) {
     const sc = getSessionController();
     if (sc && typeof sc.create === 'function') {
-      const cwd = typeof r.cwd === 'string' && r.cwd.trim() ? { cwd: r.cwd.trim() } : {};
+      let workspaces = [];
+      const wsRegistry = safeGetService(hostCtx, 'workspaceRegistry');
+      if (wsRegistry && typeof wsRegistry.list === 'function') {
+        try { const list = wsRegistry.list(); if (Array.isArray(list)) workspaces = list; } catch {}
+      }
+      let procCwd;
+      try { procCwd = globalThis.process?.cwd?.(); } catch { procCwd = undefined; }
+      const target = defaultSessionTarget(r, workspaces, procCwd);
       try {
-        const out = await sc.create({ agentPreset: 'standard', ...cwd });
+        const out = await sc.create({ agentPreset: 'standard', ...target });
         if (out?.sessionId && typeof out.sessionId === 'string') return out.sessionId;
       } catch {
         try {
-          const out = await sc.create({ ...cwd });
+          const out = await sc.create({ ...target });
           if (out?.sessionId && typeof out.sessionId === 'string') return out.sessionId;
         } catch {}
       }
