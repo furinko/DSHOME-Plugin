@@ -546,18 +546,20 @@ test('default dir mkdir failure degrades to process cwd with workspaceSetupError
   assert.equal('workspaceId' in sc.calls.create[0], false);
 });
 
-test('assistant system prompt includes steering, host-workspace non-interference, tone and dir-priority rules alongside propose-only', () => {
+test('assistant system prompt has clean positive collaboration rules without incident-specific patches', () => {
   const p = buildAssistantSystemPrompt({ boardId: 'b1', lastKnownBoard: { id: 'b1', name: '任意工作台', revision: 3 }, boardDigest: null, context: { selected: {} }, cards: new Map(), knownBoards: [], systemNotes: [], sessionCwd: 'D:/work', workspaceTitle: null, userSpecifiedCwd: 'D:/work' });
   assert.ok(p.includes('实时协作搭档'));
   assert.ok(p.includes('工作台 propose-only 铁律（最高优先级）'));
   assert.ok(p.includes('鲸鱼助手专属工作区'));
-  assert.ok(p.includes('方向纠偏与中途插话铁律（最高优先级）'));
-  assert.ok(p.includes('绝不允许文字回复「明白、不搞了」'));
-  assert.ok(p.includes('宿主工作区与会话分组管理红线（硬红线）'));
-  assert.ok(p.includes('401/403') && p.includes('app.asar') && p.includes('workspaceRegistry'));
-  assert.ok(p.includes('用户指定的目录优先'));
-  assert.ok(p.includes('内部流程模板贴进给用户的正文'));
+  assert.ok(p.includes('始终以用户最新的话为准'));
+  assert.ok(p.includes('只做用户要的事'));
+  assert.ok(p.includes('以用户指定的目录为主干活'));
+  assert.ok(p.includes('用并肩同事的自然口吻'));
+  assert.ok(p.includes('wb_*') && p.includes('确认卡'));
   assert.ok(p.includes('"workspaceIsUserSpecified":true'));
+  for (const incident of ['app.asar', '401', '403', 'cordis_inspect', 'M0｜', '工单']) {
+    assert.equal(p.includes(incident), false, 'prompt must not hardcode incident-specific patch token: ' + incident);
+  }
 });
 
 test('assistantGet refreshes live boardDigest so prompt section reflects external edits and row counts; collaboration cognition present', async t => {
