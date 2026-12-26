@@ -43,7 +43,7 @@ export function createStudioHost(ctx, {loadLegacy, operations, budget, execution
     ...(typeof execution?.newId === 'function' ? { newId: execution.newId } : {}),
   });
   return createController({
-    store, prepareRevision, evaluate, tasks,
+    store, prepareRevision, evaluate, tasks, hostCtx: ctx,
     operationEnabled,
     importPackage, exportPackage, previewUpgrade, composeDefinitions, loadLegacy,
     openSources, bindDraft, inspectBinding,

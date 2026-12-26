@@ -234,7 +234,7 @@ export function createStudio(React, options = {}) {
       Component && h(Component, { x })));
   }
   return function Studio({ api, state, active = true, locale = 'zh', onCatalog, flushLegacy, navigationKey, initialMode = 'home',
-    initialBoardId, legacyBoardId, reloadEpoch = 0 }) {
+    initialBoardId, legacyBoardId, reloadEpoch = 0, hostBridge }) {
     const session = studioSession(api);
     const snap = React.useSyncExternalStore(session.subscribe, session.read);
     const t = translator(api, locale);
@@ -296,12 +296,16 @@ export function createStudio(React, options = {}) {
         h('div', { className: 'wsc-grow' }),
         btn(assistantText(api, locale, 'Title'), () => setAssistantOpen(v => !v), false, assistantOpen ? 'primary' : '',
           { 'aria-label': assistantText(api, locale, 'ToggleAria'), 'aria-pressed': assistantOpen, 'aria-expanded': assistantOpen, 'data-assistant-toggle': 'true' })),
-      h(Library, { x }), h('div', { className: 'wsc-panes', hidden: !current },
-        ...snap.tabs.map(tab => h(Panel, { key: tab.key, shared: x, tab }))),
-      h(AssistantDrawer, {
-        api, board: activeBoard, selected: currentState?.ui?.selected ?? {}, locale,
-        open: assistantOpen, onOpenChange: setAssistantOpen, onBoardCommitted: onAssistantBoardCommitted,
-      }),
+      h('div', { className: 'wsc-mainrow' },
+        h('div', { className: 'wsc-maincol' },
+          h(Library, { x }),
+          h('div', { className: 'wsc-panes', hidden: !current },
+            ...snap.tabs.map(tab => h(Panel, { key: tab.key, shared: x, tab })))),
+        assistantOpen && h(AssistantDrawer, {
+          api, board: activeBoard, selected: currentState?.ui?.selected ?? {}, locale,
+          open: assistantOpen, onOpenChange: setAssistantOpen, onBoardCommitted: onAssistantBoardCommitted,
+          hostBridge,
+        })),
       dialog && h(ConfirmDialog, { dialog, t, session, api, onClose: () => setDialog(null) }));
   };
 }

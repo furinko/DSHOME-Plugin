@@ -9,6 +9,11 @@ export const css = `
   overflow-wrap:anywhere;font-variant-numeric:tabular-nums;
 }
 .wsv-root *{box-sizing:border-box;min-width:0;scrollbar-width:thin}
+.wsv-root .wsv-viewbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:2px}
+.wsv-root .wsv-viewtabs{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;overflow-x:auto;max-width:100%;padding-bottom:2px}
+.wsv-root .wsv-chip{font:inherit;font-size:12px;line-height:1.4;min-height:28px;padding:3px 10px;border-radius:999px;white-space:nowrap;flex:none}
+.wsv-root .wsv-chip.on{color:var(--wv-accent);background:var(--wv-tint);border-color:color-mix(in srgb,var(--wv-accent) 35%,var(--wv-edge));font-weight:650}
+.wsv-root .wsv-fold{min-height:26px;min-width:28px;padding:1px 7px;line-height:1;font-size:14px;color:var(--wv-muted)}
 .wsv-root .wsv-grid{display:grid;grid-template-columns:repeat(var(--wv-columns),minmax(0,1fr));gap:12px;align-items:start}
 .wsv-root .wsv-card{grid-column:span var(--wv-span);border:1px solid var(--wv-edge);border-radius:16px;background:var(--wv-paper);
  box-shadow:0 3px 14px color-mix(in srgb,var(--wv-ink) 4%,transparent);container:wsvcard / inline-size}

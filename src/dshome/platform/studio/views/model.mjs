@@ -122,6 +122,22 @@ export function pages(rows, page, size) {
   const current = Math.min(count-1, Math.max(0,page));
   return {count,current,items:rows.slice(current*size, (current+1)*size)};
 }
+export const VIEW_GROUP_ALL_THRESHOLD = 8;
+export function groupCardsByTable(cards, definition) {
+  const labels = new Map((definition?.tables ?? []).map(tb => [tb.key, tb.label || tb.key]));
+  const groups = new Map();
+  for (const card of cards ?? []) {
+    const tk = card?.view?.table ?? '';
+    if (!groups.has(tk)) groups.set(tk, { key: tk, label: labels.get(tk) || tk || '通用', cards: [] });
+    groups.get(tk).cards.push(card);
+  }
+  return [...groups.values()];
+}
+export function defaultGroupSelection(cards) {
+  const groups = groupCardsByTable(cards ?? []);
+  return (cards?.length ?? 0) > VIEW_GROUP_ALL_THRESHOLD && groups.length > 1 ? groups[0].key : 'all';
+}
+
 export function arrange(definition) {
   const {views,layout} = definition;
   if (layout) {

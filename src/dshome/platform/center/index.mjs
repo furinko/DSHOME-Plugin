@@ -171,7 +171,7 @@ export function createCenter(React, Studio) {
         hasContent ? el('div', prefs.display === 'list' ? 'list' : 'cards', ...archivedSpaceList.map(spaceCard), ...content.map(card)) : note(t('NoResults'))),
       isHome && !fresh && visible('Create') && button('✧ ' + t('Create'), nav.onCreate, 'template', { disabled: nav.disabled })));
   }
-  return function Center({ api, navigation, subscribeLocale, locale }) {
+  return function Center({ api, navigation, subscribeLocale, locale, hostBridge }) {
     const language = React.useSyncExternalStore(subscribeLocale, locale).active;
     const session = centerSession(api), { local } = session;
     const t = translator(api);
@@ -328,7 +328,7 @@ export function createCenter(React, Studio) {
       nav.state ? h(Hub, { x }) : h(StudioHub, { x }),
       h('div', { className: 'whc-work', hidden: !studio },
         el('header', 'bar', chat, button(h(React.Fragment, null, h(Mark), t('Home')), nav.onHome, 'plain', { disabled: nav.disabled })),
-        h(Studio, { api, state: nav.state, t, dispatch: session.dispatch, flushLegacy, active: studio, locale: language.startsWith('zh') ? 'zh' : 'en',
+        h(Studio, { api, state: nav.state, t, dispatch: session.dispatch, flushLegacy, active: studio, locale: language.startsWith('zh') ? 'zh' : 'en', hostBridge,
           onClose: nav.onHome, onCatalog: session.onCatalog, reloadEpoch, ...view.studioRoute })),
       sheet && !studio && h(Layer, { key: kind, t, title: sheet.title || t(kind), assistant, busy, chat, bookmark: view.modal,
         describedBy: kind === 'Confirm' ? 'whc-confirm-body' : undefined, onClose: () => show(null) },

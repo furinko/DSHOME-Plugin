@@ -81,5 +81,20 @@ export const style = `
 .wsc-progress{width:100%;height:5px;accent-color:var(--ws-accent)}.wsc-stats{display:flex;flex-wrap:wrap;gap:12px 28px;color:var(--ws-muted);font-size:13px}
 .wsc-log{max-height:18rem;overflow:auto;list-style-position:inside;margin:0;padding:0}.wsc-log li{padding-block:5px;border-bottom:1px solid var(--ws-line);white-space:pre-wrap}
 .wsc-flag{color:var(--dsw-alias-state-warn-primary);font-size:13px}.wsc-text{white-space:pre-wrap;max-height:300px;overflow:auto}
+.wsc-mainrow{display:flex;flex:1;min-height:0;min-width:0;flex-direction:row}
+.wsc-maincol{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column}
+.wsc-desk-hero{display:flex;flex-direction:column;gap:10px;padding:12px 16px;background:var(--ws-paper);border:1px solid var(--ws-line);border-radius:16px}
+.wsc-desk-titlebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wsc-desk-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wsc-more{position:relative}
+.wsc-more>summary{list-style:none;cursor:pointer;user-select:none}
+.wsc-more>summary::-webkit-details-marker{display:none}
+.wsc-more-menu{position:absolute;top:calc(100% + 6px);left:0;z-index:30;min-width:230px;max-width:min(360px,90vw);display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--ws-paper);border:1px solid var(--ws-line);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.16)}
+.wsc-more-menu .wsc-btn{justify-content:flex-start;text-align:left;width:100%}
+.wsc-more-danger{margin-top:4px;padding-top:6px;border-top:1px solid var(--ws-line);display:flex;flex-direction:column;gap:4px}
+.wsc-meta-details{padding:0}
+.wsc-meta-details>summary{padding:11px 14px;margin-bottom:0}
+.wsc-meta-details[open]>summary{margin-bottom:4px;border-bottom:1px solid var(--ws-line)}
+.wsc-meta-body{padding:4px 12px 12px}
 @container studio (max-width:570px){.wsc-content{padding:10px}.wsc-hero,.wsc-card,.wsc-details{padding:12px}.wsc-bar{gap:5px}.wsc-root .wsc-btn{padding:6px 9px}.wsc-root .wsc-group>.wsc-btn{max-width:126px}.wsc-grid{grid-template-columns:1fr}.wsc-row>.wsc-field{flex-basis:100%}}
 `;

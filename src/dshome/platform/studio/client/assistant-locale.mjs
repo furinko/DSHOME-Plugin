@@ -16,7 +16,7 @@ const zh = {
   RunningHint: '助手正在回复中，可随时插话或点「停止生成」。',
   IdleHint: 'Enter 发送 · Shift+Enter 换行',
   EmptyHint: '我是你的鲸鱼助手。可以直接说需求：比如「看看选中这章有什么问题」「帮我在设定集里补一条反派势力草稿」「把责编合格线改成 85」。',
-  MemNote: '对话与临时草稿仅保存在内存（重启宿主后清空）；所有定义和数据改动都需你点击确认才写入。',
+  MemNote: '由宿主完整会话承载并持久化；文件/终端权限遵循宿主权限档。改台与正式数据需你点卡片确认才写入。',
   ToolProcess: '执行过程',
   ToolRun: '正在调用',
   ToolOk: '已完成',
@@ -49,6 +49,12 @@ const zh = {
   SelectedRows: '已选中 %n% 行',
   AppliedRevision: '已写入，生成修订 v%v%。',
   OpenSessionFailed: '助手会话未就绪，请重试。',
+  Retry: '重试',
+  OpenInHostChat: '宿主聊天 ↗',
+  LoadingHostSession: '正在连接宿主完整会话…',
+  HostBridgeUnavailable: '宿主会话界面暂不可用；可点击重试，或在宿主聊天窗口中继续此会话。',
+  PendingCards: '待确认卡片',
+  RecentHandledCards: '最近卡片记录',
 };
 
 const en = {
@@ -69,7 +75,7 @@ const en = {
   RunningHint: 'Assistant is replying; you can queue a note or click Stop.',
   IdleHint: 'Enter to send · Shift+Enter for newline',
   EmptyHint: 'I am your Whale Assistant. Ask me to inspect a chapter, draft settings or plot ideas, or refine this workbench.',
-  MemNote: 'Conversation and scratch drafts stay in memory (cleared on host restart). Definition and data changes apply only when you confirm.',
+  MemNote: 'Runs on your persistent host session; file/shell access follows host permission presets. Workbench changes apply only after you confirm a card.',
   ToolProcess: 'Activity',
   ToolRun: 'Calling',
   ToolOk: 'Done',
@@ -102,6 +108,12 @@ const en = {
   SelectedRows: '%n% row(s) selected',
   AppliedRevision: 'Applied as revision v%v%.',
   OpenSessionFailed: 'Assistant session unavailable. Please retry.',
+  Retry: 'Retry',
+  OpenInHostChat: 'Open in host chat',
+  LoadingHostSession: 'Connecting to host session…',
+  HostBridgeUnavailable: 'Host conversation view is unavailable. Retry, or continue this session in host chat.',
+  PendingCards: 'Cards to confirm',
+  RecentHandledCards: 'Recent cards',
 };
 
 export function assistantText(api, locale, key) {

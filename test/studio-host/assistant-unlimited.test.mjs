@@ -1,41 +1,63 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHostHarness, until } from '../studio-execution/task-fixtures.mjs';
-import { novelDef, seedData, scriptedLlm } from './assistant-fixtures.mjs';
+import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
+import { createAssistantManager } from '../../src/dshome/platform/studio/host/assistant.mjs';
+import { seedBoard, taskMemory } from '../studio-execution/task-fixtures.mjs';
+import { novelDef, seedData } from './assistant-fixtures.mjs';
 
-const route = { provider: 'fixture', model: 'model-a' };
-
-test('default assistant limits have null step/time/token caps and complete 25 tool steps without pause', async t => {
-  const steps = Array.from({ length: 25 }, (_, i) => ({ calls: [{ id: `c${i}`, name: 'wb_overview', args: {} }] })).concat([{ text: '二十五步工具全部跑完并总结。' }]);
-  const llm = scriptedLlm(steps);
-  const h = await createHostHarness(t, { definition: novelDef(), data: seedData(), assistant: { llm, authorizeModel: async () => {}, limits: { maxStepsPerTurn: null, maxSessionTokens: null } } });
+async function setup(t, assistantOptions = {}) {
+  const facility = taskMemory();
+  const seed = createStore(facility);
+  const board = await seedBoard(seed, novelDef(), seedData());
+  await seed.close();
+  const store = createStore(facility);
+  let llmCalls = 0;
+  const llm = { stream() { llmCalls += 1; throw Error('manager must not run llm.stream'); } };
+  const manager = createAssistantManager({ store, tasks: null, llm }, {
+    limits: assistantOptions.limits,
+    sessionController: {
+      async create() { return { sessionId: 'unlim-host-' + Math.random().toString(36).slice(2, 10) }; },
+      async rename() {},
+    },
+  });
   const peer = new AbortController().signal;
-  const open = await h.host.run({ action: 'assistantOpen', boardId: h.board.id, ...route }, undefined, peer, () => true);
-  assert.equal(open.limits.maxStepsPerTurn, null);
-  assert.equal(open.limits.maxStepsPerHour, null);
-  assert.equal(open.limits.maxTokensPerHour, null);
-  assert.equal(open.limits.maxSessionTokens, null);
+  const access = { peer, owner: () => true, authorized: () => !peer.aborted };
+  t.after(async () => { await manager.dispose(); await store.close(); });
+  return { manager, board, access, llmCalls: () => llmCalls };
+}
 
-  const sid = open.sessionId;
-  await h.host.run({ action: 'assistantSend', sessionId: sid, text: '连续多步读取' }, undefined, peer, () => true);
-  const done = await until(async () => h.host.run({ action: 'assistantGet', sessionId: sid }, undefined, peer, () => true), s => s.status === 'idle', { timeout: 8000, message: 'idle after unlimited steps' });
-  assert.equal(llm.calls.length, 26, '25 tool model steps + 1 final text model call');
-  assert.equal(done.usage.calls, 26);
-  assert.equal(done.error, null);
-  const last = [...done.items].reverse().find(i => i.role === 'assistant');
-  assert.equal(last.text, '二十五步工具全部跑完并总结。');
-  assert.equal(last.pause, undefined);
+test('default assistant quota limits are null and explicit null overrides are accepted without self-loop caps', async t => {
+  const { manager } = await setup(t, { limits: { maxStepsPerTurn: null, maxSessionTokens: null, maxStepsPerHour: null, maxTokensPerHour: null } });
+  assert.equal(manager.limits.maxStepsPerTurn, null);
+  assert.equal(manager.limits.maxStepsPerHour, null);
+  assert.equal(manager.limits.maxTokensPerHour, null);
+  assert.equal(manager.limits.maxSessionTokens, null);
+  const def = await setup(t, { limits: undefined });
+  assert.equal(def.manager.limits.maxStepsPerTurn, null);
+  assert.equal(def.manager.limits.maxStepsPerHour, null);
+  assert.equal(def.manager.limits.maxTokensPerHour, null);
+  assert.equal(def.manager.limits.maxSessionTokens, null);
 });
 
-test('explicit numeric assistant limit overrides still enforce caps when configured', async t => {
-  const llm = scriptedLlm(Array.from({ length: 10 }, (_, i) => ({ calls: [{ id: `c${i}`, name: 'wb_overview', args: {} }], usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } })));
-  const h = await createHostHarness(t, { definition: novelDef(), data: seedData(), assistant: { llm, authorizeModel: async () => {}, limits: { maxStepsPerTurn: 3, maxSessionTokens: 250 } } });
-  const peer = new AbortController().signal;
-  const open = await h.host.run({ action: 'assistantOpen', boardId: h.board.id, ...route }, undefined, peer, () => true);
-  assert.equal(open.limits.maxStepsPerTurn, 3);
-  assert.equal(open.limits.maxSessionTokens, 250);
-  await h.host.run({ action: 'assistantSend', sessionId: open.sessionId, text: '触发显式限额' }, undefined, peer, () => true);
-  const done = await until(async () => h.host.run({ action: 'assistantGet', sessionId: open.sessionId }, undefined, peer, () => true), s => s.status === 'idle', { timeout: 5000, message: 'idle after numeric cap' });
-  assert.ok(done.usage.calls <= 3, 'explicit maxStepsPerTurn 3 respected');
-  assert.ok(done.error || done.items.some(i => i.pause || i.error), 'cap surfaced as error or pause');
+test('host session tool execution runs 60+ wb_* calls without any assistant-side hourly/session quota rejection and never invokes self-loop LLM', async t => {
+  const { manager, board, access, llmCalls } = await setup(t);
+  const opened = await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
+  const sid = opened.sessionId;
+  const overviewTool = manager.hostToolDefinitions.find(d => d.name === 'wb_overview');
+
+  for (let i = 0; i < 65; i++) {
+    const raw = await overviewTool.execute({ boardId: board.id }, { agent: { session: { id: sid } }, signal: undefined });
+    const res = JSON.parse(raw);
+    assert.equal(res.ok, true, `call ${i} beyond old 120-step/hour or session token budgets succeeds: ${JSON.stringify(res).slice(0, 120)}`);
+  }
+
+  // Numeric limit overrides are still accepted for compatibility, and do not gate host-session wb_* tool calls.
+  const numeric = await setup(t, { limits: { maxStepsPerHour: 3, maxTokensPerHour: 1000, maxSessionTokens: 500, maxStepsPerTurn: 3 } });
+  const bound = await numeric.manager.run({ action: 'assistantOpen', boardId: numeric.board.id }, numeric.access);
+  const tool = numeric.manager.hostToolDefinitions.find(d => d.name === 'wb_overview');
+  for (let i = 0; i < 10; i++) {
+    const res = JSON.parse(await tool.execute({}, { agent: { session: { id: bound.sessionId } } }));
+    assert.equal(res.ok, true, 'wb_* execution never blocked by retired assistant self-loop quota gates');
+  }
+  assert.equal(llmCalls(), 0);
 });

@@ -1,6 +1,7 @@
 import { fishPath } from './theme/fish.mjs';
 import { installTheme } from './theme/index.mjs';
 import { createModeSwitch, makeCss } from './switch.mjs';
+import { WHALE_SESSION_SLOT, createWhaleHostSlotComponents, registerWhaleHostSlots } from './studio/client/assistant-host.mjs';
 import { translator } from './mode-locale.mjs';
 import { createNavigation, navigationEn, navigationZh } from './navigation/index.mjs';
 import { createCenter } from './center/index.mjs';
@@ -72,8 +73,34 @@ export function registerPlatform(ctx, React, api, version, Studio) {
       const hasRow = useRemoteAccess('session/create');
       return wide && hasRow ? null : h(Mode, null, (active, _, feedback) => h(Control, { active, compact: true, ...feedback }));
     }
-    const Main = () => h(Center, { api, navigation, subscribeLocale, locale });
-    const releases = [ctx.slots.register({ name: 'main', key: panel }, Main)];
+    const whaleSlotComponents = createWhaleHostSlotComponents();
+    const safeService = name => { try { return ctx.get?.(name) ?? ctx[name]; } catch { return undefined; } };
+    const hostBridge = {
+      renderSlot: undefined, SessionProvider: undefined,
+      sessions: safeService('sessions'),
+      openSession: id => { try { ctx.uiWorkspace?.openSession?.(id); } catch {} },
+    };
+    const Main = (props = {}) => {
+      hostBridge.renderSlot = props.renderSlot;
+      hostBridge.SessionProvider = props.SessionProvider;
+      return h(Center, { api, navigation, subscribeLocale, locale, hostBridge });
+    };
+    const releases = [
+      ctx.slots.register({
+        name: 'main', key: panel,
+        children: {
+          [WHALE_SESSION_SLOT]: {
+            kind: 'single', scope: 'session',
+            inject: {
+              onWorkspaceSelected: (workspaceId, adopt) => {
+                try { return ctx.uiWorkspace?.openWorkspace?.(workspaceId, adopt); } catch { return undefined; }
+              },
+            },
+          },
+        },
+      }, Main),
+      registerWhaleHostSlots(ctx, whaleSlotComponents),
+    ];
     function dispose() {
       if (disposed) return;
       if (current() === panel) select(null);

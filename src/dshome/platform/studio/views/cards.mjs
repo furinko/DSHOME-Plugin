@@ -145,6 +145,7 @@ export function createCard(React) {
     const ctx={...shared,view,table,rows,selected,fields,units,dispatch,select,canRun,
       parent:view.link && selectedRow(result,definition.views.find(v=>v.table===view.link.table) || {table:view.link.table}),
       problem:(row,f)=>shared.problem(table,row,f),info:(row,f)=>shared.info(table,row,f),originals:shared.originals.get(table.key)};
+    const collapsed = Boolean(shared.collapsedMap?.[view.key]);
     const card = useRef(null);
     useEffect(()=>{
       if (!locate || locate.view!==view.key || !card.current) return;
@@ -152,8 +153,12 @@ export function createCard(React) {
     },[locate,view.key]);
     return h('section',{className:'wsv-card','data-view':view.key,'aria-label':view.title,ref:card,tabIndex:-1,
       style:{'--wv-span':span}},
-      h('header',{className:'wsv-row'},h('h3',null,view.title),note(`${table.label} · ${rows.length}`)),
-      h('div',{className:'wsv-stack wsv-pad'},
+      h('header',{className:'wsv-row'},h('h3',null,view.title),
+        h('div',{className:'wsv-inline',style:{gap:'8px'}},note(`${table.label} · ${rows.length}`),
+          h('button',{type:'button',className:'wsv-fold','aria-expanded':String(!collapsed),'data-view-collapse':view.key,
+            title:collapsed?t('展开此视图','Expand view'):t('收起此视图','Collapse view'),'aria-label':(collapsed?t('展开此视图','Expand view'):t('收起此视图','Collapse view'))+' · '+view.title,
+            onClick:e=>{e.stopPropagation();shared.onToggleCollapse?.(view.key);}},collapsed?'▸':'▾'))),
+      !collapsed && h('div',{className:'wsv-stack wsv-pad'},
         (!table.singleton && (filter || result.rows[table.key].length>1)) &&
           h('div',{className:'wsv-row'},h('input',{type:'search',value:filter,disabled:!!shared.draft,maxLength:512,placeholder:`${t('筛选','Filter')} · ${table.label}`,
             'aria-label':`${t('筛选','Filter')} ${view.title}`,onChange:e=>dispatch({type:'filter',table:table.key,value:e.target.value})}),

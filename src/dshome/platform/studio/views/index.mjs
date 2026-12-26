@@ -1,5 +1,5 @@
 import { createEngine, viewVisible, viewRows } from '../engine/index.mjs';
-import { arrange, authoringNotes, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, translate } from './model.mjs';
+import { arrange, authoringNotes, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, translate, groupCardsByTable, defaultGroupSelection } from './model.mjs';
 import { createCard } from './cards.mjs';
 import { css } from './style.mjs';
 
@@ -64,6 +64,10 @@ export function createStudioViews(React) {
     const prepared = useMemo(()=>engine.failure ? engine : attempt(()=>prepare(engine,definition,data,ui)),[engine,definition,data,ui]);
     const {failure,result,cards,problem} = prepared;
     const original = useMemo(()=>attempt(()=>reference(definition,baseline)),[definition,baseline]);
+    const safeCards = failure ? [] : cards;
+    const groups = useMemo(()=>groupCardsByTable(safeCards,definition),[safeCards,definition]);
+    const [groupSel,setGroupSel] = useState(()=>defaultGroupSelection(safeCards));
+    const [collapsedViews,setCollapsedViews] = useState({});
     const valid = !failure && !pending;
     useLayoutEffect(()=>{onValidityChange?.(valid);},[valid,onValidityChange]);
     const disabled = readOnly || busy || !onAction;
@@ -84,10 +88,20 @@ export function createStudioViews(React) {
       try {
         const target=locateIssue(engine,definition,result,issue);
         if (!target) throw Error(t('请先调整关联记录或视图条件','Adjust the linked selection or visibility first'));
-        setLocate(target); updateUi(target.ui); report('');
+        setGroupSel('all'); setCollapsedViews(prev=>({...prev,[target.view]:false})); setLocate(target); updateUi(target.ui); report('');
       } catch (e) { report(message(e)); }
     }
+    const activeGroup = groupSel !== 'all' && groups.some(g=>g.key === groupSel) ? groupSel : 'all';
+    const visibleCards = activeGroup === 'all' ? safeCards : safeCards.filter(c=>c.view.table === activeGroup);
+    const toggleGroupCollapse = (key) => setCollapsedViews(prev=>({...prev,[key]:!prev[key]}));
+    const setAllCollapsed = value => {
+      if (!value) { setCollapsedViews({}); return; }
+      const next = {};
+      for (const {view} of visibleCards) next[view.key] = true;
+      setCollapsedViews(next);
+    };
     const shared={definition,result,perform,locale,t,draft,saveDraft,problem,report,locate,sources,extensions,compare,readOnly:disabled,
+      collapsedMap:collapsedViews,onToggleCollapse:toggleGroupCollapse,
       onOperation,
       originals:original.originals || new Map(),
       info:(table,row,field)=>cellInfo(table,row,field,original.failure?null:baseline,sources,original.index)};
@@ -103,10 +117,18 @@ export function createStudioViews(React) {
         h('ul',null,result.issues.map((issue,i)=>h('li',{key:i},
           `${issue.path} · ${issue.message} `,issue.row && h('button',{type:'button',disabled:pending,onClick:()=>jump(issue)},t('清除筛选并定位','Clear filters & locate')))))),
       !cards.length && h('p',{role:'status'},t('没有满足显示条件的视图','No views meet the display conditions')),
+      safeCards.length > 1 && h('div',{className:'wsv-viewbar','data-view-nav':'true'},
+        h('div',{className:'wsv-viewtabs',role:'group','aria-label':t('视图分组','View groups')},
+          h('button',{type:'button',className:'wsv-chip'+(activeGroup==='all'?' on':''),'aria-pressed':activeGroup==='all','data-view-group':'all',onClick:()=>setGroupSel('all')},`${t('全部','All')} ${safeCards.length}`),
+          ...groups.map(g=>h('button',{key:g.key,type:'button',className:'wsv-chip'+(activeGroup===g.key?' on':''),'aria-pressed':activeGroup===g.key,'data-view-group':g.key,onClick:()=>setGroupSel(g.key)},`${g.label} ${g.cards.length}`))),
+        h('div',{className:'wsv-inline',style:{marginLeft:'auto',gap:'4px'}},
+          h('button',{type:'button',className:'wsv-chip',onClick:()=>setAllCollapsed(true)},t('收起当前','Collapse')),
+          h('button',{type:'button',className:'wsv-chip',onClick:()=>setAllCollapsed(false)},t('展开当前','Expand')))),
       !!Object.values(result.ui.filters || {}).some(Boolean) && h('div',{className:'wsv-inline'},
         h('small',null,t('筛选只影响视图，不改变公式统计','Filters do not change formula totals')),
         h('button',{type:'button',disabled:pending,onClick:()=>updateUi({...result.ui,filters:{}})},t('清除所有筛选','Clear all filters'))),
+      !visibleCards.length && safeCards.length > 0 && h('p',{role:'status'},t('当前分组暂无可显示视图','No views in this group')),
       h('div',{className:'wsv-grid',style:{'--wv-columns':definition.layout?.columns ?? 2}},
-        cards.map(({view,span})=>h(Card,{key:view.key,shared,view,span}))));
+        visibleCards.map(({view,span})=>h(Card,{key:view.key,shared,view,span}))));
   };
 }

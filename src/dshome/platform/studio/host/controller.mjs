@@ -26,7 +26,8 @@ export function createController(ports, options) {
   const ops = createOperations(ports, options?.operations, budget);
   const probe = createPreflight(ports, options?.preflightTimeout);
   const assistant = ports.assistant ?? createAssistantManager({
-    store, tasks, budget,
+    store, tasks, budget, hostCtx: ports.hostCtx ?? null,
+    sessionController: options?.assistant?.sessionController, agents: options?.assistant?.agents,
     authorizeModel: options?.assistant?.authorizeModel ?? ports.authorizeModel,
     getLlm: options?.assistant?.getLlm ?? (() => options?.assistant?.llm ?? (ports.getLlm ? ports.getLlm() : null)),
   }, {

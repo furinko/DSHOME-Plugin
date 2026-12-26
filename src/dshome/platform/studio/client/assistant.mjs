@@ -1,12 +1,30 @@
 import { studioZh, studioEn } from './locale.mjs';
 import { renderExecutionSummaryNode } from './preview.mjs';
 import { assistantText } from './assistant-locale.mjs';
-import { createMarkdownRenderer, isNearScrollBottom } from './assistant-markdown.mjs';
+import { WHALE_SESSION_SLOT } from './assistant-host.mjs';
 
 const format = (template, values) => String(template).replace(/%([a-z]+)%/g, (m, k) => (k in values ? String(values[k]) : m));
 const uid = () => `ui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
-export { isNearScrollBottom };
+export const SESSION_MAP_KEY = 'whale.assistant.hostSessionByBoard.v1';
+
+export function readSavedHostSessions(storage) {
+  try {
+    const raw = storage?.getItem?.(SESSION_MAP_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof k === 'string' && k.length <= 256 && typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(v)) out[k] = v;
+    }
+    return out;
+  } catch { return {}; }
+}
+
+export function writeSavedHostSessions(storage, map) {
+  try { storage?.setItem?.(SESSION_MAP_KEY, JSON.stringify(map)); } catch {}
+}
 
 export function normalizeSelected(selected) {
   const out = {};
@@ -20,32 +38,24 @@ export function normalizeSelected(selected) {
   return out;
 }
 
+export function sortDrawerCards(cards) {
+  const rank = card => (card.status === 'pending' ? 0 : (card.status === 'committing' ? 1 : 2));
+  return [...(cards ?? [])].sort((a, b) => (rank(a) - rank(b)) || ((b.createdAt ?? 0) - (a.createdAt ?? 0)));
+}
+
 const style = `
-.wsc-root{position:relative}
-.wsc-asst{position:absolute;top:49px;right:0;bottom:0;width:min(400px,92cqw);z-index:35;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,var(--ws-paper));border-left:1px solid var(--ws-line);box-shadow:-8px 0 24px rgba(0,0,0,.14);overflow:hidden}
+.wsc-asst{position:relative;width:min(460px,44cqw);min-width:300px;flex:none;align-self:stretch;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,var(--ws-paper));border-left:1px solid var(--ws-line);overflow:hidden}
 .wsc-asst[hidden]{display:none!important}
 .wsc-asst-head{display:flex;align-items:center;gap:4px;padding:7px 10px;border-bottom:1px solid var(--ws-line);flex:none}
 .wsc-asst-ctx{flex:none;padding:5px 10px;border-bottom:1px solid var(--ws-line);font-size:12px;color:var(--ws-muted);background:var(--dsw-alias-bg-base,var(--ws-paper));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wsc-asst-ctx-text{overflow-wrap:normal}
-.wsc-asst-bodywrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
-.wsc-asst-body{flex:1;min-height:0;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px;overscroll-behavior:contain}
-.wsc-asst-msg{padding:8px 10px;border-radius:10px;overflow-wrap:anywhere;font-size:13px;line-height:1.55;max-width:100%}
-.wsc-asst-user{align-self:flex-end;background:var(--ws-tint);max-width:92%;white-space:pre-wrap}
-.wsc-asst-ai{align-self:flex-start;background:var(--dsw-alias-bg-base,var(--ws-paper));border:1px solid var(--ws-line);max-width:96%}
-.wsc-asst-notice{font-size:12px;color:var(--ws-muted);padding:2px 4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.wsc-asst-cardsbox{flex:none;max-height:38%;overflow:auto;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);display:flex;flex-direction:column}
+.wsc-asst-cardsbar{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:12px;font-weight:650}
+.wsc-asst-cardslist{padding:0 10px 10px;display:flex;flex-direction:column;gap:8px}
+.wsc-asst-conv{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base,var(--ws-paper))}
+.wsc-asst-conv [data-conversation-content]{flex:1;min-height:0}
+.wsc-asst-fallback{padding:12px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--ws-muted)}
+.wsc-asst-notice{font-size:12px;color:var(--ws-muted);padding:2px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .wsc-asst-error{font-size:12px;color:var(--ws-danger)}
-.wsc-asst-md{display:flex;flex-direction:column;gap:6px;white-space:normal}
-.wsc-asst-p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.wsc-asst-h{font-weight:700;line-height:1.4;color:var(--dsw-alias-label-primary,inherit)}
-.wsc-asst-list{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:3px}
-.wsc-asst-list li{overflow-wrap:anywhere;padding-left:2px}
-.wsc-asst-inlinecode{padding:1px 5px;border-radius:5px;background:var(--ws-tint);border:1px solid var(--ws-line);font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
-.wsc-asst-codeblock{display:flex;flex-direction:column;gap:3px;min-width:0}
-.wsc-asst-codelang{font-size:11px;color:var(--ws-muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.wsc-asst-code{margin:0;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-base,var(--ws-tint));border:1px solid var(--ws-line);font-size:12px;line-height:1.5;overflow:auto;max-height:280px;white-space:pre;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.wsc-asst-cursor{color:var(--ws-muted)}
-.wsc-asst-jump{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:4;box-shadow:0 4px 16px rgba(0,0,0,.22);font-size:12px;font-weight:600;min-height:30px;padding:4px 12px;white-space:nowrap}
-.wsc-root .wsc-asst .wsc-asst-jump.wsc-btn{background:var(--dsw-alias-bg-layer-1,#ffffff);background-color:var(--dsw-alias-bg-layer-1,#ffffff);border-color:color-mix(in srgb,var(--ws-accent) 35%,var(--ws-line))}
 .wsc-asst-card{border:1px solid var(--ws-line);border-radius:12px;padding:10px;background:var(--ws-paper);display:flex;flex-direction:column;gap:6px;font-size:13px}
 .wsc-asst-card .wsc-card{padding:10px}
 .wsc-asst-execbox{border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper));overflow:hidden}
@@ -54,19 +64,19 @@ const style = `
 .wsc-asst-exectag{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--ws-tint);color:var(--ws-accent);flex:none;white-space:nowrap}
 .wsc-asst-execbar .wsc-btn.plain{padding:2px 6px;min-height:26px;font-size:12px}
 .wsc-asst-execdetail{border-top:1px solid var(--ws-line);padding:8px}
-.wsc-asst-foot{flex:none;border-top:1px solid var(--ws-line);padding:8px 10px;display:flex;flex-direction:column;gap:6px;background:var(--ws-paper)}
-.wsc-asst-modelrow{display:flex;align-items:center;gap:6px}
-.wsc-asst-actionrow{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.wsc-asst-hint{font-size:12px;color:var(--ws-muted);line-height:1.4;flex:1;min-width:0}
-.wsc-asst-memnote{font-size:11px;color:var(--ws-muted);line-height:1.45;opacity:.92}
+.wsc-asst-foot{flex:none;border-top:1px solid var(--ws-line);padding:5px 10px;background:var(--ws-paper)}
 .wsc-asst-fulltext{max-height:240px;overflow:auto;white-space:pre-wrap;background:var(--dsw-alias-bg-base);padding:6px;border-radius:6px;font-size:12px;overflow-wrap:anywhere}
 .wsc-asst-op{font-size:12px;padding:5px 6px;border-radius:6px;background:var(--dsw-alias-bg-base)}
+@container studio (max-width:980px){.wsc-mainrow{flex-direction:column;overflow:auto}.wsc-asst{width:100%;min-width:0;max-height:52%;border-left:none;border-top:1px solid var(--ws-line)}}
 `;
+
+function defaultStorage() {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+}
 
 export function createAssistantDrawer(React, ui, options = {}) {
   const { h, note, btn } = ui;
-  const MarkdownView = createMarkdownRenderer(React);
-  const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 10 ? options.pollMs : 400;
+  const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 50 ? options.pollMs : 1200;
 
   function OpSummary({ op, t }) {
     if (op.op === 'add') {
@@ -109,7 +119,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
       if (next) onToggleDetail(card.cardId);
     };
     return h('div', { className: 'wsc-asst-card', 'data-assistant-card': card.cardId, 'data-card-kind': card.kind, 'data-card-status': card.status },
-      h('div', { className: 'wsc-row', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'nowrap' } },
+      h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'nowrap' } },
         h('strong', { style: { flex: '1', minWidth: '0', overflowWrap: 'anywhere' } }, card.title),
         h('span', { className: 'wsc-flag', style: { flex: 'none', whiteSpace: 'nowrap' } }, statusLabel)),
       card.summary ? note(card.summary) : null,
@@ -139,76 +149,133 @@ export function createAssistantDrawer(React, ui, options = {}) {
       openDetail ? (detailState === 'loading' ? note(t('LoadingDetail')) : detailState ? h(DetailBlock, { detail: detailState, locale: t('Title') }) : null) : null);
   }
 
-  return function AssistantDrawer({ api, board, selected, locale, open, onOpenChange, onBoardCommitted }) {
+  return function AssistantDrawer({ api, board, selected, locale, open, onOpenChange, onBoardCommitted, hostBridge }) {
     const t = key => assistantText(api, locale, key);
     const tStudio = key => (locale === 'en' ? studioEn : studioZh)['studio' + key] ?? key;
-    const ctxKey = board?.id ?? '';
-    const sessionsRef = React.useRef(new Map());
-    const [, bumpSessions] = React.useState(0);
+    const ctxKey = board?.id ?? '__unbound__';
+    const boardIdArg = board?.id ?? '';
+    const storage = options.storage !== undefined ? options.storage : defaultStorage();
+    const canRetain = Boolean(hostBridge?.sessions?.retain);
+    const canEmbed = Boolean(canRetain && hostBridge?.renderSlot && hostBridge?.SessionProvider);
+
     const [snaps, setSnaps] = React.useState({});
-    const [inputs, setInputs] = React.useState({});
-    const [models, setModels] = React.useState(null);
-    const [modelIndex, setModelIndex] = React.useState(null);
-    const [modelsIssue, setModelsIssue] = React.useState(false);
+    const [refsByBoard, setRefsByBoard] = React.useState({});
     const [uiBusy, setUiBusy] = React.useState('');
     const [confirmingMap, setConfirmingMap] = React.useState({});
     const [issue, setIssue] = React.useState('');
     const [details, setDetails] = React.useState({});
-    const [stickToBottom, setStickToBottom] = React.useState(true);
-    const bodyRef = React.useRef(null);
-    const inFlightPoll = React.useRef(false);
+    const [cardsOpen, setCardsOpen] = React.useState(true);
+    const refsRef = React.useRef(new Map());
+    const openSeqRef = React.useRef(0);
     const confirmingRef = React.useRef(new Set());
+    const inFlightPoll = React.useRef(false);
+    const committedSeenRef = React.useRef(new Set());
+    const latestSelectedRef = React.useRef(selected);
+    latestSelectedRef.current = selected;
 
-    const entry = sessionsRef.current.get(ctxKey);
-    const sessionId = entry?.sessionId ?? null;
-    const snap = sessionId ? (snaps[sessionId] ?? entry?.snap ?? null) : null;
-    const input = inputs[ctxKey] ?? '';
-    const selectedRows = normalizeSelected(selected);
-    const items = snap?.items ?? [];
+    const activeRef = refsByBoard[ctxKey] ?? null;
+    const sessionId = activeRef?.sessionId ?? null;
+    const snap = sessionId ? (snaps[sessionId] ?? null) : null;
 
-    const storeSnap = (sid, next) => {
+    const storeSnap = (sid, next, { notifyCommit = true } = {}) => {
       if (!next || next.sessionId !== sid) return;
+      for (const card of next.cards ?? []) {
+        if (card.status === 'committed') {
+          const key = `${card.cardId}:${card.resultRevision ?? ''}`;
+          if (!committedSeenRef.current.has(key)) {
+            committedSeenRef.current.add(key);
+            if (notifyCommit) onBoardCommitted?.(card.boardId);
+          }
+        }
+      }
       setSnaps(prev => {
         const old = prev[sid];
         if (old && Number.isSafeInteger(next.seq) && Number.isSafeInteger(old.seq) && next.seq < old.seq) return prev;
         return { ...prev, [sid]: next };
       });
-      const currentEntry = [...sessionsRef.current.entries()].find(([, v]) => v.sessionId === sid)?.[1];
-      if (currentEntry && !(currentEntry.snap && next.seq < currentEntry.snap.seq)) currentEntry.snap = next;
     };
 
-    React.useEffect(() => {
-      setStickToBottom(true);
-    }, [ctxKey]);
+    const retainRefFor = sid => {
+      if (!canRetain || !sid) return null;
+      const existing = refsRef.current.get(sid);
+      if (existing) return existing;
+      const ref = hostBridge.sessions.retain(sid, { source: 'gateway' });
+      refsRef.current.set(sid, ref);
+      return ref;
+    };
 
-    const lastSeq = items.length ? (items[items.length - 1]?.seq ?? 0) : 0;
-    const cardStatusKey = items.filter(it => it.role === 'card').map(it => it.card?.status ?? '').join(',');
-    const streamText = snap?.streamText ?? '';
-    React.useEffect(() => {
-      if (!open || !stickToBottom) return;
-      const el = bodyRef.current;
-      if (!el) return;
-      try { el.scrollTop = el.scrollHeight; } catch {}
-    }, [open, ctxKey, items.length, lastSeq, cardStatusKey, streamText, stickToBottom]);
+    const releaseRefFor = sid => {
+      const ref = refsRef.current.get(sid);
+      if (!ref) return;
+      refsRef.current.delete(sid);
+      try { ref.release(); } catch {}
+    };
+
+    const applyBoundResult = (res, opts) => {
+      const sid = res.sessionId;
+      if (!sid) throw Error('missing sessionId');
+      const ref = retainRefFor(sid);
+      setRefsByBoard(prev => ({ ...prev, [ctxKey]: { sessionId: sid, ref } }));
+      storeSnap(sid, res, opts);
+    };
+
+    React.useEffect(() => () => {
+      openSeqRef.current += 1;
+      for (const sid of [...refsRef.current.keys()]) releaseRefFor(sid);
+    }, []);
+
+    const openForBoardImpl = async forceNew => {
+      const seq = ++openSeqRef.current;
+      setIssue('');
+      setUiBusy(forceNew ? 'new' : 'open');
+      const contextPayload = { selected: normalizeSelected(latestSelectedRef.current) };
+      try {
+        const savedMap = readSavedHostSessions(storage);
+        const savedSid = !forceNew ? savedMap[ctxKey] : null;
+        let res = null;
+        if (savedSid) {
+          try {
+            res = await api.studio({ action: 'assistantOpen', boardId: boardIdArg, sessionId: savedSid, context: contextPayload });
+          } catch { res = null; }
+        }
+        if (!res) {
+          res = await api.studio({ action: 'assistantOpen', boardId: boardIdArg, context: contextPayload });
+          if (seq !== openSeqRef.current) return;
+          const nextMap = readSavedHostSessions(storage);
+          nextMap[ctxKey] = res.sessionId;
+          writeSavedHostSessions(storage, nextMap);
+        }
+        if (seq !== openSeqRef.current) return;
+        applyBoundResult(res, { notifyCommit: false });
+        setCardsOpen(true);
+      } catch (err) {
+        if (seq === openSeqRef.current) setIssue(err?.message || t('OpenSessionFailed'));
+      } finally {
+        if (seq === openSeqRef.current) setUiBusy('');
+      }
+    };
+    const openRef = React.useRef(openForBoardImpl);
+    openRef.current = openForBoardImpl;
 
     React.useEffect(() => {
-      if (!open || models !== null || modelsIssue) return undefined;
-      const ctrl = new AbortController();
-      Promise.resolve(api.ai({ action: 'models' }, ctrl.signal)).then(res => {
-        if (ctrl.signal.aborted) return;
-        const list = Array.isArray(res?.models) ? res.models : [];
-        setModels(list);
-        setModelIndex(prev => prev !== null && prev >= 0 && prev < list.length ? prev : (list.length ? 0 : null));
-      }).catch(() => { if (!ctrl.signal.aborted) { setModels([]); setModelsIssue(true); } });
-      return () => ctrl.abort();
-    }, [open, models, modelsIssue, api]);
+      if (!open) return undefined;
+      void openRef.current(false);
+      return undefined;
+    }, [open, ctxKey]);
 
+    // Keep selected-row context fresh on the bound host session without resending messages.
+    const selectedKey = JSON.stringify(normalizeSelected(selected));
     React.useEffect(() => {
-      if (modelIndex !== null || !Array.isArray(models) || !models.length) return;
-      setModelIndex(0);
-    }, [models, modelIndex]);
+      if (!open || !sessionId) return undefined;
+      const timer = setTimeout(() => {
+        api.studio({ action: 'assistantOpen', boardId: boardIdArg, sessionId, context: { selected: normalizeSelected(latestSelectedRef.current) } })
+          .then(res => { if (res?.sessionId === sessionId) storeSnap(sessionId, res); })
+          .catch(() => {});
+      }, 450);
+      return () => clearTimeout(timer);
+    }, [open, sessionId, selectedKey, boardIdArg]);
 
-    const fetchLatest = React.useCallback(async sid => {
+    const fetchLatestImpl = async sid => {
       if (!sid || inFlightPoll.current) return null;
       inFlightPoll.current = true;
       try {
@@ -217,77 +284,27 @@ export function createAssistantDrawer(React, ui, options = {}) {
         return next;
       } catch (err) {
         if (err?.code === 'NOT_FOUND') {
-          for (const [k, v] of sessionsRef.current.entries()) if (v.sessionId === sid) sessionsRef.current.delete(k);
-          bumpSessions(n => n + 1);
+          releaseRefFor(sid);
+          setRefsByBoard(prev => {
+            const nextMap = { ...prev };
+            if (nextMap[ctxKey]?.sessionId === sid) delete nextMap[ctxKey];
+            return nextMap;
+          });
+          const map = readSavedHostSessions(storage);
+          if (map[ctxKey] === sid) { delete map[ctxKey]; writeSavedHostSessions(storage, map); }
         }
         return null;
       } finally { inFlightPoll.current = false; }
-    }, [api]);
+    };
+    const fetchRef = React.useRef(fetchLatestImpl);
+    fetchRef.current = fetchLatestImpl;
 
     React.useEffect(() => {
-      if (!open) return undefined;
-      if (!sessionId) { setIssue(''); return undefined; }
-      void fetchLatest(sessionId);
-      if (snap?.status !== 'running') return undefined;
-      const timer = setInterval(() => { void fetchLatest(sessionId); }, pollMs);
+      if (!open || !sessionId) return undefined;
+      void fetchRef.current(sessionId);
+      const timer = setInterval(() => { void fetchRef.current(sessionId); }, pollMs);
       return () => clearInterval(timer);
-    }, [open, sessionId, snap?.status, fetchLatest, pollMs]);
-
-    const contextPayload = () => ({ selected: selectedRows });
-
-    async function send() {
-      const text = input.trim();
-      const model = models && modelIndex !== null ? models[modelIndex] : null;
-      if (!text || !model || uiBusy) return;
-      setIssue('');
-      setStickToBottom(true);
-      setUiBusy(sessionId ? 'send' : 'open');
-      try {
-        let sid = sessionId;
-        if (!sid) {
-          const opened = await api.studio({
-            action: 'assistantOpen', boardId: ctxKey, provider: model.provider, model: model.model, context: contextPayload(),
-          });
-          sid = opened.sessionId;
-          sessionsRef.current.set(ctxKey, { sessionId: sid, snap: opened });
-          bumpSessions(n => n + 1);
-          storeSnap(sid, opened);
-        }
-        const res = await api.studio({
-          action: 'assistantSend', sessionId: sid, text, provider: model.provider, model: model.model, context: contextPayload(),
-        });
-        storeSnap(sid, res);
-        if (res.accepted || res.queued) setInputs(prev => ({ ...prev, [ctxKey]: '' }));
-      } catch (err) {
-        setIssue(err?.message || t('OpenSessionFailed'));
-        if (err?.code === 'NOT_FOUND' && sessionId) {
-          for (const [k, v] of sessionsRef.current.entries()) if (v.sessionId === sessionId) sessionsRef.current.delete(k);
-          bumpSessions(n => n + 1);
-        }
-      } finally { setUiBusy(''); }
-    }
-
-    async function stop() {
-      if (!sessionId) return;
-      try {
-        const res = await api.studio({ action: 'assistantStop', sessionId });
-        storeSnap(sessionId, res);
-        if (res.restoredText) setInputs(prev => ({ ...prev, [ctxKey]: prev[ctxKey] ? `${res.restoredText}\n${prev[ctxKey]}` : res.restoredText }));
-      } catch (err) { setIssue(err?.message || t('OpenSessionFailed')); }
-    }
-
-    async function reset() {
-      if (!sessionId || uiBusy) return;
-      setUiBusy('reset');
-      setIssue('');
-      try {
-        const res = await api.studio({ action: 'assistantReset', sessionId });
-        storeSnap(sessionId, res);
-        setDetails({});
-        setStickToBottom(true);
-      } catch (err) { setIssue(err?.message || t('OpenSessionFailed')); }
-      finally { setUiBusy(''); }
-    }
+    }, [open, sessionId, pollMs]);
 
     async function confirmCard(card) {
       if (!sessionId || confirmingRef.current.has(card.cardId)) return;
@@ -297,8 +314,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
       try {
         const res = await api.studio({ action: 'assistantConfirmCard', sessionId, cardId: card.cardId, requestId: uid() });
         storeSnap(sessionId, res);
-        const updatedItem = res.items?.find(it => it.role === 'card' && it.card?.cardId === card.cardId);
-        if (updatedItem?.card?.status === 'committed') onBoardCommitted?.(updatedItem.card.boardId);
+        await fetchRef.current(sessionId);
       } catch (err) { setIssue(err?.message || t('OpenSessionFailed')); }
       finally {
         confirmingRef.current.delete(card.cardId);
@@ -307,13 +323,18 @@ export function createAssistantDrawer(React, ui, options = {}) {
     }
 
     async function dismissCard(card) {
-      if (!sessionId || confirmingMap[card.cardId]) return;
+      if (!sessionId || confirmingRef.current.has(card.cardId)) return;
+      confirmingRef.current.add(card.cardId);
       setConfirmingMap(prev => ({ ...prev, [card.cardId]: true }));
+      setIssue('');
       try {
         const res = await api.studio({ action: 'assistantDismissCard', sessionId, cardId: card.cardId });
         storeSnap(sessionId, res);
       } catch (err) { setIssue(err?.message || t('OpenSessionFailed')); }
-      finally { setConfirmingMap(prev => ({ ...prev, [card.cardId]: false })); }
+      finally {
+        confirmingRef.current.delete(card.cardId);
+        setConfirmingMap(prev => ({ ...prev, [card.cardId]: false }));
+      }
     }
 
     async function loadDetail(cardId) {
@@ -327,95 +348,55 @@ export function createAssistantDrawer(React, ui, options = {}) {
       }
     }
 
-    const running = snap?.status === 'running';
-    const model = models && modelIndex !== null ? models[modelIndex] : null;
-    const canSend = Boolean(input.trim() && model && !uiBusy);
+    const allCards = sortDrawerCards(snap?.cards ?? []);
+    const pendingCards = allCards.filter(c => c.status === 'pending' || c.status === 'committing');
+    const handledCards = allCards.filter(c => c.status !== 'pending' && c.status !== 'committing');
+    const selectedRows = normalizeSelected(selected);
     const selectedCount = Object.values(selectedRows).reduce((n, arr) => n + arr.length, 0);
     const contextText = `${t('BoundBoard')}: ${board ? `${board.name} · v${board.revision}` : t('NoBoardBound')}${selectedCount ? ` · ${format(t('SelectedRows'), { n: selectedCount })}` : ''}`;
 
-    const onBodyScroll = e => {
-      const next = isNearScrollBottom(e?.currentTarget);
-      setStickToBottom(next);
-    };
-    const scrollToLatest = () => {
-      const el = bodyRef.current;
-      if (el) { try { el.scrollTop = el.scrollHeight; } catch {} }
-      setStickToBottom(true);
-    };
-
+    if (!open) return null;
     return h('aside', {
-      className: 'wsc-asst', hidden: !open, 'aria-label': t('Title'), 'data-assistant-drawer': 'true',
-      onKeyDown: e => { if (e.key === 'Escape') { e.stopPropagation(); onOpenChange(false); } },
+      className: 'wsc-asst', 'aria-label': t('Title'), 'data-assistant-drawer': 'true',
+      'data-host-session-id': sessionId ?? '',
     },
       h('style', null, style),
       h('div', { className: 'wsc-asst-head' },
         h('strong', { style: { whiteSpace: 'nowrap' } }, t('Title')),
         h('div', { style: { flex: '1' } }),
-        btn(t('NewChat'), reset, !sessionId || !!uiBusy, 'plain', { 'aria-label': t('NewChat'), style: { whiteSpace: 'nowrap', flex: 'none' } }),
+        sessionId && typeof hostBridge?.openSession === 'function'
+          ? btn(t('OpenInHostChat'), () => { try { hostBridge.openSession(sessionId); } catch {} }, false, 'plain', { 'data-assistant-open-host': 'true', style: { whiteSpace: 'nowrap', fontSize: '12px' } })
+          : null,
+        btn(t('NewChat'), () => { void openRef.current(true); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none' } }),
         btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none' } })),
-      h('div', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true', title: contextText },
-        contextText),
-      h('div', { className: 'wsc-asst-bodywrap' },
-        h('div', { className: 'wsc-asst-body', 'data-assistant-body': 'true', ref: bodyRef, onScroll: onBodyScroll },
-          items.length === 0 && !running ? note(t('EmptyHint')) : null,
-          ...items.map(item => {
-            if (item.role === 'card' && item.card) {
-              return h(CardView, {
-                key: `card-${item.card.cardId}`, card: item.card, t, confirming: !!confirmingMap[item.card.cardId],
-                onConfirm: confirmCard, onDismiss: dismissCard,
-                detailState: details[item.card.cardId], onToggleDetail: loadDetail, tStudio,
-              });
-            }
-            if (item.role === 'user') {
-              return h('div', { key: `i-${item.seq}`, className: 'wsc-asst-msg wsc-asst-user', 'data-msg-role': 'user' },
-                item.text, item.queued ? h('div', { className: 'wsc-asst-notice' }, '…') : null);
-            }
-            if (item.role === 'assistant') {
-              return h('div', {
-                key: `i-${item.seq}`, className: 'wsc-asst-msg wsc-asst-ai', 'data-msg-role': 'assistant',
-                ...(item.partial ? { 'data-partial': 'true' } : {}), ...(item.pause ? { 'data-pause': 'true' } : {}),
-              }, h(MarkdownView, { text: item.text }));
-            }
-            return h('div', { key: `i-${item.seq}`, className: item.error ? 'wsc-asst-notice wsc-asst-error' : 'wsc-asst-notice', role: item.error ? 'alert' : undefined }, item.text);
-          }),
-          running && snap.streamText ? h('div', { className: 'wsc-asst-msg wsc-asst-ai', 'data-streaming': 'true' }, h(MarkdownView, { text: snap.streamText }), h('span', { className: 'wsc-asst-cursor' }, '▍')) : null,
-          (snap?.activity?.length || running) ? h('details', { className: 'wsc-details', 'data-assistant-activity': 'true', open: running || undefined },
-            h('summary', null, `${t('ToolProcess')} · ${snap?.activity?.length ?? 0}`),
-            h('div', { className: 'wsc-stack', style: { gap: '2px' } },
-              ...(snap?.activity ?? []).filter(a => a.phase === 'end').map((a, idx) =>
-                h('p', { key: `act-${idx}`, className: 'wsc-note' }, `${a.name} · ${a.ok ? t('ToolOk') : `${t('ToolFail')}${a.code ? ` [${a.code}]` : ''}`}`)))) : null,
-          issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
-          modelsIssue ? h('div', { className: 'wsc-asst-notice' }, t('NoModels')) : null),
-        !stickToBottom ? btn(t('BackToLatest'), scrollToLatest, false, 'primary', {
-          'data-assistant-scroll-bottom': 'true', className: 'wsc-btn primary wsc-asst-jump',
-          style: { backgroundColor: 'var(--dsw-alias-bg-layer-1, #ffffff)', fontWeight: '600' },
-        }) : null),
-      h('div', { className: 'wsc-asst-foot' },
-        h('div', { className: 'wsc-asst-modelrow' },
-          h('select', {
-            className: 'wsc-input', 'aria-label': t('ModelLabel'), value: modelIndex === null ? '' : String(modelIndex),
-            disabled: !models?.length || !!uiBusy, style: { flex: '1', minWidth: '0' },
-            onChange: e => setModelIndex(e.target.value === '' ? null : Number(e.target.value)),
-          },
-            h('option', { value: '' }, models === null ? t('LoadingModels') : t('ChooseModel')),
-            ...(models ?? []).map((m, i) => h('option', { key: `${m.provider}/${m.model}`, value: String(i) }, `${m.name || m.model} · ${m.provider}`))),
-          running ? btn(t('Stop'), stop, false, 'danger', { 'data-assistant-stop': 'true', style: { flex: 'none', whiteSpace: 'nowrap' } }) : null),
-        h('textarea', {
-          className: 'wsc-input', rows: 3, maxLength: 8000, value: input, 'aria-label': t('InputLabel'), 'data-assistant-input': 'true',
-          placeholder: running ? t('PlaceholderBusy') : t('PlaceholderIdle'),
-          onChange: e => setInputs(prev => ({ ...prev, [ctxKey]: e.target.value })),
-          onKeyDown: e => {
-            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent?.isComposing || e.isComposing) return;
-            e.preventDefault();
-            void send();
-          },
-        }),
-        h('div', { className: 'wsc-asst-actionrow' },
-          h('span', { className: 'wsc-asst-hint' }, running ? t('RunningHint') : t('IdleHint')),
-          btn(running ? t('QueueSend') : t('Send'), () => { void send(); }, !canSend, 'primary', {
-            'aria-label': t('Send'), 'data-assistant-send': 'true',
-            style: { flex: 'none', whiteSpace: 'nowrap', minWidth: '76px' },
+      h('div', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true', title: contextText }, contextText),
+      issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
+      allCards.length > 0 && h('div', { className: 'wsc-asst-cardsbox', 'data-assistant-cards': 'true' },
+        h('div', { className: 'wsc-asst-cardsbar' },
+          btn(cardsOpen ? '▾' : '▸', () => setCardsOpen(v => !v), false, 'plain', { 'aria-expanded': cardsOpen, 'aria-label': t('PendingCards') }),
+          h('span', null, pendingCards.length ? `${t('PendingCards')} · ${pendingCards.length}` : t('RecentHandledCards')),
+          h('div', { style: { flex: '1' } })),
+        cardsOpen && h('div', { className: 'wsc-asst-cardslist' },
+          ...pendingCards.map(card => h(CardView, {
+            key: `card-${card.cardId}`, card, t, confirming: !!confirmingMap[card.cardId],
+            onConfirm: confirmCard, onDismiss: dismissCard,
+            detailState: details[card.cardId], onToggleDetail: loadDetail, tStudio,
           })),
-        h('div', { className: 'wsc-asst-memnote' }, t('MemNote'))));
+          handledCards.length > 0 && h('details', { className: 'wsc-details' },
+            h('summary', null, `${t('RecentHandledCards')} · ${handledCards.length}`),
+            h('div', { className: 'wsc-stack', style: { gap: '6px', marginTop: '6px' } },
+              ...handledCards.slice(0, 10).map(card => h(CardView, {
+                key: `card-${card.cardId}`, card, t, confirming: !!confirmingMap[card.cardId],
+                onConfirm: confirmCard, onDismiss: dismissCard,
+                detailState: details[card.cardId], onToggleDetail: loadDetail, tStudio,
+              })))))),
+      h('div', { className: 'wsc-asst-conv', 'data-assistant-host-conversation': 'true' },
+        canEmbed && sessionId && activeRef?.ref
+          ? h(hostBridge.SessionProvider, { session: activeRef.ref, empty: () => h('div', { className: 'wsc-asst-fallback' }, note(t('LoadingHostSession'))) },
+              hostBridge.renderSlot(WHALE_SESSION_SLOT, {}))
+          : h('div', { className: 'wsc-asst-fallback' },
+              note(!canEmbed || issue ? t('HostBridgeUnavailable') : t('LoadingHostSession')),
+              !uiBusy && btn(t('Retry'), () => { void openRef.current(false); }, false, '', { 'data-assistant-retry-open': 'true' }))),
+      h('div', { className: 'wsc-asst-foot' }, h('div', { className: 'wsc-asst-notice' }, t('MemNote'))));
   };
 }

@@ -35,8 +35,8 @@ const allowed = {
   taskStopAll: 'id requestId',
   taskEnable: 'id requestId',
   taskDecide: 'id expectedRevision requestId proposalId decision feedback?',
-  assistantOpen: 'boardId sessionId? provider model context?',
-  assistantSend: 'sessionId text provider? model? context?',
+  assistantOpen: 'boardId sessionId? provider? model? context? cwd?',
+  assistantSend: 'sessionId text provider? model? context? requestId?',
   assistantGet: 'sessionId',
   assistantStop: 'sessionId',
   assistantConfirmCard: 'sessionId cardId requestId',
@@ -247,7 +247,7 @@ function parseAssistantRequest(r) {
     line(value, 80);
     check(/^[A-Za-z0-9_-]{1,80}$/.test(value));
   };
-  if ('sessionId' in r) idToken(r.sessionId);
+  if ('sessionId' in r) check(typeof r.sessionId === 'string' && /^[A-Za-z0-9_.:-]{1,160}$/.test(r.sessionId));
   if ('cardId' in r) idToken(r.cardId);
   if ('boardId' in r) check(typeof r.boardId === 'string' && r.boardId.length <= 256 && !/[\u0000-\u001f]/u.test(r.boardId));
   for (const key of ['provider', 'model']) {
@@ -256,6 +256,7 @@ function parseAssistantRequest(r) {
       check(r[key].trim() === r[key] && !/[\s"'`\\]|:\/|^[~/]/u.test(r[key]));
     }
   }
+  if ('cwd' in r) check(typeof r.cwd === 'string' && r.cwd.length > 0 && r.cwd.length <= 512 && ![...r.cwd].some(ch => ch.charCodeAt(0) < 32));
   if ('text' in r) check(typeof r.text === 'string' && r.text.trim().length > 0 && r.text.length <= 8000 && !r.text.includes('\0'));
   if ('context' in r) check(plain(r.context) && JSON.stringify(r.context).length <= 32768);
   if ('requestId' in r) check(typeof r.requestId === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(r.requestId));

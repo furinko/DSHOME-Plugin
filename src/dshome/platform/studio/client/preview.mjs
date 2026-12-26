@@ -38,6 +38,15 @@ export function renderExecutionSummaryNode(model, ui, t) {
   );
 }
 
+export function buildDeskMetaSummary(t, board) {
+  const stats = measure(board), warnings = board?.warnings?.length ?? 0, assumptions = board?.assumptions?.length ?? 0;
+  return t('DeskMetaOverview') + ' · ' + [
+    stats.tables + ' ' + t('Table'), stats.views + ' ' + t('View'),
+    ...(warnings ? [t('Warnings') + ' ' + warnings] : []),
+    ...(assumptions ? [t('DeskAssumptionsShort') + ' ' + assumptions] : []),
+  ].join(' · ');
+}
+
 export function preview(React, ui, options = {}) {
   const { h, row, stack, box, heading, btn, note, field, area, summary, progress, Paged } = ui;
   const Views = createStudioViews(React);
@@ -83,7 +92,7 @@ export function preview(React, ui, options = {}) {
       render: change => summary(`${t(change.kind)} · ${change.label} (${change.key})`,
         stack(change.before && item(change.before), change.after && item(change.after))) }), diff.some(d => d.kind === 'remove')),
     hasAuthoringNotes(draft) && box('flag', t('StaticNotes')),
-    group('Warnings', draft.warnings, true), group('Assumptions', draft.assumptions, true),
+    group('Warnings', draft.warnings, false), group('Assumptions', draft.assumptions, false),
     summary(t('Provenance'), stack(!bindings.length && !draft.evidence?.length && note(t('NoEvidence')),
       ...bindings.map(([table, source]) => summary(`${table} · ${source.path} · ${source.sheet}`, item(source))),
       group('Mappings', draft.mappings, true), group('Evidence', draft.evidence), group('Checks', draft.checks, true))));
@@ -185,32 +194,48 @@ export function preview(React, ui, options = {}) {
       && board.definition.extensions.some(ext => ext?.key === 'execution' && ext?.version === 1);
     const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
       parts: [{ id: board.id, revision: board.revision, views: board.definition.views, keys: board.definition.views.map(v => v.key) }] });
-    return stack(row(heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
-      archived && btn(t('RestoreAction'), () => { if (session.checkLifecycle(board.id)) void session.restore(board.id); }, !!s.busy || !!s.pending || !!s.opConfirm, 'primary'),
-      !archived && btn(t('ArchiveWorkbench'), () => x.askLifecycle({ kind: 'archive', id: board.id, name: board.name, archived: false }), !!s.busy || !!s.pending || !!s.opConfirm),
-      btn(t('PurgeAction'), () => x.askLifecycle({ kind: 'purge', id: board.id, name: board.name }), !!s.busy || !!s.pending || !!s.opConfirm, 'danger'),
-      !archived && dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset)),
-      !archived && btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'primary')),
-    archived && note(t('ArchivedReadOnly')),
-    !archived && dirty && note(t('UnsavedHint')), !archived && !s.valid && note(t('Invalid')),
-    archived
-      ? row(btn(t('History'), tab.history, locked), btn(t('Share'), tab.share, locked),
-        btn(t('Reread'), () => dirty ? x.ask('Reread', tab.load) : tab.load(), scenarioBusy(s), 'plain'))
-      : row(btn(t('Modify'), () => tab.begin('create'), locked),
-        btn(t('Edit'), () => tab.begin('manual', { definition: board.definition }), locked),
-        canBind(board) && btn(t('Bind'), () => tab.begin('bind'), locked),
-        !!Object.keys(board.bindings || {}).length && btn(t('Refresh'), () => tab.begin('refresh'), locked),
-        btn(t('Share'), tab.share, locked), btn(t('SaveAs'), copy, locked), btn(t('History'), tab.history, locked),
-        btn(t('Reread'), () => dirty ? x.ask('Reread', tab.load) : tab.load(), scenarioBusy(s), 'plain')),
-    hasExecution && h(Tasks, { key: board.id, x, board }),
-    scenarioBusy(s) && note(t('ScenarioBusy')),
-    archived && note(t('ArchivedScenariosNote')),
-    !archived && h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
-      run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending || !!s.opConfirm,
-      onChange: next => tab.scenario(s.instance, next), onApply: actions => tab.applyScenario(s.instance, actions) }),
-    h(Facts, { draft: board, t }), h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived,
-      onOperation: archived ? undefined : (key, rowId) => setOpRequest({ key, rowId, serial: Date.now() + Math.random() }) }),
-    hasOperations && h(Operations, { x, board, request: opRequest, locked: opsLocked }));
+    const metaSummary = buildDeskMetaSummary(t, board);
+    const reread = () => dirty ? x.ask('Reread', tab.load) : tab.load();
+    return stack(
+      h('div', { className: 'wsc-desk-hero', 'data-desk-hero': 'true' },
+        h('div', { className: 'wsc-desk-titlebar' },
+          heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
+          archived && btn(t('RestoreAction'), () => { if (session.checkLifecycle(board.id)) void session.restore(board.id); }, !!s.busy || !!s.pending || !!s.opConfirm, 'primary'),
+          !archived && dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset), !!s.busy)),
+        h('div', { className: 'wsc-desk-actions' },
+          !archived && btn(t('Modify'), () => tab.begin('create'), locked, dirty ? '' : 'primary', { 'data-desk-modify': 'true' }),
+          !archived && dirty && btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'primary', { 'data-desk-save': 'true' }),
+          h('details', { className: 'wsc-more' },
+            h('summary', { className: 'wsc-btn', 'data-desk-more': 'true' }, t('DeskMoreActions') + ' ⋯'),
+            h('div', { className: 'wsc-more-menu' },
+              !archived && btn(t('Edit'), () => tab.begin('manual', { definition: board.definition }), locked),
+              !archived && canBind(board) && btn(t('Bind'), () => tab.begin('bind'), locked),
+              !archived && !!Object.keys(board.bindings || {}).length && btn(t('Refresh'), () => tab.begin('refresh'), locked),
+              btn(t('Share'), tab.share, locked), !archived && btn(t('SaveAs'), copy, locked), btn(t('History'), tab.history, locked),
+              btn(t('Reread'), reread, scenarioBusy(s), 'plain'),
+              h('div', { className: 'wsc-more-danger' },
+                !archived && btn(t('ArchiveWorkbench'), () => x.askLifecycle({ kind: 'archive', id: board.id, name: board.name, archived: false }), !!s.busy || !!s.pending || !!s.opConfirm),
+                btn(t('PurgeAction'), () => x.askLifecycle({ kind: 'purge', id: board.id, name: board.name }), !!s.busy || !!s.pending || !!s.opConfirm, 'danger')))))),
+      archived && note(t('ArchivedReadOnly')),
+      !archived && dirty && note(t('UnsavedHint')), !archived && !s.valid && note(t('Invalid')),
+      scenarioBusy(s) && note(t('ScenarioBusy')),
+      h('div', { 'data-desk-canvas': 'true' }, h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived,
+        onOperation: archived ? undefined : (key, rowId) => setOpRequest({ key, rowId, serial: Date.now() + Math.random() }) })),
+      hasOperations && h(Operations, { x, board, request: opRequest, locked: opsLocked }),
+      h('div', { className: 'wsc-stack', 'data-desk-meta': 'true' },
+        hasExecution && h('details', { className: 'wsc-details wsc-meta-details' },
+          h('summary', null, `${t('TasksTitle')} · ${t('DeskTasksMeta')}`),
+          h('div', { className: 'wsc-meta-body' }, h(Tasks, { key: board.id, x, board }))),
+        archived
+          ? note(t('ArchivedScenariosNote'))
+          : h('details', { className: 'wsc-details wsc-meta-details' },
+              h('summary', null, t('DeskScenariosMeta')),
+              h('div', { className: 'wsc-meta-body' }, h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
+                run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending || !!s.opConfirm,
+                onChange: next => tab.scenario(s.instance, next), onApply: actions => tab.applyScenario(s.instance, actions) }))),
+        h('details', { className: 'wsc-details wsc-meta-details' },
+          h('summary', null, metaSummary),
+          h('div', { className: 'wsc-meta-body' }, h(Facts, { draft: board, t })))));
   }
   function History({ x }) {
     const { t, s, tab } = x, { snapshot, history } = s.form;
