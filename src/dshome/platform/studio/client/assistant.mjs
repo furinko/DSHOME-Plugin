@@ -217,7 +217,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
       if (!canRetain || !sid) return null;
       const existing = refsRef.current.get(sid);
       if (existing) return existing;
-      const ref = hostBridge.sessions.retain(sid, { source: 'gateway' });
+      const ref = hostBridge.sessions.retain(sid, { source: 'gateway', facets: { conversation: true } });
+      if (ref?.ready && typeof ref.ready.catch === 'function') ref.ready.catch(() => {});
       refsRef.current.set(sid, ref);
       return ref;
     };

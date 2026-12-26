@@ -205,6 +205,7 @@ test('reopen resumes saved host session; fallback creates fresh host session whe
   assert.equal(openedIds[0], 'hs-saved', 'first attempt resumes saved sessionId');
   assert.deepEqual(openedIds, ['hs-saved'], 'reused saved session without calling fresh assistantOpen');
   assert.equal(bridge.retained.length, 1, 'one SessionReference retained for resumed session');
+  assert.equal(bridge.retained[0].opts?.facets?.conversation, true, 'retain must request conversation facet so embedded transcript loads messages');
 
   // Switch to a board whose saved session is missing -> assistantOpen(sessionId) fails NOT_FOUND -> falls back to create fresh.
   writeSavedHostSessions(storage, { ...readSavedHostSessions(storage), 'b-novel': 'hs-missing' });
@@ -477,4 +478,22 @@ test('drawer renders visible turnNotice banner when host turn ends blocked/error
   await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-turn-notice'] === 'true')), 'turnNotice banner rendered');
   const text = runtime.text();
   assert.ok(String(text).includes('未正常完成'), 'drawer text contains turnNotice message, got: ' + String(text).slice(0, 200));
+});
+
+
+test('every retained session reference requests conversation facet (official embedded transcript prerequisite)', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const bridge = makeHostBridge(runtime);
+  const storage = fakeStorage();
+  const { api } = mockApi(req => {
+    if (req.action === 'assistantOpen') return { sessionId: req.sessionId ?? 'hs-fac', hostSession: true, status: 'bound', seq: 1, cards: [], boardId: req.boardId };
+    if (req.action === 'assistantGet') return { sessionId: req.sessionId, hostSession: true, status: 'bound', seq: 2, cards: [], boardId: req.boardId };
+    throw new Error('unexpected ' + req.action);
+  });
+  const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 500, storage });
+  runtime.mount(runtime.h(Drawer, { api, board: boardObj, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted() {}, hostBridge: bridge }));
+  await settleUntil(runtime, () => bridge.retained.length >= 1, 'session retained');
+  assert.ok(bridge.retained.length >= 1);
+  for (const r of bridge.retained) assert.equal(r.opts?.facets?.conversation, true, 'every retain call passes facets.conversation=true');
 });

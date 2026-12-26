@@ -80,3 +80,4 @@
 - **可观测**：会话由插件后台固定挂入「鲸鱼助手工作区」侧栏分组（宿主正规接口，模型不参与），抽屉任务面板实时展示进度与提案，任务提案落表后工作台自动刷新。
 
 - **归档会话防护与可见反馈**：`assistantOpen` 拒绝绑定已归档宿主会话（宿主归档门禁会静默拒绝消息），`ownedSession` 在绑定会话被归档时解除绑定并返回 `NOT_FOUND`；抽屉收到 `NOT_FOUND` 自动换绑/新建未归档会话（最多自动一次不循环）。宿主回合以 `blocked`/`error`/`aborted` 结束时 `snapshot.turnNotice` 提供醒目提示条，`completed` 后清除。
+- **嵌入会话正文加载前提**：`sessions.retain(sid)` 必须带 `facets: { conversation: true }`（对齐宿主 `mainView`/`sidebarChat`/`sidebarView` 官方用法），否则只挂载会话基础绑定不订阅消息正文投影，表现为「输入框可用但历史与新消息正文空白」。
