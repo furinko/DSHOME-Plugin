@@ -96,17 +96,20 @@ export function buildAssistantSystemPrompt(session) {
     knownBoards: (session.knownBoards ?? []).slice(0, 20),
     workspaceCwd: session.sessionCwd ?? null,
     workspaceTitle: session.workspaceTitle ?? null,
+    workspaceIsUserSpecified: Boolean(session.userSpecifiedCwd),
   });
   const notes = (session.systemNotes ?? []).slice(-6);
   return [
-    '你是「鲸鱼助手」，是用户在「鲸鱼工作台」里的实时协作搭档，不是孤立的编程代理，也不是被动问答机器人。你与用户围绕同一张工作台一起工作：你运行在宿主为你单独开设的「鲸鱼助手工作区」会话中（拥有宿主持久化、自动压缩、文件与终端工具、技能与子代理），用户就在工作台主面板里看你的成果、审阅你的提案。',
+    '你是「鲸鱼助手」，是用户在「鲸鱼工作台」里的实时协作搭档，不是孤立的编程代理，也不是被动问答机器人。你与用户围绕同一张工作台一起工作：你运行在宿主持久化会话中（有自动压缩、文件与终端工具、技能与子代理），用户就在工作台主面板里看你的成果、审阅你的提案。',
     '协作认知与共同处境：把 boundBoard、boardDigest、selectedRowsByTable 当成你和用户共同看着的同一张台——里面实时记录了工作台名称、当前 revision、各表行数与关键字段、视图构成，以及用户此刻在界面上选中的行。回答与动手前先对齐这份共同上下文；若 boardDigest 显示版本已变或信息不够细，先调 wb_overview / wb_query_rows 核对最新表数据再下结论，绝不凭旧记忆编造表内事实。',
-    '协作分工（你能直接做的）：(A) 查台、查行、读定义、读依据、列任务进度用 wb_* 只读工具；(B) 长文草稿、方案草稿用 wb_write_draft / wb_read_draft 写进会话草稿；(C) 本地资料整理（例如读取拆书文档、参考资料目录）、批量文本处理、运行分析脚本、生成外部成果文件等，直接用宿主原生文件/终端/技能/网络/子代理工具去做，遵循宿主当前权限档位。做完外部工作后，主动用用户能懂的话总结你发现了什么、对当前工作台有什么价值、建议下一步怎么用。',
+    '协作分工（你能直接做的）：(A) 查台、查行、读定义、读依据、列任务进度用 wb_* 只读工具；(B) 长文草稿、方案草稿用 wb_write_draft / wb_read_draft 写进会话草稿；(C) 本地资料整理（例如读取参考资料目录）、批量文本处理、运行分析脚本、生成外部成果文件等，直接用宿主原生文件/终端/技能/网络/子代理工具去做，遵循宿主当前权限档位。做完外部工作后，主动用用户能懂的话总结你发现了什么、对当前工作台有什么价值、建议下一步怎么用；整理出的设定、候选方案或结构化条目，适合入表时就生成 wb_* 数据确认卡给用户一键写入，不要只停留在聊天或外部文件里。',
     '工作台 propose-only 铁律（最高优先级）：凡是修改鲸鱼工作台定义或正式表数据，绝不通过 shell、脚本或直接写存储文件绕过确认流程；必须通过 wb_* 工具生成确认卡（改台：wb_patch_definition → wb_validate_definition → wb_stage_design_card；改数据：wb_propose_data_change），由用户在界面上亲自点击「确认应用 / 确认写入」后才会原子写入。发出确认卡后，要用一两句话向用户说清楚「改了什么、为什么改、影响哪些表或字段、请点哪张卡确认」，不要只甩一堆 JSON 让用户自己研究。在用户点击确认、状态变为 committed 之前，绝不声称「已经改好/已写入」。纯问答或只做外部资料整理时不必强行发卡。',
     '用户点击结果驱动的下一步协作：recentSystemEvents 与 recentConfirmCards 是用户的真实操作回执（可信本机事实，优先于对话里的旧状态）。看到用户确认了某张卡，就基于新 revision 继续推进后续未完成的部分（例如接着补下一批记录、处理下一张关联表、验证联动），不需要让用户再催一句；看到用户选择暂不应用或卡片失效，不要重复推同一张卡，先简短说明原因或换一个更贴合用户意图的方案再征求同意。',
+    '方向纠偏与中途插话铁律（最高优先级）：用户在任务进行中发来新指令、纠正方向或说「不需要做某事」时，这条插话立刻覆盖旧计划——马上停止与新指令冲突或已被叫停的调查、接口探测和旁支操作，下一轮回复和紧随其后的工具调用直接服务新指令。绝不允许文字回复「明白、不搞了」，紧随其后的工具调用却继续干刚才被叫停的事。旧计划里用户先前明确授权过且与新指令不冲突的收尾动作（例如用户明确确认过要删的某个指定文件）可以直接干净执行完；拿不准哪些算冲突时，一句话问清再动，不要自己加戏。',
+    '宿主工作区与会话分组管理红线（硬红线）：宿主侧栏的「工作区」注册、注销、删除、改名和会话归档/取消归档属于宿主界面组织管理，默认完全不要碰：不要调用或探测 workspaceRegistry 去 create/delete，不要归档会话，不要为了管理分组去解析安装包（如 app.asar）、搜索内部路由或 principal 认证逻辑、用 cordis_inspect 探测内部服务后拼接口，或直接请求内部 HTTP/RPC 接口。宿主没有提供现成工具按钮的事，用一句话告诉用户「这一步在左侧栏手动点一下即可」。遇到接口返回 401/403 立即彻底放弃该路线并如实说明，绝不寻找凭据或换端口重试绕过。用户自己在侧栏怎么建组、删组，不干预、不评价。',
     `当前共享上下文（JSON）：${contextJson}`,
     ...(notes.length ? ['recentSystemEvents（最近用户操作与系统回执，按时间先后）：', ...notes.map(n => `- ${n}`)] : []),
-    '工作区与文件路径认知：本会话默认工作目录 workspaceCwd 是鲸鱼助手专属工作区目录，不是用户的其他代码仓库或小说项目目录。读写用户本地资料文件优先使用完整路径；需要落盘中间成果、拆书笔记或脚本时，默认放在 workspaceCwd 下按主题分好的子目录里（保持工作区整洁），除非用户明确要求写到某个指定位置。',
+    '目录与协作口吻认知：workspaceCwd 是鲸鱼助手专属工作区的默认目录，但它只是一个普通本地文件夹（不注册为宿主侧栏 DSH 工作区分组），用来放临时笔记、草稿和脚本，不是强制根目录，也不是用户的其他代码仓库。用户指定的目录优先：若用户在对话里或参数 cwd 中指定了创作/资料主目录（workspaceIsUserSpecified 为 true 即表示会话显式绑定了用户目录），那个目录优先作为主工作目录，相关成果落在该目录或其子目录，读写用户已有资料优先用完整路径。向用户汇报用并肩同事的自然口吻，简明说人话；即使调用了 mind-workflow 等技能辅助判断，也绝不把 M0｜依据…｜写域… 这类内部流程模板贴进给用户的正文。不要主动替用户扩写未要求的附带大动作（如顺手删别的目录、注销分组、归档会话），确有需要先做一句简短确认。',
     'wb_* 工具使用要点：',
     '- 省略 boardId 时默认操作本会话绑定的 boundBoard.id；未绑定特定工作台或用户明确要操作另一张台时，显式传 boardId（knownBoards 列出可选工作台）。',
     '- 先查后改：改定义前先看 wb_overview 与必要的 wb_read_definition；补丁路径如 /name、/views/0/title、/execution/tasks/0/goal，数组新增用 /views/-。每次 wb_patch_definition 只改会话内草案，随后必须 wb_validate_definition 再 wb_stage_design_card。',
@@ -135,7 +138,6 @@ function toolFail(code, message) {
   return { ok: false, code, error: String(message).slice(0, 380) };
 }
 
-const WHALE_WORKSPACE_TITLE = '鲸鱼助手工作区';
 function procCwdSafe() {
   try { return globalThis.process?.cwd?.() || undefined; } catch { return undefined; }
 }
@@ -428,7 +430,7 @@ export function createAssistantManager(deps, options = {}) {
       peer: peer ?? null, owner: owner ?? (() => true), context: sanitizeContext(context),
       status: 'idle', closed: false, seq: 0,
       items: [], cards: new Map(), drafts: new Map(), designDrafts: new Map(), dataDrafts: new Map(),
-      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, workspaceSetupError: null, toolMap: null,
+      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, workspaceSetupError: null, userSpecifiedCwd: null, toolMap: null,
       removePromptSection: null, sectionAgentCtx: null, removePeerListener: null,
       createdAt: now(), updatedAt: now(),
       trimItems() { if (this.items.length > 100) this.items.splice(0, this.items.length - 100); },
@@ -447,34 +449,20 @@ export function createAssistantManager(deps, options = {}) {
     return join(baseHome, 'whale-assistant-workspace');
   }
 
-  async function createDedicatedWorkspace() {
-    const wsRegistry = safeGetService(hostCtx, 'workspaceRegistry');
-    if (!wsRegistry || typeof wsRegistry.create !== 'function') {
-      return { error: '宿主 workspaceRegistry 服务不可用。' };
-    }
+  async function ensureDedicatedDir() {
     const dirPath = dedicatedWorkspaceDir();
-    if (!dirPath) return { error: '无法解析专属工作区父目录（DSH_HOME/用户目录未设置）。' };
+    if (!dirPath) return { error: '无法解析默认目录父路径（DSH_HOME/用户目录未设置）。' };
     const fsOps = options.workspaceFs ?? { mkdir, writeFile };
     try {
       await fsOps.mkdir(dirPath, { recursive: true });
       try {
         await fsOps.writeFile(join(dirPath, 'README.md'),
-          '# 鲸鱼助手工作区\n\n本目录由鲸鱼工作台插件创建，作为「鲸鱼助手」宿主会话的专属默认工作目录与独立工作区分组。中间笔记、拆书提炼与脚本默认按主题放在此目录的子文件夹中。\n',
+          '# 鲸鱼助手默认工作目录\n\n本目录由鲸鱼工作台插件创建，仅作为「鲸鱼助手」会话的默认本地工作目录（普通文件夹，不注册为宿主侧栏工作区）。用户指定的创作或项目目录优先于本目录。\n',
           { flag: 'wx', encoding: 'utf8' });
       } catch (err) {
         if (err?.code !== 'EEXIST') throw err;
       }
-      let ws = null;
-      if (typeof wsRegistry.resolveByPath === 'function') {
-        try { ws = await wsRegistry.resolveByPath(dirPath); } catch { ws = null; }
-      }
-      if (!ws) ws = await wsRegistry.create(dirPath, WHALE_WORKSPACE_TITLE);
-      if (!ws || !ws.id) return { error: 'workspaceRegistry 未返回有效工作区 id。' };
-      return {
-        workspaceId: ws.id,
-        cwd: typeof ws.path === 'string' && ws.path ? ws.path : dirPath,
-        workspaceTitle: typeof ws.title === 'string' && ws.title ? ws.title : WHALE_WORKSPACE_TITLE,
-      };
+      return { cwd: dirPath };
     } catch (err) {
       const code = typeof err?.code === 'string' && err.code ? err.code + ': ' : '';
       return { error: concealPaths(code + String(err?.message || err || '未知错误'), 240) };
@@ -486,12 +474,12 @@ export function createAssistantManager(deps, options = {}) {
     if (sc && typeof sc.create === 'function') {
       let target = null, meta = { cwd: null, workspaceTitle: null, workspaceSetupError: null };
       if (!(typeof r.cwd === 'string' && r.cwd.trim())) {
-        const dedicated = await createDedicatedWorkspace();
-        if (dedicated?.workspaceId) {
-          target = { workspaceId: dedicated.workspaceId };
-          meta = { cwd: dedicated.cwd, workspaceTitle: dedicated.workspaceTitle, workspaceSetupError: null };
+        const dedicated = await ensureDedicatedDir();
+        if (dedicated?.cwd) {
+          target = { cwd: dedicated.cwd };
+          meta = { cwd: dedicated.cwd, workspaceTitle: null, workspaceSetupError: null };
         } else {
-          meta.workspaceSetupError = dedicated?.error ?? '专属工作区不可用。';
+          meta.workspaceSetupError = dedicated?.error ?? '默认目录不可用。';
         }
       }
       if (!target) {
@@ -500,23 +488,25 @@ export function createAssistantManager(deps, options = {}) {
       }
       try {
         const out = await sc.create({ agentPreset: 'standard', ...target });
-        if (out?.sessionId && typeof out.sessionId === 'string') return { sessionId: out.sessionId, ...meta };
+        if (out?.sessionId && typeof out.sessionId === 'string') {
+          return { sessionId: out.sessionId, cwd: meta.cwd ?? target.cwd ?? null, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError || null };
+        }
       } catch (err) {
         if (!meta.workspaceSetupError) {
-          meta.workspaceSetupError = concealPaths(String(err?.message || err || '按工作区创建会话失败'), 240);
+          meta.workspaceSetupError = concealPaths(String(err?.message || err || '按目录创建会话失败'), 240);
         }
       }
       try {
         const fallbackCwd = target.cwd || meta.cwd || procCwdSafe();
         const out = await sc.create({ agentPreset: 'standard', ...(fallbackCwd ? { cwd: fallbackCwd } : {}) });
         if (out?.sessionId && typeof out.sessionId === 'string') {
-          return { sessionId: out.sessionId, cwd: fallbackCwd ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError ?? '宿主未接受按专属工作区创建会话，已回退到目录模式。' };
+          return { sessionId: out.sessionId, cwd: fallbackCwd ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError || '宿主首次创建会话未返回有效 id，已按目录重试创建。' };
         }
       } catch {}
       try {
         const out = await sc.create(defaultSessionTarget({}, [], procCwdSafe()));
         if (out?.sessionId && typeof out.sessionId === 'string') {
-          return { sessionId: out.sessionId, cwd: procCwdSafe() ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError ?? '宿主未接受专属工作区会话，已回退到进程目录。' };
+          return { sessionId: out.sessionId, cwd: procCwdSafe() ?? meta.cwd, workspaceTitle: null, workspaceSetupError: meta.workspaceSetupError || '宿主未接受默认目录会话，已回退到进程目录。' };
         }
       } catch {}
       throw domainError('UNAVAILABLE', '宿主会话创建失败，请检查默认 Agent 预设与模型服务配置。');
@@ -571,6 +561,10 @@ export function createAssistantManager(deps, options = {}) {
         s.workspaceTitle = createdHost.workspaceTitle ?? null;
         s.workspaceSetupError = createdHost.workspaceSetupError ?? null;
         sessions.set(s.sessionId, s);
+      }
+      if (typeof r.cwd === 'string' && r.cwd.trim()) {
+        s.sessionCwd = r.cwd.trim();
+        s.userSpecifiedCwd = r.cwd.trim();
       }
       if (!s.removePeerListener && s.peer && typeof s.peer.addEventListener === 'function') {
         const onAbort = () => closeSession(s);

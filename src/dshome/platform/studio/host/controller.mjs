@@ -34,6 +34,8 @@ export function createController(ports, options) {
     limits: options?.assistant?.limits,
     now: options?.assistant?.now,
     idFactory: options?.assistant?.idFactory,
+    workspaceBaseDir: options?.assistant?.workspaceBaseDir,
+    workspaceFs: options?.assistant?.workspaceFs,
   });
   async function dispatch(r, access) {
     const {authorized} = access;

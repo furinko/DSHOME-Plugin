@@ -15,6 +15,7 @@ async function setup(t, assistantOptions = {}) {
   const llm = { stream() { llmCalls += 1; throw Error('manager must not run llm.stream'); } };
   const manager = createAssistantManager({ store, tasks: null, llm }, {
     limits: assistantOptions.limits,
+    workspaceFs: { mkdir: async () => {}, writeFile: async () => ({}) },
     sessionController: {
       async create() { return { sessionId: 'unlim-host-' + Math.random().toString(36).slice(2, 10) }; },
       async rename() {},
