@@ -218,6 +218,7 @@ export function createAssistantManager(deps, options = {}) {
       context: { selected: { ...(s.context?.selected ?? {}) } },
       lastKnownBoard: s.lastKnownBoard ? { ...s.lastKnownBoard } : null,
       boardDigest: s.boardDigest ?? null,
+      turnNotice: s.turnNotice ?? null,
       workspaceTitle: s.workspaceTitle ?? null,
       workspaceCwd: s.sessionCwd ?? null,
       ...linkage.publicState(s),
@@ -298,9 +299,20 @@ export function createAssistantManager(deps, options = {}) {
     }
   }
 
-  function ownedSession(sessionId, access) {
+  function isHostSessionArchived(sid) {
+      if (!sid) return false;
+      const wsRegistry = safeGetService(hostCtx, 'workspaceRegistry');
+      const list = wsRegistry?.archivedSessionIds;
+      return Array.isArray(list) && list.includes(sid);
+    }
+
+    function ownedSession(sessionId, access) {
     const s = typeof sessionId === 'string' ? sessions.get(sessionId) : null;
     if (!s || s.closed || s.peer !== (access.peer ?? null)) throw domainError('NOT_FOUND', '会话不存在或已失效，请重新打开助手会话。');
+    if (isHostSessionArchived(s.sessionId)) {
+      closeSession(s);
+      throw domainError('NOT_FOUND', '该会话已归档，已解除绑定以便切换新会话。');
+    }
     return s;
   }
 
@@ -367,6 +379,26 @@ export function createAssistantManager(deps, options = {}) {
     const eventsBus = safeGetService(hostCtx, 'events');
     if (eventsBus && typeof eventsBus.on === 'function') {
       const handler = (session, event) => {
+        if (event?.type === 'turn/end') {
+          const sid = session?.id ?? session?.header?.id;
+          const s = sid ? sessions.get(sid) : null;
+          if (s && sessionAlive(s)) {
+            const kind = event?.data?.reason?.kind ?? null;
+            if (kind === 'blocked' || kind === 'error' || kind === 'aborted') {
+              s.turnNotice = {
+                kind,
+                text: kind === 'blocked'
+                  ? '本轮消息未进入模型回复（被宿主前置门禁拦截，例如会话处于归档保护）。消息未生效，请点「新对话」换用正常会话重试。'
+                  : '本轮回复未正常完成（' + kind + '），未写入结果。你可以重发消息或点「新对话」继续。',
+                at: now(),
+              };
+              s.updatedAt = now();
+            } else if (kind === 'completed' && s.turnNotice) {
+              s.turnNotice = null;
+            }
+          }
+          return;
+        }
         if (event?.type !== 'turn/start') return;
         const sid = session?.id ?? session?.header?.id;
         const s = sid ? sessions.get(sid) : null;
@@ -468,7 +500,7 @@ export function createAssistantManager(deps, options = {}) {
       peer: peer ?? null, owner: owner ?? (() => true), context: sanitizeContext(context),
       status: 'idle', closed: false, seq: 0,
       items: [], cards: new Map(), drafts: new Map(), designDrafts: new Map(), dataDrafts: new Map(),
-      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, workspaceSetupError: null, userSpecifiedCwd: null, taskModelRoute: null, toolMap: null,
+      systemNotes: [], knownBoards: [], lastKnownBoard: null, boardDigest: null, sessionCwd: null, workspaceTitle: null, workspaceSetupError: null, userSpecifiedCwd: null, taskModelRoute: null, turnNotice: null, toolMap: null,
       removePromptSection: null, sectionAgentCtx: null, removePeerListener: null,
       createdAt: now(), updatedAt: now(),
       trimItems() { if (this.items.length > 100) this.items.splice(0, this.items.length - 100); },
@@ -595,6 +627,7 @@ export function createAssistantManager(deps, options = {}) {
       pruneSessions();
       let s, resumed = false;
       if (typeof r.sessionId === 'string' && r.sessionId) {
+        if (isHostSessionArchived(r.sessionId)) throw domainError('NOT_FOUND', '该会话已归档，请新建会话或先取消归档。');
         const existing = sessions.get(r.sessionId);
         if (existing) {
           if (existing.closed || existing.peer !== (access.peer ?? null)) throw domainError('NOT_FOUND', '会话不存在或已失效，请重新打开助手会话。');

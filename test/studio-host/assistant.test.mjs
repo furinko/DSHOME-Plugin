@@ -627,3 +627,47 @@ test('pure buildBoardDigest summarizes tables and views safely', () => {
   const d = buildBoardDigest(null);
   assert.equal(d, null);
 });
+
+
+test('archived host sessions are never bound or kept bound; turn/end blocked surfaces turnNotice until completed', async t => {
+  const archivedIds = ['arch-existing'];
+  const wsRegistry = { archivedSessionIds: archivedIds, create: async () => ({ id: 'ws-x' }) };
+  let eventListener = null;
+  const ctxObj = { systemPrompt: { section() { return () => {}; } } };
+  const hostCtx = {
+    get(name) {
+      if (name === 'workspaceRegistry') return wsRegistry;
+      if (name === 'events') return { on(evt, fn) { if (evt === 'session/event') eventListener = fn; return () => {}; } };
+      return null;
+    },
+  };
+  const sc = fakeSessionController();
+  const manager = createAssistantManager({ store: createStore(taskMemory()), hostCtx }, {
+    sessionController: sc, agents: { get: () => ({ ctx: ctxObj }) },
+    workspaceBaseDir: 'D:/virt-arch', workspaceFs: memWorkspaceFs(),
+  });
+  t.after(async () => { await manager.dispose(); });
+  const access = { peer: new AbortController().signal, owner: () => true, authorized: () => true };
+
+  await assert.rejects(manager.run({ action: 'assistantOpen', boardId: '', sessionId: 'arch-existing' }, access), err => err.code === 'NOT_FOUND');
+  assert.equal(manager.snapshotForTest('arch-existing'), null);
+
+  const opened = await manager.run({ action: 'assistantOpen', boardId: '', sessionId: 'live-normal' }, access);
+  assert.equal(opened.sessionId, 'live-normal');
+  assert.equal(opened.turnNotice, null);
+
+  archivedIds.push('live-normal');
+  await assert.rejects(manager.run({ action: 'assistantGet', sessionId: 'live-normal' }, access), err => err.code === 'NOT_FOUND');
+  assert.equal(manager.snapshotForTest('live-normal'), null);
+
+  await manager.run({ action: 'assistantOpen', boardId: '', sessionId: 'sess-notice' }, access);
+  assert.equal(typeof eventListener, 'function');
+  eventListener({ id: 'sess-notice' }, { type: 'turn/start' });
+  eventListener({ id: 'sess-notice' }, { type: 'turn/end', data: { reason: { kind: 'blocked' } } });
+  const withNotice = manager.snapshotForTest('sess-notice');
+  assert.equal(withNotice.turnNotice?.kind, 'blocked');
+  assert.ok(String(withNotice.turnNotice?.text).length > 10);
+
+  eventListener({ id: 'sess-notice' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  assert.equal(manager.snapshotForTest('sess-notice').turnNotice, null, 'completed turn clears stale turnNotice');
+});

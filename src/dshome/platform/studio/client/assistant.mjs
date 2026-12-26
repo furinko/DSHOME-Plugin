@@ -60,6 +60,7 @@ const style = `
 .wsc-asst-fallback{padding:12px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--ws-muted)}
 .wsc-asst-notice{font-size:12px;color:var(--ws-muted);padding:2px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .wsc-asst-error{font-size:12px;color:var(--ws-danger)}
+.wsc-asst-warn{font-size:12px;color:var(--ws-warning,#b45309);background:rgba(245,158,11,0.09);padding:6px 10px;border-bottom:1px solid var(--ws-line);flex:none;white-space:pre-wrap}
 .wsc-asst-card{border:1px solid var(--ws-line);border-radius:12px;padding:10px;background:var(--ws-paper);display:flex;flex-direction:column;gap:6px;font-size:13px}
 .wsc-asst-card .wsc-card{padding:10px}
 .wsc-asst-execbox{border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper));overflow:hidden}
@@ -177,6 +178,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const inFlightPoll = React.useRef(false);
     const committedSeenRef = React.useRef(new Set());
     const seenTaskCommitSeqRef = React.useRef(new Map());
+    const prevSidForAutoRebindRef = React.useRef(null);
     const latestSelectedRef = React.useRef(selected);
     latestSelectedRef.current = selected;
 
@@ -272,6 +274,15 @@ export function createAssistantDrawer(React, ui, options = {}) {
     };
     const openRef = React.useRef(openForBoardImpl);
     openRef.current = openForBoardImpl;
+
+    // If an active binding is dropped (for example the host session became archived), auto-recover once to a fresh usable session.
+    React.useEffect(() => {
+      const prev = prevSidForAutoRebindRef.current;
+      prevSidForAutoRebindRef.current = sessionId;
+      if (!open || sessionId || !prev || issue || uiBusy) return undefined;
+      const timer = setTimeout(() => { void openRef.current(false); }, 200);
+      return () => clearTimeout(timer);
+    }, [open, sessionId, issue, uiBusy, ctxKey]);
 
     React.useEffect(() => {
       if (!open) return undefined;
@@ -483,6 +494,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
         btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none' } })),
       h('div', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true', title: contextText }, contextText),
       issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
+      snap?.turnNotice?.text ? h('div', { className: 'wsc-asst-warn', role: 'status', 'data-assistant-turn-notice': 'true' }, snap.turnNotice.text) : null,
       renderApprovalBar(),
       renderTasksPanel(),
       allCards.length > 0 && h('div', { className: 'wsc-asst-cardsbox', 'data-assistant-cards': 'true' },

@@ -405,3 +405,76 @@ test('drawer approval mode buttons, task/proposal panel actions and live task co
   runtime.click(runtime.find(n => n.props?.['data-assistant-approve-all'] === 'true'));
   await settleUntil(runtime, () => calls.some(c => c.action === 'assistantTaskDecide' && c.allPending === true && c.decision === 'approve'), 'approve-all RPC sent');
 });
+
+
+test('drawer drops archived/unavailable bound session on poll NOT_FOUND and auto-recovers once; initial archived savedSid falls back', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const bridge = makeHostBridge(runtime);
+  const storage = fakeStorage();
+  writeSavedHostSessions(storage, { 'b-novel': 'hs-arch' });
+  let freshCreated = 0, archOpenAttempts = 0;
+
+  const { api } = mockApi(req => {
+    if (req.action === 'assistantOpen') {
+      if (req.sessionId === 'hs-arch') {
+        archOpenAttempts += 1;
+        if (archOpenAttempts > 1) { const e = new Error('archived'); e.code = 'NOT_FOUND'; throw e; }
+        return { sessionId: 'hs-arch', hostSession: true, status: 'bound', seq: 1, cards: [], boardId: req.boardId, turnNotice: { kind: 'blocked', text: '本轮消息未进入模型回复（被拦截）' } };
+      }
+      if (req.sessionId) return { sessionId: req.sessionId, hostSession: true, status: 'bound', seq: 1, cards: [], boardId: req.boardId, turnNotice: null };
+      freshCreated += 1;
+      return { sessionId: 'hs-fresh-good-' + freshCreated, hostSession: true, status: 'bound', seq: 1, cards: [], boardId: req.boardId, turnNotice: null };
+    }
+    if (req.action === 'assistantGet') {
+      if (req.sessionId === 'hs-arch') { const e = new Error('archived'); e.code = 'NOT_FOUND'; throw e; }
+      return { sessionId: req.sessionId, hostSession: true, status: 'bound', seq: 2, cards: [], boardId: req.boardId, turnNotice: null };
+    }
+    throw new Error('unexpected ' + req.action);
+  });
+
+  const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 500, storage });
+  runtime.mount(runtime.h(Drawer, { api, board: boardObj, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted() {}, hostBridge: bridge }));
+
+  await settleUntil(runtime, () => {
+    const aside = runtime.find(n => n.props?.['data-assistant-drawer'] === 'true');
+    return aside?.props['data-host-session-id'] === 'hs-fresh-good-1' && bridge.slotCalls.length > 0;
+  }, 'auto-rebound to fresh non-archived session after poll NOT_FOUND');
+
+  await wait(700);
+  await runtime.settle(4);
+  runtime.flush();
+
+  assert.equal(freshCreated, 1, 'auto-recovery creates exactly one fresh session and does not loop');
+  assert.equal(readSavedHostSessions(storage)['b-novel'], 'hs-fresh-good-1', 'localStorage map updated to fresh session');
+  assert.equal(archOpenAttempts, 1, 'never re-attempts archived session after failure');
+  assert.equal(runtime.inputs().length, 0);
+
+  const storage2 = fakeStorage();
+  writeSavedHostSessions(storage2, { 'b-novel': 'hs-arch' });
+  const runtime2 = createRuntime();
+  t.after(() => runtime2.unmount());
+  const Drawer2 = createAssistantDrawer(runtime2.React, controls(runtime2.React), { pollMs: 500, storage: storage2 });
+  const beforeFresh = freshCreated;
+  runtime2.mount(runtime2.h(Drawer2, { api, board: boardObj, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted() {}, hostBridge: bridge }));
+  await settleUntil(runtime2, () => runtime2.find(n => n.props?.['data-assistant-drawer'] === 'true')?.props['data-host-session-id'] === 'hs-fresh-good-' + (beforeFresh + 1), 'initial archived savedSid falls back to fresh session');
+  assert.equal(freshCreated, beforeFresh + 1, 'fallback created exactly one fresh session');
+  assert.equal(archOpenAttempts, 2, 'archived savedSid attempted once then replaced');
+});
+
+test('drawer renders visible turnNotice banner when host turn ends blocked/error', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const bridge = makeHostBridge(runtime);
+  const storage = fakeStorage();
+  const { api } = mockApi(req => {
+    if (req.action === 'assistantOpen') return { sessionId: req.sessionId ?? 'hs-n', hostSession: true, status: 'bound', seq: 1, cards: [], boardId: req.boardId, turnNotice: { kind: 'error', text: '本轮回复未正常完成（error）' } };
+    if (req.action === 'assistantGet') return { sessionId: req.sessionId, hostSession: true, status: 'bound', seq: 2, cards: [], boardId: req.boardId, turnNotice: { kind: 'error', text: '本轮回复未正常完成（error）' } };
+    throw new Error('unexpected ' + req.action);
+  });
+  const Drawer = createAssistantDrawer(runtime.React, controls(runtime.React), { pollMs: 500, storage });
+  runtime.mount(runtime.h(Drawer, { api, board: boardObj, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted() {}, hostBridge: bridge }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-turn-notice'] === 'true')), 'turnNotice banner rendered');
+  const text = runtime.text();
+  assert.ok(String(text).includes('未正常完成'), 'drawer text contains turnNotice message, got: ' + String(text).slice(0, 200));
+});
