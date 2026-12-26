@@ -304,7 +304,16 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
         ok: true, boardId: board.id, name: board.name, revision: board.revision, archived: board.archived === true,
         approvalMode: session.taskLink?.approvalMode ?? 'manual',
         extensions: def.extensions ?? [],
-        playbook: def.playbook ? { stages: (def.playbook.stages ?? []).map(s => ({ key: s.key, label: s.label, taskKey: s.taskKey, views: s.views ?? [], allowEmptyInputs: s.allowEmptyInputs ?? [], ...(s.outputTable ? { outputTable: s.outputTable } : {}), ...(s.next ? { next: s.next } : {}) })) } : null,
+        playbook: def.playbook
+          ? { stages: (def.playbook.stages ?? []).map(s => {
+              const item = { key: s.key, label: s.label, taskKey: s.taskKey, views: s.views ?? [], allowEmptyInputs: s.allowEmptyInputs ?? [] };
+              if (s.outputTable) item.outputTable = s.outputTable;
+              if (s.next) item.next = s.next;
+              if (Array.isArray(s.branches) && s.branches.length) item.branches = s.branches;
+              if (s.loop) item.loop = s.loop;
+              return item;
+            }) }
+          : null,
         tables,
         views: def.views.map(v => ({ key: v.key, title: v.title, kind: v.kind, table: v.table, ...(v.group ? { group: v.group } : {}), ...(v.link ? { link: v.link } : {}), ...(v.actions ? { actions: v.actions } : {}) })),
         actions: (def.actions ?? []).map(a => ({ key: a.key, label: a.label, table: a.table, ...(a.when ? { when: a.when } : {}) })),

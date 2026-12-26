@@ -1,10 +1,41 @@
 import { randomUUID } from 'node:crypto';
 import { isCrudTaskProposal } from './assistant-tasks.mjs';
+import { build as buildPlan } from '../engine/schema.mjs';
+import { materialize, checkData, checkUI, makeContext } from '../engine/runtime.mjs';
 
 const ACTIVE_TASK = new Set(['queued', 'running']);
 const TITLE_TAG = '[阶段:';
 const MAX_STAGES_FALLBACK = 16;
 const MAX_DETAIL_FETCH = 12;
+const DEFAULT_LOOP_MAX_VISITS = 3;
+const planWeakCache = new WeakMap();
+
+function compiledPlanFor(definition) {
+  if (!definition || typeof definition !== 'object') return null;
+  const hit = planWeakCache.get(definition);
+  if (hit) return hit;
+  const plan = buildPlan(definition);
+  planWeakCache.set(definition, plan);
+  return plan;
+}
+
+function chainStepCap(stages) {
+  const sum = (Array.isArray(stages) ? stages : []).reduce((n, s) => n + (s?.loop?.maxVisits ?? DEFAULT_LOOP_MAX_VISITS), 0);
+  return Math.max(24, sum);
+}
+
+export function loopVisitKey(template, stage, pins = {}) {
+  const singleTables = new Set();
+  for (const inp of (Array.isArray(template?.inputs) ? template.inputs : [])) {
+    if (inp && inp.multiple !== true && inp.required !== false && typeof inp.table === 'string') singleTables.add(inp.table);
+  }
+  const parts = [];
+  for (const t of [...singleTables].sort()) {
+    const ids = Array.isArray(pins?.[t]) ? pins[t] : [];
+    if (ids.length) parts.push(t + ':' + ids.join(','));
+  }
+  return (stage?.key ?? '') + '@' + (parts.length ? parts.join('|') : '__chain__');
+}
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code, publicMessage: message });
@@ -39,7 +70,7 @@ export function nextStageKey(stages, stage) {
   return i >= 0 && i + 1 < stages.length ? stages[i + 1].key : null;
 }
 
-export function resolveStageInputs({ board, template, stage, selected = {} }) {
+export function resolveStageInputs({ board, template, stage, selected = {}, pins = null }) {
   const tableLabels = new Map((board?.definition?.tables ?? []).map(t => [t.key, t.label]));
   const allowEmpty = new Set(Array.isArray(stage?.allowEmptyInputs) ? stage.allowEmptyInputs : []);
   const declared = Array.isArray(template?.inputs) ? template.inputs : [];
@@ -59,7 +90,16 @@ export function resolveStageInputs({ board, template, stage, selected = {} }) {
     for (const id of selRaw) {
       if (typeof id === 'string' && idSet.has(id) && !seenSel.has(id)) { seenSel.add(id); sel.push(id); }
     }
-    const pool = sel.length ? sel : (inp.required === false ? [] : ids);
+    const pinRaw = inp.multiple !== true && pins && Array.isArray(pins[inp.table]) ? pins[inp.table] : [];
+    const pin = [];
+    const seenPin = new Set();
+    for (const id of pinRaw) {
+      if (typeof id === 'string' && idSet.has(id) && !seenPin.has(id)) { seenPin.add(id); pin.push(id); }
+    }
+    const fallbackPool = inp.required === false ? [] : ids;
+    const pool = inp.multiple === true
+      ? (sel.length ? sel : fallbackPool)
+      : (pin.length ? pin : (sel.length ? sel : fallbackPool));
     const picked = inp.multiple === true ? pool.slice(0, 8) : pool.slice(0, 1);
     if (picked.length) {
       inputs.push({ key: inp.key, rowIds: picked });
@@ -75,6 +115,50 @@ export function resolveStageInputs({ board, template, stage, selected = {} }) {
     ? `阶段「${stage.label}」缺少必填输入：${missing.map(m => `${m.label}（「${m.tableLabel}」表当前无记录）`).join('、')}。请先补齐对应表数据或调整该阶段输入配置。`
     : null;
   return { ok: missing.length === 0, inputs, skipped, missing, message };
+}
+
+export function resolvePlaybookTransition({ board, stages, stage, template = null, pins = {} }) {
+  const fallback = nextStageKey(stages, stage);
+  if (!board?.definition || !stage) return { nextKey: fallback, matchedBranch: null };
+  let plan;
+  try { plan = compiledPlanFor(board.definition); } catch { return { nextKey: fallback, matchedBranch: null }; }
+  const pStage = plan?.playbook?.stages?.find(s => s.key === stage.key);
+  const branches = Array.isArray(pStage?.branches) ? pStage.branches : [];
+  if (!branches.length) return { nextKey: fallback, matchedBranch: null };
+  let m;
+  try {
+    m = materialize(plan, checkData(plan, board.data), checkUI(plan, {}), null);
+  } catch { return { nextKey: fallback, matchedBranch: null }; }
+  const ctx = makeContext(m.result.rows, m.cache.errors);
+  const allRows = m.result.rows ?? {};
+  for (const br of branches) {
+    const tRows = Array.isArray(allRows[br.table]) ? allRows[br.table] : [];
+    const pinIds = (Array.isArray(pins[br.table]) ? pins[br.table] : []).filter(id => tRows.some(r => r._id === id));
+    let ids = pinIds;
+    if (!ids.length && template) {
+      const singleKeys = new Set((template.inputs ?? []).filter(i => i.table === br.table && i.multiple !== true).map(i => i.key));
+      if (singleKeys.size) {
+        try {
+          const r = resolveStageInputs({ board, template, stage, selected: {}, pins });
+          ids = r.inputs.filter(i => singleKeys.has(i.key)).flatMap(i => i.rowIds);
+        } catch { ids = []; }
+      }
+    }
+    if (!ids.length && tRows.length === 1) ids = [tRows[0]._id];
+    const idSet = new Set(ids);
+    const targetRows = idSet.size ? tRows.filter(row => idSet.has(row._id)) : [];
+    if (!targetRows.length) continue;
+    let hit = false;
+    try {
+      for (const row of targetRows) {
+        if (ctx.run(br.expr, row).value === true) { hit = true; break; }
+      }
+    } catch { hit = false; }
+    if (hit && stages.some(s => s.key === br.next)) {
+      return { nextKey: br.next, matchedBranch: { table: br.table, when: br.when, next: br.next } };
+    }
+  }
+  return { nextKey: fallback, matchedBranch: null };
 }
 
 function inferOutputTable(task, roles) {
@@ -144,12 +228,17 @@ export function createPlaybookRunner(deps, options = {}) {
     return Boolean(tasks && Array.isArray(tasks.actions) && tasks.actions.includes('taskStart') && tasks.actions.includes('taskDecide'));
   }
 
+  function stepCapFor(stages) {
+    return Number.isSafeInteger(options.maxStepsThisRun) && options.maxStepsThisRun >= 1 ? options.maxStepsThisRun : chainStepCap(stages);
+  }
+
   function ensureState(boardId) {
     let st = boards.get(boardId);
     if (!st) {
       st = {
         boardId, mode: 'step', pipelineActive: false, activeStageKey: null, route: null,
         recs: new Map(), stepsThisRun: 0, maxStepsThisRun: 24, runEpoch: 0, stageSignature: null,
+        pins: Object.create(null), loopVisits: Object.create(null), loopPause: null,
         lastNotice: null, lastError: null, runAbort: new AbortController(),
         ticking: null, lastTickAt: 0, peer: null, owner: null, stableSignal: null, updatedAt: now(),
       };
@@ -161,10 +250,52 @@ export function createPlaybookRunner(deps, options = {}) {
   function recFor(st, key) {
     let rec = st.recs.get(key);
     if (!rec) {
-      rec = { taskId: null, taskStatus: null, startedAt: 0, updatedAt: 0, committed: 0, error: null, autoDecided: new Set() };
+      rec = { taskId: null, taskStatus: null, startedAt: 0, updatedAt: 0, committed: 0, error: null, autoDecided: new Set(), committedProposalIds: new Set() };
       st.recs.set(key, rec);
     }
     return rec;
+  }
+
+  function applyCommittedPins(st, rec, task) {
+    if (!st || !rec || !task || !Array.isArray(task.proposals)) return 0;
+    if (!st.pins) st.pins = Object.create(null);
+    if (!(rec.committedProposalIds instanceof Set)) rec.committedProposalIds = new Set();
+    const fresh = task.proposals
+      .filter(p => p && p.status === 'committed' && p.id && !rec.committedProposalIds.has(p.id))
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+    if (!fresh.length) return 0;
+    const created = new Map(), updated = new Map();
+    for (const p of fresh) {
+      rec.committedProposalIds.add(p.id);
+      for (const op of (Array.isArray(p.operations) ? p.operations : [])) {
+        if (!op || typeof op.table !== 'string') continue;
+        if (op.op === 'create' && typeof op.rowId === 'string' && op.rowId) {
+          if (!created.has(op.table)) created.set(op.table, []);
+          created.get(op.table).push(op.rowId);
+        } else if (op.op === 'update' && typeof op.id === 'string' && op.id) {
+          if (!updated.has(op.table)) updated.set(op.table, []);
+          updated.get(op.table).push(op.id);
+        }
+      }
+    }
+    for (const [table, ids] of created) st.pins[table] = [...new Set(ids)].slice(0, 8);
+    for (const [table, ids] of updated) {
+      if (!Array.isArray(st.pins[table]) || st.pins[table].length === 0) st.pins[table] = [...new Set(ids)].slice(0, 8);
+    }
+    return fresh.length;
+  }
+
+  function seedPinsFromSelected(st, board, selected) {
+    if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return;
+    if (!st.pins) st.pins = Object.create(null);
+    for (const [tk, rawIds] of Object.entries(selected)) {
+      if (!Array.isArray(rawIds)) continue;
+      const rows = Array.isArray(board.data?.[tk]) ? board.data[tk] : null;
+      if (!rows) continue;
+      const valid = new Set(rows.map(r => r?._id).filter(id => typeof id === 'string' && id));
+      const clean = [...new Set(rawIds.filter(id => typeof id === 'string' && valid.has(id)))].slice(0, 8);
+      if (clean.length) st.pins[tk] = clean;
+    }
   }
 
   function ownerAlive(st) {
@@ -223,6 +354,7 @@ export function createPlaybookRunner(deps, options = {}) {
     st.pipelineActive = false;
     st.mode = 'step';
     st.lastNotice = String(message).slice(0, 500);
+    st.loopPause = null;
     st.lastError = { code, message: st.lastNotice, ...extra, at: now() };
     st.updatedAt = now();
     syncTimer();
@@ -291,7 +423,7 @@ export function createPlaybookRunner(deps, options = {}) {
       return { outcome: 'needs_review', taskId: existing.id, message: `阶段「${stage.label}」还有 ${existing.pendingProposals} 项待审提案未处理，请先批准或处理后再重新发起。` };
     }
 
-    const resolved = resolveStageInputs({ board: freshBoard, template, stage, selected: opts.selected });
+    const resolved = resolveStageInputs({ board: freshBoard, template, stage, selected: opts.selected, pins: st.pins });
     if (!resolved.ok) {
       const rec = recFor(st, stage.key);
       rec.updatedAt = now();
@@ -314,6 +446,9 @@ export function createPlaybookRunner(deps, options = {}) {
     if (!task?.id) return { outcome: 'failed', message: '任务内核未返回任务实例。' };
     const rec = recFor(st, stage.key);
     rec.taskId = task.id;
+    if (!st.loopVisits) st.loopVisits = Object.create(null);
+    const vkStart = loopVisitKey(template, stage, st.pins ?? {});
+    st.loopVisits[vkStart] = (st.loopVisits[vkStart] ?? 0) + 1;
     rec.taskStatus = task.status ?? 'queued';
     rec.startedAt = now();
     rec.updatedAt = now();
@@ -410,6 +545,7 @@ export function createPlaybookRunner(deps, options = {}) {
         if (!task) { rec.taskId = null; continue; }
         rec.taskStatus = task.status;
         rec.updatedAt = now();
+        applyCommittedPins(st, rec, task);
         const boardRev = detail.boardRevision ?? board.revision;
 
         if (ACTIVE_TASK.has(task.status)) break;
@@ -474,17 +610,35 @@ export function createPlaybookRunner(deps, options = {}) {
             const rawFinal = String((task.runs ?? []).at(-1)?.finalText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
             st.pipelineActive = false;
             st.mode = 'step';
+            st.loopPause = null;
             st.lastNotice = `阶段「${stage.label}」完成但未产生落表提案（目标可能已存在或无需写入）。${rawFinal ? `模型说明：${rawFinal}。` : ''}已暂停自动推进并切回手动，请查看后手动继续下一阶段或调整目标。`.slice(0, 600);
             st.lastError = null;
             st.updatedAt = now();
             break outer;
           }
-          const nextKey = nextStageKey(stages, stage);
+          const trans = resolvePlaybookTransition({ board, stages, stage, template, pins: st.pins ?? {} });
+          const nextKey = trans.nextKey;
           if (!nextKey) {
             st.pipelineActive = false;
+            st.loopPause = null;
             st.lastNotice = `阶段「${stage.label}」已完成，全部阶段流程已走完。`;
             st.lastError = null;
             st.updatedAt = now();
+            break outer;
+          }
+          const targetStage = stages.find(s => s.key === nextKey);
+          const maxVisits = targetStage?.loop?.maxVisits ?? DEFAULT_LOOP_MAX_VISITS;
+          const targetTemplate = targetStage ? defInfo.templates.get(targetStage.taskKey) : null;
+          const vkNext = targetStage ? loopVisitKey(targetTemplate, targetStage, st.pins ?? {}) : nextKey;
+          const alreadyVisits = st.loopVisits?.[vkNext] ?? 0;
+          if (alreadyVisits + 1 > maxVisits) {
+            st.pipelineActive = false;
+            st.mode = 'step';
+            st.lastError = null;
+            st.loopPause = { fromStageKey: stage.key, attemptedStageKey: nextKey, visits: alreadyVisits, maxVisits, at: now() };
+            st.lastNotice = `阶段「${targetStage?.label ?? nextKey}」在本链已运行 ${alreadyVisits} 次（上限 ${maxVisits}），已暂停自动推进防循环并切回手动。可点击「继续自动推进」再跑一轮，或改选其他阶段处理。`;
+            st.updatedAt = now();
+            syncTimer();
             break outer;
           }
           if (st.stepsThisRun >= st.maxStepsThisRun) {
@@ -494,7 +648,10 @@ export function createPlaybookRunner(deps, options = {}) {
           st.stepsThisRun += 1;
           st.activeStageKey = nextKey;
           recFor(st, nextKey).taskId = null;
-          st.lastNotice = `阶段「${stage.label}」已完成，自动进入下一阶段。`;
+          st.loopPause = null;
+          st.lastNotice = trans.matchedBranch
+            ? `阶段「${stage.label}」已完成，命中条件分支进入「${targetStage?.label ?? nextKey}」。`
+            : `阶段「${stage.label}」已完成，自动进入下一阶段「${targetStage?.label ?? nextKey}」。`;
           continue;
         }
 
@@ -557,7 +714,16 @@ export function createPlaybookRunner(deps, options = {}) {
         if (d?.task) details.set(taskId, d.task);
       } catch { /* task may have been trimmed */ }
     }
+    if (st) {
+      const trackedRecs = new Map([...st.recs.values()].filter(rc => rc.taskId).map(rc => [rc.taskId, rc]));
+      const orderedTasks = [...details.values()].sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
+      for (const dTask of orderedTasks) {
+        const rc = trackedRecs.get(dTask.id);
+        if (rc) applyCommittedPins(st, rc, dTask);
+      }
+    }
 
+    const focusKeyForNext = focusStageKey ?? st?.activeStageKey ?? null;
     const outStages = stages.map(s => {
       const template = defInfo.templates.get(s.taskKey);
       const rec = st?.recs.get(s.key);
@@ -569,7 +735,7 @@ export function createPlaybookRunner(deps, options = {}) {
         : [];
       const pendingCount = detailTask ? pendingProps.length : (sum?.pendingProposals ?? 0);
       const resolved = template
-        ? resolveStageInputs({ board, template, stage: s, selected })
+        ? resolveStageInputs({ board, template, stage: s, selected, pins: st?.pins ?? null })
         : { ok: false, message: '阶段任务模板不存在。', missing: [] };
 
       const committedInTask = detailTask
@@ -597,6 +763,12 @@ export function createPlaybookRunner(deps, options = {}) {
       return {
         key: s.key, label: s.label, taskKey: s.taskKey,
         nextKey: nextStageKey(stages, s),
+        resolvedNextKey: s.key === focusKeyForNext
+          ? (() => { try { return resolvePlaybookTransition({ board, stages, stage: s, template, pins: st?.pins ?? {} }).nextKey; } catch { return nextStageKey(stages, s); } })()
+          : nextStageKey(stages, s),
+        branchTargets: [...new Set((Array.isArray(s.branches) ? s.branches : []).map(b => b.next))],
+        loopMaxVisits: s.loop?.maxVisits ?? null,
+        visits: st?.loopVisits?.[loopVisitKey(template, s, st?.pins ?? {})] ?? 0,
         views: stageFocusViews(s, board),
         outputTable: s.outputTable ?? null, rowCount,
         state, taskId: sum?.id ?? null, taskStatus,
@@ -618,6 +790,25 @@ export function createPlaybookRunner(deps, options = {}) {
       ok: true, supported: true, hasPlaybook: defInfo.hasPlaybook, isFallback: defInfo.isFallback,
       mode: st?.mode ?? 'step', pipelineActive: Boolean(st?.pipelineActive && st?.mode === 'auto'),
       activeStageKey, stages: outStages,
+      loopPause: st?.loopPause ?? null,
+      targets: (() => {
+        const out = [];
+        const pinEntries = st?.pins ? Object.entries(st.pins) : [];
+        const tableDefs = new Map((board.definition?.tables ?? []).map(td => [td.key, td]));
+        for (const [tk, ids] of pinEntries) {
+          if (!Array.isArray(ids) || !ids.length || out.length >= 6) continue;
+          const rows = Array.isArray(board.data?.[tk]) ? board.data[tk] : [];
+          const byId = new Map(rows.map(r => [r._id, r]));
+          const validIds = ids.filter(id => byId.has(id));
+          if (!validIds.length) continue;
+          const tDef = tableDefs.get(tk);
+          out.push({
+            table: tk, tableLabel: tDef?.label ?? tk, ids: validIds.slice(0, 8),
+            labels: validIds.slice(0, 3).map(id => { const row = byId.get(id); const lv = tDef?.primary ? row[tDef.primary] : null; return String(lv ?? id).slice(0, 40); }),
+          });
+        }
+        return out;
+      })(),
       notice: st?.lastNotice ?? null, error: st?.lastError ?? null, revision: board.revision,
     };
   }
@@ -641,6 +832,8 @@ export function createPlaybookRunner(deps, options = {}) {
     if (r.action === 'playbookStop') {
       st.pipelineActive = false;
       st.mode = 'step';
+      st.loopPause = null;
+      st.loopVisits = Object.create(null);
       st.runEpoch += 1;
       try { st.runAbort.abort(); } catch {}
       st.runAbort = new AbortController();
@@ -704,6 +897,8 @@ export function createPlaybookRunner(deps, options = {}) {
 
       if (r.mode) st.mode = r.mode;
       st.lastSelected = r.selected ?? st.lastSelected ?? {};
+      st.loopPause = null;
+      seedPinsFromSelected(st, board, r.selected);
       st.lastRoot = typeof r.root === 'string' ? r.root : undefined;
       if (r.provider && r.model) st.route = { provider: r.provider, model: r.model };
       st.lastError = null;
@@ -719,7 +914,7 @@ export function createPlaybookRunner(deps, options = {}) {
         st.pipelineActive = st.mode === 'auto';
         if (st.pipelineActive && !wasAutoActive) {
           st.stepsThisRun = 0;
-          st.maxStepsThisRun = stages.length * 2;
+          st.maxStepsThisRun = stepCapFor(stages);
           st.runEpoch += 1;
           st.runAbort = new AbortController();
         }
@@ -735,7 +930,8 @@ export function createPlaybookRunner(deps, options = {}) {
         st.pipelineActive = true;
         if (!wasAutoActive) {
           st.stepsThisRun = 0;
-          st.maxStepsThisRun = stages.length * 2;
+          st.maxStepsThisRun = stepCapFor(stages);
+          st.loopVisits = Object.create(null);
           st.runEpoch += 1;
           st.runAbort = new AbortController();
         }
@@ -766,6 +962,7 @@ export function createPlaybookRunner(deps, options = {}) {
 
     if (r.action === 'playbookDecide') {
       st.lastError = null;
+      st.loopPause = null;
       const stageKey = stage.key;
       const rec = recFor(st, stageKey);
       const ka = { signal: access.signal, authorized: access.authorized };
@@ -822,6 +1019,7 @@ export function createPlaybookRunner(deps, options = {}) {
       let afterDetail;
       try { afterDetail = await tasks.run({ action: 'taskGet', id: boardId, taskId }, ka); } catch { afterDetail = curDetail; }
       const afterTask = afterDetail.task ?? curTask;
+      applyCommittedPins(st, rec, afterTask);
       const remainPending = (afterTask.proposals ?? []).filter(p => p.status === 'pending');
       const failedCount = results.filter(x => !x.ok).length;
       st.lastNotice = r.decision === 'approve'
@@ -834,7 +1032,9 @@ export function createPlaybookRunner(deps, options = {}) {
         if (!stageClean) {
           nextAction = { outcome: 'paused_review', message: afterTask.status === 'running' || afterTask.status === 'queued' ? '提案已处理，但当前阶段任务模型仍在运行，待任务完成后再继续下一阶段（或开启自动推进自动接力）。' : '仍有未处理完成或非完成态的提案，未自动进入下一阶段。' };
         } else {
-          const nextKey = nextStageKey(stages, stage);
+          const boardForNext = await readBoard(boardId, access.authorized);
+          const trans = resolvePlaybookTransition({ board: boardForNext, stages, stage, template: defInfo.templates.get(stage.taskKey), pins: st.pins ?? {} });
+          const nextKey = trans.nextKey;
           if (!nextKey) {
             st.lastNotice += ' 当前已是最后一个阶段，流程完成。';
           } else {
@@ -842,10 +1042,12 @@ export function createPlaybookRunner(deps, options = {}) {
             st.activeStageKey = nextKey;
             recFor(st, nextKey).taskId = null;
             st.lastSelected = r.selected ?? st.lastSelected ?? {};
+            seedPinsFromSelected(st, boardForNext, r.selected);
             if (st.mode === 'auto') {
               st.pipelineActive = true;
               st.stepsThisRun = 0;
-              st.maxStepsThisRun = stages.length * 2;
+              st.maxStepsThisRun = stepCapFor(stages);
+              st.loopVisits = Object.create(null);
               st.stageSignature = stageSignature(stages);
               st.runEpoch += 1;
               st.runAbort = new AbortController();

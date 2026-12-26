@@ -335,3 +335,42 @@ test('软提示样式补充：纯 MISSING（无硬故障）汇总条 data-hard-f
   const probBox = runtime.find(n => typeof n.props?.className === 'string' && n.props.className.includes('wsv-problems'));
   assert.ok(probBox && probBox.props['data-hard-faults'] === false, 'data-hard-faults=false when only soft issues');
 });
+
+test('PlaybookPanel 非线性扩展：锁定目标条、分支提示与轮次、环路暂停两键操作、no_change 走 resolvedNextKey', async t => {
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const pb = basePbState();
+  pb.stages[0] = { ...pb.stages[0], state: 'no_change', taskStatus: 'completed', canRun: true, nextKey: 's2', resolvedNextKey: 's3', branchTargets: ['s3'], visits: 2 };
+  pb.targets = [{ table: 'jobs', tableLabel: '工作对象', ids: ['j1'], labels: ['J-NEW'] }];
+  pb.loopPause = { fromStageKey: 's1', attemptedStageKey: 's3', visits: 3, maxVisits: 3 };
+  pb.notice = '阶段「审校定稿」在本链已运行 3 次（上限 3），已暂停自动推进防循环并切回手动。';
+  const calls = [];
+  const api = {
+    t: (_k, fb) => fb,
+    async studio(req) {
+      calls.push(structuredClone(req));
+      if (req.action === 'playbookStatus') return structuredClone(pb);
+      if (req.action === 'playbookRun') return { ...structuredClone(pb), lastAction: { outcome: 'started', message: 'ok' } };
+      if (req.action === 'playbookStop') { pb.loopPause = null; return { ...structuredClone(pb), lastAction: { outcome: 'stopped' } }; }
+      throw new Error('unexpected ' + req.action);
+    },
+  };
+  const Panel = createPlaybookPanel(runtime.React, controls(runtime.React), { pollMs: 60000 });
+  runtime.mount(runtime.h(Panel, { api, board: { id: 'b-pb', revision: 3 }, selected: {}, locale: 'zh' }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-playbook-loop-pause'] === 'true')), 'loop pause box rendered');
+  assert.ok(runtime.find(n => n.props?.['data-playbook-targets'] === 'true'), 'targets bar rendered');
+  assert.match(runtime.text(), /J-NEW/);
+  assert.match(runtime.text(), /第2轮/);
+  assert.ok(runtime.find(n => n.props?.['data-playbook-branch-hint'] === 'true'), 'branch hint rendered');
+  assert.equal(runtime.find(n => n.props?.['data-playbook-next-stage'])?.props['data-playbook-next-stage'], 's3', 'no_change next button uses resolvedNextKey s3 over static nextKey s2');
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-loop-continue'] === 'true'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's3' && c.mode === 'auto') && !runtime.find(n => n.props?.['data-playbook-loop-continue'] === 'true')?.props?.disabled, 'loop continue RPC sent and idle');
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-next-stage']));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 's3' && c.mode === 'step') && !runtime.find(n => n.props?.['data-playbook-next-stage'])?.props?.disabled, 'no_change resolvedNextKey click sends step run and idle');
+
+  runtime.click(runtime.find(n => n.props?.['data-playbook-loop-dismiss'] === 'true'));
+  await settleUntil(runtime, () => calls.some(c => c.action === 'playbookStop') && !runtime.find(n => n.props?.['data-playbook-loop-pause'] === 'true'), 'loop dismiss calls stop and clears loop box');
+  assert.equal(runtime.inputs().length, 0);
+});

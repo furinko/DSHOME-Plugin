@@ -143,17 +143,17 @@ export function build(input) {
     ensure(extensions.has('execution'),'definition.execution','含 execution 的定义必须声明 {"key":"execution","version":1}','EXTENSION');
     execution = validateExecutionDefinition(definition, tables);
   }
-  let playbook = null;
+  let playbook = null, playbookBranchSpecs = null;
   if (own(definition,'playbook')) {
     ensure(extensions.has('playbook'),'definition.playbook','含 playbook 的定义必须声明 {"key":"playbook","version":1}','EXTENSION');
     ensure(execution,'definition.playbook','playbook 阶段流程需要同时声明 execution@1 受控任务','EXTENSION');
     const pb = definition.playbook;
     shape(pb,['stages'],'playbook');
-    const rawStages = list(pb.stages,'playbook.stages',12,1);
-    const stageKeys = new Set(), stages = [];
+    const rawStages = list(pb.stages,'playbook.stages',16,1);
+    const stageKeys = new Set(), stages = [], branchSpecs = [];
     for (const [i,st] of rawStages.entries()) {
       const at = `playbook.stages[${i}]`;
-      shape(st,['key','label','taskKey','views','allowEmptyInputs','outputTable','next'],at);
+      shape(st,['key','label','taskKey','views','allowEmptyInputs','outputTable','next','branches','loop'],at);
       key(st.key,`${at}.key`);
       ensure(!stageKeys.has(st.key),at,`重复阶段键 ${st.key}`,'DUPLICATE');
       stageKeys.add(st.key);
@@ -182,18 +182,46 @@ export function build(input) {
         outputTable = st.outputTable;
       }
       if (own(st,'next')) ensure(typeof st.next === 'string' && st.next !== st.key,`${at}.next`,'next 不能指向阶段自身');
+      let branches;
+      if (own(st,'branches')) {
+        const rawBranches = list(st.branches,`${at}.branches`,16,0);
+        branches = rawBranches.map((br,bi) => {
+          const bt = `${at}.branches[${bi}]`;
+          shape(br,['when','next','table'],bt);
+          line(br.when,`${bt}.when`,2000);
+          ensure(typeof br.next === 'string' && br.next !== st.key,`${bt}.next`,'分支 next 必须引用其他阶段 key、不能指向阶段自身');
+          if (own(br,'table')) ensure(typeof br.table === 'string' && tables.has(br.table),`${bt}.table`,'分支条件 table 必须引用已声明的表','REFERENCE');
+          const condTableKey = br.table ?? outputTable ?? null;
+          ensure(condTableKey,`${bt}.table`,'分支条件需要目标表：声明 branch.table 或阶段 outputTable','REFERENCE');
+          branchSpecs.push({ stageKey: st.key, index: bi, next: br.next, when: br.when, condTableKey, path: `${bt}.when` });
+          return Object.freeze({ ...(own(br,'table') ? { table: br.table } : {}), when: br.when, next: br.next });
+        });
+        branches = Object.freeze(branches);
+      }
+      let loop;
+      if (own(st,'loop')) {
+        shape(st.loop,['maxVisits'],`${at}.loop`);
+        integer(st.loop.maxVisits,`${at}.loop.maxVisits`,1,20);
+        loop = Object.freeze({ maxVisits: st.loop.maxVisits });
+      }
       stages.push(Object.freeze({
         key:st.key,label:st.label,taskKey:task.key,
         ...(stageViews ? {views:stageViews} : {}),
         ...(allowEmptyInputs ? {allowEmptyInputs} : {}),
         ...(outputTable ? {outputTable} : {}),
         ...(own(st,'next') ? {next:st.next} : {}),
+        ...(branches ? {branches} : {}),
+        ...(loop ? {loop} : {}),
       }));
     }
-    for (const st of stages) if (own(st,'next')) {
-      ensure(stageKeys.has(st.next),`playbook.stages.${st.key}.next`,'next 必须引用已声明的阶段 key','REFERENCE');
+    for (const st of stages) {
+      if (own(st,'next')) ensure(stageKeys.has(st.next),`playbook.stages.${st.key}.next`,'next 必须引用已声明的阶段 key','REFERENCE');
+      for (const br of (st.branches ?? [])) {
+        ensure(stageKeys.has(br.next),`playbook.stages.${st.key}.branches.next`,'分支 next 必须引用已声明的阶段 key','REFERENCE');
+      }
     }
     playbook = Object.freeze({ stages:Object.freeze(stages) });
+    playbookBranchSpecs = branchSpecs;
   }
   const column = (table,field,path) => {
     const item = columns.get(`${key(table,path)}.${key(field,path)}`);
@@ -227,6 +255,16 @@ export function build(input) {
     const result = compile(value,table,resolve,path);
     ensure(result.kind.type === 'boolean',path,'条件须为布尔表达式','TYPE');
     return result;
+  }
+  if (playbook && playbookBranchSpecs?.length) {
+    const byStage = new Map();
+    for (const spec of playbookBranchSpecs) {
+      const expr = predicate(spec.when,tables.get(spec.condTableKey),spec.path);
+      if (!byStage.has(spec.stageKey)) byStage.set(spec.stageKey,[]);
+      byStage.get(spec.stageKey).push(Object.freeze({ table: spec.condTableKey, when: spec.when, next: spec.next, expr }));
+    }
+    playbook = Object.freeze({ stages: Object.freeze(playbook.stages.map(s => byStage.has(s.key)
+      ? Object.freeze({ ...s, branches: Object.freeze(byStage.get(s.key)) }) : s)) });
   }
   const commands = new Map();
   for (const a of actions.values()) {

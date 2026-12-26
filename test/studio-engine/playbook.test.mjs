@@ -74,7 +74,7 @@ test('playbook@1: 合法声明通过校验、build 保留规范化计划、导�
   assert.ok(addInputViews(validated).playbook);
 });
 
-test('playbook@1: 缺扩展声明、缺 execution、坏引用、自指 next、超范围阶段数一律拒绝', () => {
+test('playbook@1: 缺扩展声明、缺 execution、坏引用、自指 next、超范围阶段数(>16)一律拒绝', () => {
   const noExt = baseDef();
   noExt.playbook = validPlaybook();
   noExt.extensions = [{ key: 'execution', version: 1 }];
@@ -94,7 +94,7 @@ test('playbook@1: 缺扩展声明、缺 execution、坏引用、自指 next、�
     pb => { pb.stages[0].next = 'plan'; },
     pb => { pb.stages[0].next = 'unknown_stage'; },
     pb => { pb.stages.push(structuredClone(pb.stages[0])); },
-    pb => { pb.stages = Array.from({ length: 13 }, (_, i) => ({ key: 's' + i, label: 'S' + i, taskKey: 'write_output' })); },
+    pb => { pb.stages = Array.from({ length: 17 }, (_, i) => ({ key: 's' + i, label: 'S' + i, taskKey: 'write_output' })); },
     pb => { pb.stages = []; },
   ]) {
     const def = baseDef();
@@ -126,4 +126,48 @@ test('playbook@1: next 指向其他阶段合法（质量循环由 Runner 步数�
     { op: 'add', path: '/playbook', value: validPlaybook() },
   ]);
   assert.equal(validateDefinition(patched).playbook.stages.length, 2);
+});
+
+test('playbook@1: 16 阶段、branches(when/next/table) 与 loop.maxVisits 通过校验、编译与导出往返无损', () => {
+  const def = baseDef();
+  const stages = [{
+    key: 's0', label: '首段', taskKey: 'write_output', outputTable: 'items', next: 's2',
+    branches: [{ when: "title == 'ok'", next: 's1' }, { when: "title == 'retry'", table: 'items', next: 's2' }],
+    loop: { maxVisits: 5 },
+  }];
+  for (let i = 1; i < 16; i++) stages.push({ key: 's' + i, label: '阶段' + i, taskKey: 'write_output' });
+  def.playbook = { stages };
+  const validated = validateDefinition(def);
+  assert.equal(validated.playbook.stages.length, 16);
+  assert.deepEqual(validated.playbook.stages[0].branches[0], { when: "title == 'ok'", next: 's1' });
+  assert.deepEqual(validated.playbook.stages[0].loop, { maxVisits: 5 });
+  const plan = build(def);
+  assert.equal(plan.playbook.stages.length, 16);
+  assert.equal(plan.playbook.stages[0].branches[0].expr.kind.type, 'boolean');
+  assert.equal(plan.playbook.stages[0].branches[0].table, 'items');
+  assert.deepEqual(plan.playbook.stages[0].loop, { maxVisits: 5 });
+  const roundTrip = importPackage(exportPackage(validated));
+  assert.deepEqual(roundTrip.playbook, def.playbook);
+});
+
+test('playbook@1: branches 与 loop 非法声明 fail-closed（自指、坏引用、非布尔 when、缺表、越界 maxVisits）', () => {
+  for (const mutate of [
+    pb => { pb.stages[0].outputTable = 'outputs'; pb.stages[0].branches = [{ when: 'true', next: 'plan' }]; },
+    pb => { pb.stages[0].branches = [{ when: 'true', next: 'missing_stage' }]; },
+    pb => { pb.stages[0].branches = [{ when: '1 + 2', next: 'produce' }]; },
+    pb => { pb.stages[0].branches = [{ when: 'nonexistent_field == 1', next: 'produce' }]; },
+    pb => { pb.stages[0].branches = [{ when: 'true', table: 'missing_table', next: 'produce' }]; },
+    pb => { delete pb.stages[0].outputTable; pb.stages[0].branches = [{ when: 'true', next: 'produce' }]; },
+    pb => { pb.stages[0].branches = [{ when: 'true', next: 'produce', extra: 1 }]; },
+    pb => { pb.stages[0].branches = Array.from({ length: 17 }, () => ({ when: 'true', next: 'produce' })); },
+    pb => { pb.stages[0].loop = { maxVisits: 0 }; },
+    pb => { pb.stages[0].loop = { maxVisits: 21 }; },
+    pb => { pb.stages[0].loop = { maxVisits: 2.5 }; },
+    pb => { pb.stages[0].loop = {}; },
+  ]) {
+    const def = baseDef();
+    def.playbook = validPlaybook();
+    mutate(def.playbook);
+    assert.throws(() => validateDefinition(def));
+  }
 });

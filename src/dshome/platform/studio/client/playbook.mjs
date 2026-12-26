@@ -40,6 +40,8 @@ const css = `
 .wsc-pb-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .wsc-pb-ctrls .wsc-btn{padding:4px 10px;min-height:30px;font-size:12px;white-space:nowrap}
 .wsc-pb-info{font-size:11px;color:var(--ws-muted);overflow-wrap:anywhere}
+.wsc-pb-targets{background:var(--ws-tint);border-radius:8px;padding:4px 8px}
+.wsc-pb-loopbox{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b45309) 35%,transparent);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
 .wsc-pb-warn{font-size:12px;color:var(--dsw-alias-state-warn-primary,#b45309);overflow-wrap:anywhere}
 .wsc-pb-err{font-size:12px;color:var(--ws-danger);overflow-wrap:anywhere}
 .wsc-pb-props{display:flex;flex-direction:column;gap:5px;padding:7px 8px;border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
@@ -204,6 +206,9 @@ export function createPlaybookPanel(React, ui, options = {}) {
       ? t2('缺少必填输入：', 'Missing required inputs: ') + missingLabels.join(locale === 'en' ? ', ' : '、')
       : (focusStage?.state !== 'needs_review' ? focusStage?.runDisabledReason : null);
     const displayNotice = data.notice || actionMsg;
+    const stageLabelOf = k => stages.find(s => s.key === k)?.label ?? k ?? '';
+    const loopPause = data.loopPause ?? null;
+    const noChangeNextKey = focusStage?.resolvedNextKey ?? focusStage?.nextKey ?? null;
 
     return h('section', { className: 'wsc-pb', 'data-playbook-panel': 'true', 'aria-label': t2('阶段流程', 'Stage flow') },
       h('style', null, css),
@@ -226,7 +231,10 @@ export function createPlaybookPanel(React, ui, options = {}) {
           className: 'wsc-pb-cell' + (focusStage && s.key === focusStage.key ? ' on' : ''),
           'data-playbook-stage': s.key, 'data-stage-state': s.state,
           'aria-pressed': focusStage ? s.key === focusStage.key : false,
-          title: s.label + ' · ' + stageStateLabel(s.state, locale),
+          title: s.label + ' · ' + stageStateLabel(s.state, locale)
+            + (s.branchTargets?.length ? '\n分支去向：' + s.branchTargets.map(k => stageLabelOf(k)).join(' / ') : '')
+            + (s.loopMaxVisits ? '\n单链运行上限：' + s.loopMaxVisits + ' 次' : '')
+            + ((s.visits ?? 0) > 0 ? '\n本链已运行 ' + s.visits + ' 次' : ''),
           onClick: () => { setFocusKey(s.key); setShowAll(false); },
         },
           h('span', { className: 'wsc-pb-cell-top' },
@@ -234,6 +242,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
             h('span', { className: 'wsc-pb-lbl' }, s.label)),
           h('span', { className: 'wsc-pb-meta' },
             stageStateLabel(s.state, locale)
+            + ((s.visits ?? 0) > 1 ? ` · 第${s.visits}轮` : '')
             + (s.pendingProposals ? ` ${s.pendingProposals}` : '')
             + (s.rowCount !== null ? ` · ${s.rowCount}${locale === 'en' ? ' rows' : ' 行'}` : ''))))),
 
@@ -247,8 +256,8 @@ export function createPlaybookPanel(React, ui, options = {}) {
             'data-playbook-run-auto': focusStage.key,
             title: t2('自动批准受控任务 CRUD 提案并按阶段接力；版本冲突或失败立即停止并切回手动', 'Auto-approves CRUD task proposals and chains stages; stops on conflict or failure'),
           }),
-        focusStage.state === 'no_change' && focusStage.nextKey
-          ? btn(t2('▶ 继续下一阶段', '▶ Next stage'), () => { void triggerRun(focusStage.nextKey, 'step'); }, busyNow, 'primary', { 'data-playbook-next-stage': focusStage.nextKey })
+        focusStage.state === 'no_change' && noChangeNextKey
+          ? btn(t2('▶ 继续下一阶段', '▶ Next stage'), () => { void triggerRun(noChangeNextKey, 'step'); }, busyNow, 'primary', { 'data-playbook-next-stage': noChangeNextKey })
           : null,
         btn(t2('■ 停止', '■ Stop'), () => { void stopPipeline(); },
           busyNow || (!data.pipelineActive && !anyRunning), 'danger', { 'data-playbook-stop': 'true' }),
@@ -259,6 +268,30 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
       reasonText && focusStage?.state !== 'running'
         ? h('div', { className: focusStage?.state === 'needs_input' ? 'wsc-pb-warn' : 'wsc-pb-info', 'data-playbook-reason': 'true' }, reasonText)
+        : null,
+
+      loopPause
+        ? h('div', { className: 'wsc-pb-loopbox', 'data-playbook-loop-pause': 'true' },
+            h('div', { className: 'wsc-pb-warn' },
+              t2('已达返修轮次上限，自动推进已安全暂停：', 'Loop limit reached, auto pipeline paused safely: ')
+              + t2('可再从目标阶段跑一轮，或就此打住保持手动。', 'run another round from the target stage, or stop and stay manual.')),
+            h('div', { className: 'wsc-pb-ctrls' },
+              btn(t2('▶ 从「' + stageLabelOf(loopPause.attemptedStageKey) + '」继续自动推进', '▶ Resume auto from ' + stageLabelOf(loopPause.attemptedStageKey)),
+                () => { void triggerRun(loopPause.attemptedStageKey, 'auto'); }, busyNow, 'primary', { 'data-playbook-loop-continue': 'true' }),
+              btn(t2('就此打住（保持手动）', 'Stop here (stay manual)'),
+                () => { void stopPipeline(); }, busyNow, 'plain', { 'data-playbook-loop-dismiss': 'true' })))
+        : null,
+
+      focusStage?.branchTargets?.length
+        ? h('div', { className: 'wsc-pb-info', 'data-playbook-branch-hint': 'true' },
+            t2('条件分支可去：', 'Branch targets: ') + focusStage.branchTargets.map(k => stageLabelOf(k)).join(' / ')
+            + (focusStage.resolvedNextKey ? ' · ' + t2('当前预计下一跳：', 'Resolved next hop: ') + stageLabelOf(focusStage.resolvedNextKey) : ''))
+        : null,
+
+      data.targets?.length
+        ? h('div', { className: 'wsc-pb-info wsc-pb-targets', 'data-playbook-targets': 'true' },
+            t2('当前锁定目标：', 'Pinned targets: ') + data.targets.map(tp => tp.tableLabel + ' ' + (tp.labels ?? []).join('、')).join('；')
+            + t2('（单目标输入自动沿用；选中其他行运行可改锁）', ' (auto-used for single-target inputs)'))
         : null,
 
       focusStage && (focusStage.state === 'needs_review' || focusStage.pendingItems?.length > 0)
@@ -274,7 +307,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
             h('div', { className: 'wsc-pb-batch' },
               btn(t2('仅批准落表', 'Approve only'), () => { void decideStage({ decision: 'approve', continueNext: false }); },
                 busyNow || focusStage.state !== 'needs_review', '', { 'data-playbook-approve-only': 'true' }),
-              btn(focusStage.nextKey ? t2('批准并继续下一阶段', 'Approve & next stage') : t2('批准并完成', 'Approve & finish'),
+              btn((focusStage.nextKey || focusStage.branchTargets?.length) ? t2('批准并继续下一阶段', 'Approve & next stage') : t2('批准并完成', 'Approve & finish'),
                 () => { void decideStage({ decision: 'approve', continueNext: true }); },
                 busyNow || focusStage.state !== 'needs_review', 'primary', { 'data-playbook-approve-next': 'true' })))
         : null,

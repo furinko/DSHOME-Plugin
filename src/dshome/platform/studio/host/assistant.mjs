@@ -73,11 +73,29 @@ export function buildBoardDigest(board) {
     fieldKeys: (tb.fields ?? []).slice(0, 12).map(f => f.key),
   }));
   const views = (board.definition.views ?? []).slice(0, 24).map(v => ({ title: v.title, kind: v.kind, table: v.table }));
+  const rawStages = board.definition.playbook?.stages;
+  const playbook = Array.isArray(rawStages)
+    ? {
+        stages: rawStages.map(s => {
+          const item = { key: s.key, label: s.label, taskKey: s.taskKey };
+          if (s.outputTable) item.outputTable = s.outputTable;
+          if (s.next) item.next = s.next;
+          if (Array.isArray(s.branches) && s.branches.length) {
+            item.branches = s.branches.map(b => {
+              const br = { when: b.when, next: b.next };
+              if (b.table) br.table = b.table;
+              return br;
+            });
+          }
+          if (s.loop) item.loop = s.loop;
+          return item;
+        }),
+      }
+    : null;
   return {
     name: board.name, revision: board.revision, archived: board.archived === true,
     tableCount: board.definition.tables.length, viewCount: board.definition.views.length,
-    tables, views,
-    playbook: board.definition.playbook?.stages ? { stages: board.definition.playbook.stages.map(s => ({ key: s.key, label: s.label, taskKey: s.taskKey, ...(s.outputTable ? { outputTable: s.outputTable } : {}) })) } : null,
+    tables, views, playbook,
   };
 }
 
@@ -123,7 +141,7 @@ export function buildAssistantSystemPrompt(session) {
     'wb_* 工具使用要点：',
     '- 省略 boardId 时默认操作本会话绑定的 boundBoard.id；未绑定特定工作台或用户明确要操作另一张台时，显式传 boardId（knownBoards 列出可选工作台）。',
     '- 先查后改：改定义前先看 wb_overview 与必要的 wb_read_definition；补丁路径如 /name、/views/0/title、/execution/tasks/0/goal，数组新增用 /views/-。每次 wb_patch_definition 只改会话内草案，随后必须 wb_validate_definition 再 wb_stage_design_card。',
-    '- 信息架构建议：设计或调整视图时保持清爽，主视图放 layout 前部并给足 span，避免堆叠重复「驾驶舱」，单表优先 1 个清晰表格/看板配合 fields 选列与 link/筛选，常规视图控制在 8–20 个、分组不超过 6 个（除非用户明确要求更多）；有 execution@1 任务模板的流程型工作台优先声明 playbook@1 与 playbook.stages（3–8 个阶段、每阶段 views 选 2–4 个核心视图、allowEmptyInputs 标空表可省略的参考输入、outputTable 标产物表），让用户能在工作台首屏阶段条直接推进流程。preserves、propose.create/update 字段约束与 transitions 规则必须遵守。',
+    '- 信息架构建议：设计或调整视图时保持清爽，主视图放 layout 前部并给足 span，避免堆叠重复「驾驶舱」，单表优先 1 个清晰表格/看板配合 fields 选列与 link/筛选，常规视图控制在 8–20 个、分组不超过 6 个（除非用户明确要求更多）；有 execution@1 任务模板的流程型工作台优先声明 playbook@1 与 playbook.stages（常规 3–8 个、闭环需要最多 16 个，每阶段 views 选 2–4 个核心视图、allowEmptyInputs 标空表可省略的参考输入、outputTable 标产物表）；凡流程存在「产出→审校→按结果返修或放行」闭环时，用 stages[].branches:[{when,next,table?}]（布尔公式 when 作用于 table 缺省 outputTable 的目标行字段）表达条件跳转并用 loop:{maxVisits}（1–20，默认 3）限制单链最大轮次，不要只给纯线性 next，让用户能在工作台首屏阶段条直接推进与回环流程。preserves、propose.create/update 字段约束与 transitions 规则必须遵守。',
     '- execution@1 inputs 陷阱：inputs 省略 required 默认 true（必填）、省略 multiple 默认 false（单选）；辅助参考资料不要设成必填单选，让角色自行用工具读取，或在阶段流程里把该输入 key 加进阶段 allowEmptyInputs 使空表也可启动（角色会用 board_query 自查）。inputs 精简到真正的目标行选择。',
     '- wb_propose_data_change：带 transitions 的枚举用 type:"transition"（value 为合法目标值），普通可写字段用 type:"edit"，value 不与当前值相同；remove 会删行，非必要不用。长正文（超 8192 字）先用 wb_write_draft 分段写草稿，再用 {"draftId":"...","revision":最新修订号} 引用，不要硬塞超长 JSON。',
     '- 会话草稿只作临时工作区；宿主真会话的对话历史由宿主持久化，重启后仍可继续。',

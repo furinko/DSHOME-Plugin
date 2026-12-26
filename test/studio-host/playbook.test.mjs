@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { sampleDefinition, boardA, createHostHarness, scriptRunner, until, seedBoard } from '../studio-execution/task-fixtures.mjs';
 import { createStore } from '../../src/dshome/platform/studio/store/index.mjs';
 import { taskMemory } from '../studio-execution/task-fixtures.mjs';
-import { resolveStageInputs, nextStageKey, stageDefinitionsFor, createPlaybookRunner } from '../../src/dshome/platform/studio/host/playbook.mjs';
+import { resolveStageInputs, resolvePlaybookTransition, loopVisitKey, nextStageKey, stageDefinitionsFor, createPlaybookRunner } from '../../src/dshome/platform/studio/host/playbook.mjs';
+import { validateDefinition } from '../../src/dshome/platform/studio/engine/index.mjs';
 import { parse } from '../../src/dshome/platform/studio/host/requests.mjs';
 import { STUDIO_WRITE_ACTIONS } from '../../src/dshome/platform/studio/store/resolve.mjs';
 
@@ -302,7 +303,7 @@ test('auto 异常即停: 外部提交导致版本偏移时剩余旧基线提案�
   assert.equal(board.data.reports.length, 0, 'stale proposal never wrote to formal table');
 });
 
-test('auto 模型失败即停 & next 循环受单轮阶段步数上限收口', async t => {
+test('auto 模型失败即停 & next 回环受默认 maxVisits=3 干净暂停收口且用户可再启新一轮', async t => {
   const hFail = await runPbHost(t, {
     runTask: scriptRunner(async () => { throw Object.assign(new Error('model boom'), { code: 'AGENT_FAILED' }); }),
     playbookOpts: { timer: false, pumpThrottleMs: 0 },
@@ -319,12 +320,21 @@ test('auto 模型失败即停 & next 循环受单轮阶段步数上限收口', a
   cycDef.playbook.stages[1].next = 'plan';
   const hCyc = await runPbHost(t, { definition: cycDef, playbookOpts: { timer: false, pumpThrottleMs: 0 } });
   await hCyc.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: hCyc.board.id, mode: 'auto', stageKey: 'plan', consent: true, requestId: 'cyc-run' }, peer);
-  const cycSnap = await until(() => hCyc.run({ action: 'playbookStatus', id: hCyc.board.id }, peer), s => s.error?.code === 'LOOP_GUARD' || s.pipelineActive === false, { timeout: 15000 });
-  assert.equal(cycSnap.error?.code, 'LOOP_GUARD', JSON.stringify(cycSnap));
+  const cycSnap = await until(() => hCyc.run({ action: 'playbookStatus', id: hCyc.board.id }, peer), s => s.loopPause !== null || s.pipelineActive === false, { timeout: 15000 });
+  assert.equal(cycSnap.error, null, 'default loop visit cap pauses cleanly without error');
   assert.equal(cycSnap.pipelineActive, false);
   assert.equal(cycSnap.mode, 'step');
+  assert.ok(cycSnap.loopPause && cycSnap.loopPause.attemptedStageKey === 'plan' && cycSnap.loopPause.maxVisits === 3, JSON.stringify(cycSnap.loopPause));
   const listCyc = await hCyc.run({ action: 'taskList', id: hCyc.board.id }, peer);
-  assert.ok(listCyc.tasks.length <= 5, `cycle bounded to <=5 tasks, got ${listCyc.tasks.length}`);
+  assert.equal(listCyc.tasks.length, 6, 'each stage in 2-cycle runs default 3 times before clean pause, got ' + listCyc.tasks.length);
+  assert.ok(cycSnap.stages.every(s => s.state === 'done'), 'completed stages keep done state on loop pause');
+
+  const stoppedCyc = await hCyc.run({ action: 'playbookStop', id: hCyc.board.id, requestId: 'cyc-stop-1' }, peer);
+  assert.equal(stoppedCyc.loopPause, null, 'playbookStop clears loopPause state');
+  await hCyc.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: hCyc.board.id, mode: 'auto', stageKey: 'plan', consent: true, requestId: 'cyc-run-2' }, peer);
+  await until(() => hCyc.run({ action: 'playbookStatus', id: hCyc.board.id }, peer), s => s.loopPause !== null, { timeout: 15000, message: 'second loop batch pauses at visit cap' });
+  const listCyc2 = await hCyc.run({ action: 'taskList', id: hCyc.board.id }, peer);
+  assert.equal(listCyc2.tasks.length, 12, 'fresh user run resets chain budget and executes another bounded 6-task batch, got ' + listCyc2.tasks.length);
 });
 
 test('playbookStop 取消运行中的阶段任务并切回手动；未声明 playbook 的 execution 台回退默认阶段可运行', async t => {
@@ -486,4 +496,368 @@ test('queued 排队任务在阶段状态单独显示 queued（排队中）而非
   assert.equal(rs.canRun, false);
   assert.ok(String(rs.runDisabledReason).includes('排队'));
   releaseGate();
+});
+
+function makeLoopDef() {
+  return {
+    version: 3, name: '通用闭环台',
+    tables: [
+      { key: 'jobs', label: '对象', primary: 'code', fields: [
+        { key: 'code', label: '编号', type: 'text' },
+        { key: 'state', label: '状态', type: 'text' },
+        { key: 'score', label: '分数', type: 'number' },
+        { key: 'div', label: '除数', type: 'number' },
+      ] },
+      { key: 'notes', label: '记录', primary: 'code', fields: [
+        { key: 'code', label: '编号', type: 'text' },
+        { key: 'job_code', label: '对象编号', type: 'text' },
+        { key: 'verdict', label: '结论', type: 'text' },
+        { key: 'round', label: '轮次', type: 'number' },
+      ] },
+    ],
+    views: [
+      { key: 'jobs_v', title: '对象列表', kind: 'table', table: 'jobs' },
+      { key: 'notes_v', title: '记录列表', kind: 'table', table: 'notes' },
+    ],
+    extensions: [{ key: 'execution', version: 1 }, { key: 'playbook', version: 1 }],
+    execution: {
+      roles: [{
+        key: 'worker', label: '执行员', instructions: '按目标写入或更新对象与记录。',
+        grants: {
+          read: [{ table: 'jobs', fields: ['code', 'state', 'score', 'div'] }, { table: 'notes', fields: ['code', 'job_code', 'verdict', 'round'] }],
+          draftWrite: true,
+          propose: {
+            create: [{ table: 'jobs', fields: ['code', 'state', 'score', 'div'] }, { table: 'notes', fields: ['code', 'job_code', 'verdict', 'round'] }],
+            update: [{ table: 'jobs', fields: ['state', 'score', 'div'] }],
+          },
+        },
+      }],
+      tasks: [
+        { key: 't_seed', label: '新建对象', role: 'worker', goal: 'GOAL_SEED 新建一个工作对象' },
+        { key: 't_audit', label: '审校对象', role: 'worker', goal: 'GOAL_AUDIT 审校目标对象', inputs: [{ key: 'target', label: '目标对象', table: 'jobs', multiple: false, required: true }] },
+        { key: 't_revise', label: '返修对象', role: 'worker', goal: 'GOAL_REVISE 返修目标对象', inputs: [{ key: 'target', label: '目标对象', table: 'jobs', multiple: false, required: true }] },
+        { key: 't_finish', label: '收尾对象', role: 'worker', goal: 'GOAL_FINISH 收尾目标对象', inputs: [{ key: 'target', label: '目标对象', table: 'jobs', multiple: false, required: true }] },
+      ],
+    },
+    playbook: {
+      stages: [
+        { key: 'seed', label: '新建', taskKey: 't_seed', views: ['jobs_v'], outputTable: 'jobs', next: 'audit' },
+        { key: 'audit', label: '审校', taskKey: 't_audit', views: ['jobs_v', 'notes_v'], outputTable: 'notes', next: 'revise', loop: { maxVisits: 4 }, branches: [{ when: 'verdict == "pass"', next: 'finish' }] },
+        { key: 'revise', label: '返修', taskKey: 't_revise', views: ['jobs_v'], outputTable: 'jobs', next: 'audit', loop: { maxVisits: 4 } },
+        { key: 'finish', label: '收尾', taskKey: 't_finish', views: ['jobs_v'], outputTable: 'jobs' },
+      ],
+    },
+  };
+}
+
+function parsePromptInputs(options) {
+  const m = String(options.prompt ?? '').match(/筛选）：(\[[^\n]*\])/);
+  return m ? JSON.parse(m[1]) : [];
+}
+
+test('resolveStageInputs 目标游标 pins：仅单目标输入优先沿用 pins，多值输入忽略 pins，失效 pin 回退正常', () => {
+  const board = { definition: { tables: [{ key: 't1', label: '目标表' }, { key: 't2', label: '他表' }] }, data: { t1: [{ _id: 'a' }, { _id: 'b' }, { _id: 'c' }], t2: [{ _id: 'x' }] } };
+  const template = { inputs: [
+    { key: 'single', label: '单目标', table: 't1', multiple: false, required: true },
+    { key: 'multi', label: '多参考', table: 't1', multiple: true, required: true },
+    { key: 'other', label: '他表单目标', table: 't2', multiple: false, required: false },
+  ] };
+  const r = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: { t1: ['b'] }, pins: { t1: ['c'] } });
+  assert.deepEqual(r.inputs.find(i => i.key === 'single').rowIds, ['c'], 'single-target input uses pin over selected and first row');
+  assert.deepEqual(r.inputs.find(i => i.key === 'multi').rowIds, ['b'], 'multiple input keeps selected behavior and ignores pin');
+  assert.equal(r.inputs.some(i => i.key === 'other'), false, 'table without pin keeps optional unselected behavior');
+  const rNoSel = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: {}, pins: { t1: ['b'] } });
+  assert.deepEqual(rNoSel.inputs.find(i => i.key === 'single').rowIds, ['b']);
+  const rStale = resolveStageInputs({ board, template, stage: { label: 'S' }, selected: {}, pins: { t1: ['gone-row'] } });
+  assert.deepEqual(rStale.inputs.find(i => i.key === 'single').rowIds, ['a'], 'deleted pin id is ignored and falls back to first row');
+});
+
+test('resolvePlaybookTransition 按 pin 行求值分支、支持 branch.table 指定表、运行时求值异常安全回退', () => {
+  const def = makeLoopDef();
+  def.playbook.stages[1].branches = [{ when: 'score >= 90 && div > 0', table: 'jobs', next: 'finish' }];
+  const validated = validateDefinition(def);
+  const board = { definition: validated, data: {
+    jobs: [{ _id: 'j1', code: 'J1', state: 'draft', score: 95, div: 1 }, { _id: 'j2', code: 'J2', state: 'draft', score: 40, div: 0 }],
+    notes: [],
+  } };
+  const stages = validated.playbook.stages;
+  const template = def.execution.tasks.find(tk => tk.key === 't_audit');
+  const auditStage = stages[1];
+  assert.equal(resolvePlaybookTransition({ board, stages, stage: auditStage, template, pins: { jobs: ['j1'] } }).nextKey, 'finish', 'pinned j1 satisfies branch -> finish');
+  assert.equal(resolvePlaybookTransition({ board, stages, stage: auditStage, template, pins: { jobs: ['j2'] } }).nextKey, 'revise', 'pinned j2 misses branch -> fallback revise (not fooled by j1=95 in table)');
+  assert.equal(resolvePlaybookTransition({ board, stages, stage: auditStage, template, pins: {} }).nextKey, 'finish', 'no pin falls back to stage single-target input row j1');
+  const def2 = makeLoopDef();
+  def2.playbook.stages[1].branches = [{ when: 'score / div > 1', table: 'jobs', next: 'finish' }];
+  const v2 = validateDefinition(def2);
+  const board2 = { definition: v2, data: board.data };
+  assert.equal(resolvePlaybookTransition({ board: board2, stages: v2.playbook.stages, stage: v2.playbook.stages[1], template, pins: { jobs: ['j2'] } }).nextKey, 'revise', 'DIV_ZERO during when evaluation never throws and falls back');
+});
+
+test('auto 非线性闭环：新建行 pin 传给下游单目标、按分支走 审→返修→审→通过 环路并在达标后收尾', async t => {
+  const callsLog = [];
+  let noteSeq = 0, reviseSeq = 0;
+  const runner = scriptRunner(async ({ call, options }) => {
+    const inputs = parsePromptInputs(options);
+    if (options.prompt.includes('GOAL_SEED')) {
+      callsLog.push('seed');
+      const st = await call('proposal_stage', { summary: '新建对象', operations: [{ op: 'create', table: 'jobs', fields: { code: 'J-NEW', state: 'draft', score: 10, div: 1 } }] });
+      assert.equal(st.ok, true, JSON.stringify(st));
+      return 'seed done';
+    }
+    if (options.prompt.includes('GOAL_AUDIT')) {
+      callsLog.push('audit');
+      const n = ++noteSeq;
+      const st = await call('proposal_stage', { summary: '审校记录' + n, operations: [{ op: 'create', table: 'notes', fields: { code: 'N-' + n, job_code: 'J-NEW', verdict: n >= 2 ? 'pass' : 'fail', round: n } }] });
+      assert.equal(st.ok, true, JSON.stringify(st));
+      return 'audit ' + n;
+    }
+    if (options.prompt.includes('GOAL_REVISE')) {
+      callsLog.push('revise');
+      const jid = inputs.find(i => i.key === 'target')?.rowIds[0];
+      assert.ok(jid, 'revise receives pinned target row id');
+      const seq = ++reviseSeq;
+      const st = await call('proposal_stage', { summary: '返修分数', operations: [{ op: 'update', table: 'jobs', id: jid, field: 'score', value: 20 + seq }] });
+      assert.equal(st.ok, true, JSON.stringify(st));
+      return 'revise done';
+    }
+    if (options.prompt.includes('GOAL_FINISH')) {
+      callsLog.push('finish');
+      const jid = inputs.find(i => i.key === 'target')?.rowIds[0];
+      assert.ok(jid, 'finish receives pinned target row id');
+      const st = await call('proposal_stage', { summary: '收尾定稿', operations: [{ op: 'update', table: 'jobs', id: jid, field: 'state', value: 'done' }] });
+      assert.equal(st.ok, true, JSON.stringify(st));
+      return 'finish done';
+    }
+    throw new Error('unexpected goal prompt');
+  });
+  const def = makeLoopDef();
+  const h = await createHostHarness(t, { definition: def, data: { jobs: [{ _id: 'j-old', code: 'J-OLD', state: 'done', score: 80, div: 1 }], notes: [] }, runTask: runner, playbook: { timer: false, pumpThrottleMs: 0 } });
+  const peer = new AbortController().signal;
+  await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'seed', mode: 'auto', consent: true, requestId: 'loop-e2e-1' }, peer);
+  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 12000, message: 'nonlinear loop finishes via pass branch' });
+  assert.equal(snap.error, null, JSON.stringify(snap.error));
+  assert.equal(snap.loopPause, null);
+  assert.deepEqual(callsLog, ['seed', 'audit', 'revise', 'audit', 'finish']);
+  assert.ok(snap.stages.every(s => s.state === 'done'), JSON.stringify(snap.stages.map(s => [s.key, s.state])));
+  const boardNow = await h.run({ action: 'get', id: h.board.id }, peer);
+  const jNew = boardNow.data.jobs.find(r => r.code === 'J-NEW');
+  assert.ok(jNew, 'new job row committed');
+  assert.equal(jNew.state, 'done');
+  assert.equal(jNew.score, 21, 'revise ran once on the new pinned job');
+  const oldRow = boardNow.data.jobs.find(r => r._id === 'j-old');
+  assert.equal(oldRow.score, 80, 'pre-existing first row j-old was never used as target');
+  const list = await h.run({ action: 'taskList', id: h.board.id }, peer);
+  for (const sum of list.tasks) {
+    if (sum.templateKey === 't_seed') continue;
+    const d = await h.run({ action: 'taskGet', id: h.board.id, taskId: sum.id }, peer);
+    const targetInp = d.task.inputs.find(i => i.key === 'target');
+    assert.deepEqual(targetInp?.rowIds, [jNew._id], 'stage ' + sum.templateKey + ' locked to pinned new job, not j-old');
+  }
+});
+
+test('auto 条件分支未命中持续回环到 loop.maxVisits 干净暂停，用户按 loopPause 目标再启可继续直至通过', async t => {
+  const callsLog = [];
+  let noteSeq = 0, reviseSeq = 0;
+  const runner = scriptRunner(async ({ call, options }) => {
+    const inputs = parsePromptInputs(options);
+    if (options.prompt.includes('GOAL_SEED')) {
+      callsLog.push('seed');
+      const st = await call('proposal_stage', { summary: '新建对象', operations: [{ op: 'create', table: 'jobs', fields: { code: 'J-NEW', state: 'draft', score: 10, div: 1 } }] });
+      assert.equal(st.ok, true);
+      return 'ok';
+    }
+    if (options.prompt.includes('GOAL_AUDIT')) {
+      callsLog.push('audit');
+      const n = ++noteSeq;
+      const st = await call('proposal_stage', { summary: '审校' + n, operations: [{ op: 'create', table: 'notes', fields: { code: 'N-' + n, job_code: 'J-NEW', verdict: 'fail', round: n } }] });
+      assert.equal(st.ok, true);
+      return 'ok';
+    }
+    if (options.prompt.includes('GOAL_REVISE')) {
+      callsLog.push('revise');
+      const jid = inputs.find(i => i.key === 'target')?.rowIds[0];
+      const seq = ++reviseSeq;
+      const st = await call('proposal_stage', { summary: '返修', operations: [{ op: 'update', table: 'jobs', id: jid, field: 'score', value: 50 + seq }] });
+      assert.equal(st.ok, true);
+      return 'ok';
+    }
+    if (options.prompt.includes('GOAL_FINISH')) {
+      callsLog.push('finish');
+      const jid = inputs.find(i => i.key === 'target')?.rowIds[0];
+      const st = await call('proposal_stage', { summary: '收尾', operations: [{ op: 'update', table: 'jobs', id: jid, field: 'state', value: 'done' }] });
+      assert.equal(st.ok, true);
+      return 'ok';
+    }
+    throw new Error('unexpected goal');
+  });
+  const def = makeLoopDef();
+  def.playbook.stages[1].loop = { maxVisits: 2 };
+  const h = await createHostHarness(t, { definition: def, data: { jobs: [], notes: [] }, runTask: runner, playbook: { timer: false, pumpThrottleMs: 0 } });
+  const peer = new AbortController().signal;
+  await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'seed', mode: 'auto', consent: true, requestId: 'lp-1' }, peer);
+  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 12000 });
+  assert.equal(snap.error, null, 'loop limit pause is not an error');
+  assert.equal(snap.mode, 'step');
+  assert.ok(snap.loopPause && snap.loopPause.attemptedStageKey === 'audit' && snap.loopPause.fromStageKey === 'revise' && snap.loopPause.visits === 2 && snap.loopPause.maxVisits === 2, JSON.stringify(snap.loopPause));
+  assert.deepEqual(callsLog, ['seed', 'audit', 'revise', 'audit', 'revise']);
+
+  // Resume auto from loopPause.attemptedStageKey like the panel's primary button does (loopVisits reset -> another bounded batch).
+  const rResume = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: snap.loopPause.attemptedStageKey, mode: 'auto', consent: true, requestId: 'lp-resume-auto' }, peer);
+  assert.equal(rResume.loopPause, null, 'resuming auto clears loopPause immediately');
+  const snap2 = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.loopPause !== null, { timeout: 12000, message: 'resumed loop pauses again at maxVisits cleanly' });
+  assert.equal(snap2.error, null);
+  assert.ok(snap2.loopPause && snap2.loopPause.visits >= 2);
+});
+
+test('手动步进 playbookDecide：continueNext:false 也更新 pins；continueNext:true 按分支目标而非数组下一项接力', async t => {
+  const def = makeLoopDef();
+  def.playbook.stages = [
+    { key: 's_seed', label: '新建', taskKey: 't_seed', views: ['jobs_v'], outputTable: 'jobs', next: 's_audit', branches: [{ when: 'state == "urgent"', next: 's_finish' }] },
+    { key: 's_audit', label: '审校', taskKey: 't_audit', views: ['jobs_v'], outputTable: 'notes' },
+    { key: 's_finish', label: '收尾', taskKey: 't_finish', views: ['jobs_v'], outputTable: 'jobs' },
+  ];
+  const runner = scriptRunner(async ({ call, options }) => {
+    if (options.prompt.includes('GOAL_SEED')) {
+      const st = await call('proposal_stage', { summary: '紧急新建', operations: [{ op: 'create', table: 'jobs', fields: { code: 'J-U', state: 'urgent', score: 5, div: 1 } }] });
+      assert.equal(st.ok, true);
+      return 'seed ok';
+    }
+    if (options.prompt.includes('GOAL_FINISH')) {
+      const jid = parsePromptInputs(options).find(i => i.key === 'target')?.rowIds[0];
+      const st = await call('proposal_stage', { summary: '直接收尾', operations: [{ op: 'update', table: 'jobs', id: jid, field: 'score', value: 99 }] });
+      assert.equal(st.ok, true);
+      return 'finish ok';
+    }
+    throw new Error('s_audit must NOT be started because branch routes to s_finish');
+  });
+  const h = await createHostHarness(t, { definition: def, data: { jobs: [{ _id: 'j-old', code: 'J-OLD', state: 'calm', score: 1, div: 1 }], notes: [] }, runTask: runner });
+  const peer = new AbortController().signal;
+  const r1 = await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 's_seed', mode: 'step', consent: true, requestId: 'md-1' }, peer);
+  assert.equal(r1.lastAction.outcome, 'started');
+  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages[0].state === 'needs_review', { timeout: 8000 });
+  const dec = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 's_seed', decision: 'approve', continueNext: true, requestId: 'md-d1' }, peer);
+  assert.equal(dec.lastAction.approvedCount, 1);
+  assert.equal(dec.lastAction.next?.stageKey, 's_finish', 'continueNext honors branch target s_finish over array next s_audit: ' + JSON.stringify(dec.lastAction));
+  assert.equal(dec.activeStageKey, 's_finish');
+  const list = await h.run({ action: 'taskList', id: h.board.id }, peer);
+  assert.equal(list.tasks.length, 2, 'only seed + branch target tasks exist, s_audit skipped');
+  const tFin = list.tasks.find(x => x.templateKey === 't_finish');
+  assert.ok(tFin, 't_finish task started');
+  const det = await h.run({ action: 'taskGet', id: h.board.id, taskId: tFin.id }, peer);
+  const boardNow = await h.run({ action: 'get', id: h.board.id }, peer);
+  const newJob = boardNow.data.jobs.find(r => r.code === 'J-U');
+  assert.deepEqual(det.task.inputs.find(i => i.key === 'target')?.rowIds, [newJob._id], 'branch target started with pinned newly created row id');
+
+  // continueNext:false approval also refreshes pins without starting next stage.
+  await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.stages.find(x => x.key === 's_finish').state === 'needs_review', { timeout: 8000 });
+  const decOnly = await h.run({ action: 'playbookDecide', id: h.board.id, stageKey: 's_finish', decision: 'approve', continueNext: false, requestId: 'md-d2' }, peer);
+  assert.equal(decOnly.lastAction.approvedCount, 1);
+  const list2 = await h.run({ action: 'taskList', id: h.board.id }, peer);
+  assert.equal(list2.tasks.length, 2, 'continueNext:false starts no further tasks');
+});
+
+test('loopVisitKey：按必填单目标输入的 pin 行区分目标签名，可选/多值输入不影响签名，无 pin 回退链级键', () => {
+  const template = { inputs: [
+    { key: 'target', table: 'jobs', multiple: false, required: true },
+    { key: 'optSingle', table: 'other', multiple: false, required: false },
+    { key: 'multi', table: 'refs', multiple: true, required: true },
+  ] };
+  const stage = { key: 'revise' };
+  assert.equal(loopVisitKey(template, stage, { jobs: ['j1'] }), 'revise@jobs:j1');
+  assert.notEqual(loopVisitKey(template, stage, { jobs: ['j1'] }), loopVisitKey(template, stage, { jobs: ['j2'] }));
+  assert.equal(loopVisitKey(template, stage, { jobs: ['j1'], other: ['x1'], refs: ['r1'] }), loopVisitKey(template, stage, { jobs: ['j1'], other: ['x2'], refs: ['r2'] }), 'optional single and multiple inputs do not fragment loop count');
+  assert.equal(loopVisitKey(template, stage, {}), 'revise@__chain__');
+});
+
+test('同一自动链游标切到新目标行后重新计算 loop.maxVisits（不为新目标误扣上一目标的返修次数）', async t => {
+  const callsLog = [];
+  const auditTargets = [];
+  let noteSeq = 0, auditSeq = 0;
+  const runner = scriptRunner(async ({ call, options }) => {
+    const inputs = parsePromptInputs(options);
+    const jid = inputs.find(i => i.key === 'target')?.rowIds[0];
+    if (options.prompt.includes('GOAL_AUDIT')) {
+      callsLog.push('audit');
+      auditTargets.push(jid);
+      const myA = ++auditSeq;
+      if (myA === 3) return 'new target first pass done with no proposal';
+      const n = ++noteSeq;
+      const st = await call('proposal_stage', { summary: '记录' + n, operations: [{ op: 'create', table: 'notes', fields: { code: 'N-' + n, job_code: 'J', verdict: 'fail', round: n } }] });
+      assert.equal(st.ok, true);
+      return 'audit';
+    }
+    if (options.prompt.includes('GOAL_REVISE')) {
+      callsLog.push('revise');
+      if (callsLog.filter(x => x === 'revise').length === 1) {
+        const st1 = await call('proposal_stage', { summary: '第一次改分', operations: [{ op: 'update', table: 'jobs', id: jid, field: 'score', value: 11 }] });
+        assert.equal(st1.ok, true, JSON.stringify(st1));
+        return 'r1';
+      }
+      const st2 = await call('proposal_stage', { summary: '产出新目标对象', operations: [{ op: 'create', table: 'jobs', fields: { code: 'J-SECOND', state: 'draft', score: 5, div: 1 } }] });
+      assert.equal(st2.ok, true, JSON.stringify(st2));
+      return 'r2 new target';
+    }
+    throw new Error('unexpected goal in visit-scope test');
+  });
+  const def = makeLoopDef();
+  def.playbook.stages = [
+    { key: 'a', label: '审A', taskKey: 't_audit', views: ['jobs_v'], outputTable: 'notes', next: 'b', loop: { maxVisits: 2 } },
+    { key: 'b', label: '改B', taskKey: 't_revise', views: ['jobs_v'], outputTable: 'jobs', next: 'a', loop: { maxVisits: 10 } },
+  ];
+  const h = await createHostHarness(t, { definition: def, data: { jobs: [{ _id: 'j1', code: 'J1', state: 'draft', score: 10, div: 1 }], notes: [] }, runTask: runner, playbook: { timer: false, pumpThrottleMs: 0 } });
+  const peer = new AbortController().signal;
+  await h.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: h.board.id, stageKey: 'a', mode: 'auto', selected: { jobs: ['j1'] }, consent: true, requestId: 'vs-1' }, peer);
+  const snap = await until(() => h.run({ action: 'playbookStatus', id: h.board.id }, peer), s => s.pipelineActive === false, { timeout: 12000 });
+  assert.equal(snap.error, null, JSON.stringify(snap.error));
+  assert.deepEqual(callsLog, ['audit', 'revise', 'audit', 'revise', 'audit'], 'a ran 3rd time on the new target pin instead of tripping maxVisits=2 from target j1');
+  const boardNow = await h.run({ action: 'get', id: h.board.id }, peer);
+  const jSecond = boardNow.data.jobs.find(r => r.code === 'J-SECOND');
+  assert.ok(jSecond);
+  assert.equal(auditTargets[0], 'j1');
+  assert.equal(auditTargets[1], 'j1');
+  assert.equal(auditTargets[2], jSecond._id, '3rd audit used the new pinned target row J-SECOND');
+});
+
+test('单轮总步数保险丝 maxStepsThisRun 独立生效：小步数上限触发 LOOP_GUARD 硬保护切回手动', async () => {
+  const def = makePbDef();
+  def.playbook.stages[0].next = 'report';
+  def.playbook.stages[1].next = 'plan';
+  const validatedDef = validateDefinition(def);
+  const board = { id: 'guard-b1', name: '保险丝台', revision: 2, archived: false, definition: validatedDef, data: makeData() };
+  let seq = 0;
+  const fakeTasks = new Map();
+  const tasksMock = {
+    actions: ['taskStart', 'taskDecide', 'taskCancel'],
+    async run(req) {
+      if (req.action === 'taskList') return { tasks: [...fakeTasks.values()].map(t => ({ ...t, pendingProposals: 0 })) };
+      if (req.action === 'taskStart') {
+        const id = 'gt-' + (++seq);
+        const t = { id, templateKey: req.templateKey, title: req.title, status: 'running', proposals: [], runs: [], updatedAt: seq, createdAt: seq };
+        fakeTasks.set(id, t);
+        return { task: { ...t } };
+      }
+      if (req.action === 'taskGet') {
+        const cur = fakeTasks.get(req.taskId);
+        const done = { ...cur, status: 'completed', proposals: [{ id: 'prop-' + cur.id, status: 'committed', baseRevision: 2, createdAt: cur.createdAt, operations: [{ op: 'create', table: 'reports', rowId: 'row-' + cur.id, fields: {} }] }], runs: [{ status: 'completed' }] };
+        fakeTasks.set(cur.id, done);
+        return { task: done, boardRevision: 2 };
+      }
+      if (req.action === 'taskCancel') return { ok: true };
+      throw new Error('unexpected tasks action ' + req.action);
+    },
+  };
+  const storeMock = { async run() { return board; } };
+  const access = { signal: new AbortController().signal, authorized: () => true };
+  const runner = createPlaybookRunner({ store: storeMock, tasks: tasksMock }, { timer: false, pumpThrottleMs: 0, maxStepsThisRun: 2 });
+  try {
+    await runner.run({ action: 'playbookRun', provider: 'fixture', model: 'model-a', id: board.id, stageKey: 'plan', mode: 'auto', consent: true, requestId: 'g-run' }, access);
+    for (let i = 0; i < 10; i++) await runner.tick(board.id, { force: true });
+    const s = await runner.run({ action: 'playbookStatus', id: board.id }, access);
+    assert.equal(s.pipelineActive, false);
+    assert.equal(s.mode, 'step');
+    assert.equal(s.error?.code, 'LOOP_GUARD', JSON.stringify({ error: s.error, loopPause: s.loopPause }));
+    assert.ok(fakeTasks.size <= 4, 'backstop halted before loopVisits default 3 cap: started ' + fakeTasks.size);
+  } finally {
+    runner.dispose();
+  }
 });
