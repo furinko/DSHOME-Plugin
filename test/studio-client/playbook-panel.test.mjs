@@ -125,8 +125,9 @@ test('Desk 首屏：阶段面板在画布前渲染、默认只显示本阶段核
       { key: 'v_refs', title: '参考视图', kind: 'table', table: 'refs' },
       { key: 'v_out', title: '产物视图', kind: 'table', table: 'outputs' },
       { key: 'v_items2', title: '目标卡片', kind: 'list', table: 'items' },
+      ...Array.from({ length: 6 }, (_, i) => ({ key: 'v_extra' + i, title: '补充视图' + i, kind: 'table', table: i % 2 === 0 ? 'items' : 'refs' })),
     ],
-    layout: { columns: 12, items: [{ view: 'v_items', span: 6 }, { view: 'v_refs', span: 6 }, { view: 'v_out', span: 6 }, { view: 'v_items2', span: 6 }] },
+    layout: { columns: 12, items: ['v_items', 'v_refs', 'v_out', 'v_items2', 'v_extra0', 'v_extra1', 'v_extra2', 'v_extra3', 'v_extra4', 'v_extra5'].map(view => ({ view, span: 6 })) },
     extensions: [{ key: 'execution', version: 1 }, { key: 'playbook', version: 1 }],
     execution: {
       roles: [{ key: 'r1', label: '角色', instructions: '执行', grants: { read: [{ table: 'items', fields: ['code', 'title'] }], propose: { create: [{ table: 'outputs', fields: ['code', 'body'] }] } } }],
@@ -175,7 +176,7 @@ test('Desk 首屏：阶段面板在画布前渲染、默认只显示本阶段核
   assert.ok(pIdx > 0 && cIdx > pIdx && mIdx > cIdx, 'PlaybookPanel renders before business canvas and meta panels');
 
   const cards = () => runtime.all(n => n.props?.className === 'wsv-card');
-  assert.equal(cards().length, 2, 'only focused stage views rendered by default, not all 4 views');
+  assert.equal(cards().length, 2, 'only focused stage views rendered by default, not all 10 views');
   assert.ok(cards().every(n => n.props['data-view'] === 'v_items' || n.props['data-view'] === 'v_refs'));
   assert.ok(runtime.find(n => n.props?.['data-stage-view-bar'] === 'true'), 'stage view bar shown instead of 35-item group nav');
   assert.equal(runtime.find(n => n.props?.['data-view-nav'] === 'true'), undefined, 'old table-group nav hidden during stage focus');
@@ -187,8 +188,9 @@ test('Desk 首屏：阶段面板在画布前渲染、默认只显示本阶段核
   await settleUntil(runtime, () => calls.some(c => c.action === 'playbookRun' && c.stageKey === 'st1' && c.mode === 'step'), 'empty state action starts stage task');
 
   runtime.click(runtime.find(n => n.props?.['data-playbook-view-toggle'] === 'true'));
-  await settleUntil(runtime, () => cards().length === 4, 'toggle to All views shows all 4 cards');
+  await settleUntil(runtime, () => cards().length === 10, 'toggle to All views resets stale first-group selection and shows all 10 cards');
   assert.ok(runtime.find(n => n.props?.['data-view-nav'] === 'true'), 'original group nav restored in All views mode');
+  assert.equal(runtime.find(n => n.props?.['data-view-group'] === 'all')?.props['aria-pressed'], true, 'All chip active after switching from stage focus');
 });
 
 test('抽屉 UI 收敛：两行顶栏（切换+新对话同行）、三审批按钮、合并待办面板、自动批横幅与零 input 红线', async t => {

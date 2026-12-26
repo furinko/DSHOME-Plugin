@@ -70,6 +70,12 @@ export function createStudioViews(React) {
     const [collapsedViews,setCollapsedViews] = useState({});
     const valid = !failure && !pending;
     useLayoutEffect(()=>{onValidityChange?.(valid);},[valid,onValidityChange]);
+    const stageFilterActive = Array.isArray(viewFilterKeys) && viewFilterKeys.length > 0;
+    const prevStageFilterActive = useRef(stageFilterActive);
+    useLayoutEffect(()=>{
+      if (prevStageFilterActive.current && !stageFilterActive) setGroupSel('all');
+      prevStageFilterActive.current = stageFilterActive;
+    },[stageFilterActive]);
     const disabled = readOnly || busy || !onAction;
     const rootProps={ref:root,className:'wsv-root','aria-busy':busy,'data-readonly':disabled};
     const styles=h('style',null,css);
