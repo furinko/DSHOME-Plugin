@@ -20,8 +20,14 @@ const desktopExe = process.env.SMOKE_DESKTOP_EXE || 'D:\\DeepSeekharness\\DeepSe
 const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
 const tasksFile = join(dshHome, 'storages', 'dshome_tasks.json');
 
-const provider = process.env.SMOKE_PROVIDER || 'kimi-coding';
-const model = process.env.SMOKE_MODEL || 'k3.2-flash';
+const envProvider = process.env.SMOKE_PROVIDER || '';
+const envModel = process.env.SMOKE_MODEL || '';
+if ((envProvider && !envModel) || (!envProvider && envModel)) {
+  console.error('SMOKE_PROVIDER and SMOKE_MODEL must be set together (or omit both to follow the Maker workbench model).');
+  process.exit(2);
+}
+let provider = '';
+let model = '';
 const installSpec = (process.env.SMOKE_INSTALL_SPEC || '').trim();
 const chainTimeoutMs = Number(process.env.SMOKE_TIMEOUT_MS || 900000);
 const restartTimeoutMs = Number(process.env.SMOKE_RESTART_TIMEOUT_MS || 300000);
@@ -157,6 +163,11 @@ async function taskListRpc(client, boardId) {
 async function taskGetRpc(client, boardId, taskId) {
   const r = await studioRpc(client, { action: 'taskGet', id: boardId, taskId });
   return r?.task ?? r?.studio?.task ?? null;
+}
+async function listCatalogModels(client) {
+  const raw = await rpcTypert(client, 'dshomePlatform/run', { request: { action: 'ai', request: { action: 'models' } } }, { timeoutMs: 60000 });
+  const v = unwrap(raw, 'ai models');
+  return v?.result?.models ?? v?.models ?? [];
 }
 
 async function connectDesktopPage(debugPort, { timeoutMs = 90000 } = {}) {
@@ -343,7 +354,7 @@ const workTmp = await mkdtemp(join(tmpdir(), 'whale-playbook-gate-'));
 const usedPorts = new Set();
 const checkpoints = {};
 const result = {
-  pass: false, provider, model, installSpec: installSpec || null, startedAt: new Date(tStart).toISOString(),
+  pass: false, provider, model, modelSource: null, installSpec: installSpec || null, startedAt: new Date(tStart).toISOString(),
   smokeBoardId: null, stage1: null, stage2: null, cleanup: {}, checks: {}, errors: [],
 };
 
@@ -422,6 +433,23 @@ try {
 
   baselineBoards = await snapshotAllBoards(first.client);
   await assertNoActiveTasksAnywhere();
+
+  const catalogModels = await listCatalogModels(first.client);
+  const modelSource = envProvider ? 'env-override' : 'maker-default-catalog-first';
+  const route = envProvider
+    ? { provider: envProvider, model: envModel }
+    : (catalogModels.length ? { provider: catalogModels[0].provider, model: catalogModels[0].model } : null);
+  if (!route) throw new Error('NO_MODEL: catalog returned no models for Maker default route.');
+  if (!catalogModels.some(m => m.provider === route.provider && m.model === route.model)) {
+    throw new Error(`Selected model is not in current catalog: ${route.provider}/${route.model}`);
+  }
+  await studioRpc(first.client, { action: 'preflight', provider: route.provider, model: route.model, withSource: false });
+  provider = route.provider;
+  model = route.model;
+  result.provider = provider;
+  result.model = model;
+  result.modelSource = modelSource;
+  console.log(`[gate] model route selected: ${provider}/${model} (${modelSource}, catalog size=${catalogModels.length})`);
 
   // Create isolated synthetic board with zero model calls.
   let job = await studioRpc(first.client, { action: 'manual', definition: def, data: { items: [], reviews: [] } });
