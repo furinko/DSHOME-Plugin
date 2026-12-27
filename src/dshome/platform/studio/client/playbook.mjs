@@ -1,16 +1,6 @@
-const uid = () => `pb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+import { normalizeSelected as normalizeStageSelected } from './selection.mjs';
 
-function normalizeStageSelected(selected) {
-  const out = {};
-  if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return out;
-  for (const [table, value] of Object.entries(selected)) {
-    if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(table) || ['__proto__', 'constructor', 'prototype'].includes(table)) continue;
-    const ids = Array.isArray(value) ? value : (typeof value === 'string' && value ? [value] : []);
-    const clean = ids.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256).slice(0, 16);
-    if (clean.length) out[table] = clean;
-  }
-  return out;
-}
+const uid = () => `pb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
 export function stageStateLabel(state, locale = 'zh') {
   const zh = { idle: '未开始', queued: '排队中', no_change: '无新提案', needs_input: '缺输入', needs_reconcile: '待对账', running: '运行中', needs_review: '待审批', done: '已完成', paused: '已暂停', error: '已停止' };

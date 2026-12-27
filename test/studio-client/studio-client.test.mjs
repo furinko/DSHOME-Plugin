@@ -139,6 +139,15 @@ test('embedded path is local; review and an explicit grant are separate from mod
   const noRoot = review({ ...form, root: '', prompt: '做一个录入表' }, t);
   assert.ok(!('root' in noRoot));
 });
+test('maker never folds multiple project locations into a single authorization', () => {
+  const windows = '从 E:\\Team\\Brief 读取需求 D:\\Archive\\Reports 为交付目录';
+  for (const text of [windows, '"D:\\Local"\n"E:\\Remote"', '材料 /home/team/work\n/opt/results']) {
+    assert.equal(suggestFolder(text), '');
+    assert.throws(() => review({ root: '', prompt: text, model }, x => x), /OtherPath/);
+  }
+  assert.throws(() => review({ root: windows.slice(2), prompt: '双目录', model }, x => x), /OtherPath/);
+});
+
 test('manual revisions never overwrite rows; compose keeps whole definitions unless subset selected', () => {
   const form = { ...draft, project: 'p' };
   assert.deepEqual(parse(request({ page: 'manual', form, board })), { action: 'manual', id: board.id, expectedRevision: board.revision, definition });

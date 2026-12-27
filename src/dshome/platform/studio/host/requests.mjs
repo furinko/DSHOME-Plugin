@@ -40,7 +40,11 @@ export const STUDIO_REQUESTS = Object.freeze({
   playbookDecide: 'id expectedRevision? stageKey? taskId? proposalId? proposalIds? decision feedback? continueNext? requestId selected?',
   playbookStop: 'id requestId focusStageKey? selected?',
   playbookAutoApprove: 'id enabled requestId focusStageKey? selected?',
-  assistantOpen: 'boardId sessionId? provider? model? context? cwd?',
+  assistantProjects: 'boardId',
+  assistantBindProject: 'boardId expectedRevision version scope roots goal consent',
+  assistantUnbindProject: 'boardId expectedRevision version projectId confirm',
+  assistantRunProject: 'boardId expectedRevision version projectId mode requestId context? consent',
+  assistantOpen: 'boardId sessionId? projectId? provider? model? context? cwd?',
   assistantSend: 'sessionId text provider? model? context? requestId?',
   assistantGet: 'sessionId',
   assistantStop: 'sessionId',
@@ -98,12 +102,12 @@ function reviewSelection({ taskId, proposalIds }) {
   for (const id of proposalIds) line(id, 256);
 }
 function revision(n) { check(Number.isSafeInteger(n) && n > 0); }
-function scenarioId(value) {
+function uuid(value) {
   check(typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value));
 }
 function scenario(input) {
   exact(input, 'id name baselineRevision deltas version');
-  scenarioId(input.id);
+  uuid(input.id);
   line(input.name, 64);
   revision(input.baselineRevision);
   check(Number.isSafeInteger(input.version) && input.version >= 0);
@@ -238,7 +242,7 @@ export function parse(input) {
     check(r.scenario.baselineRevision === r.expectedRevision, 'STALE');
   }
   if (r.action === 'deleteScenario') {
-    scenarioId(r.scenarioId);
+    uuid(r.scenarioId);
     revision(r.version);
   }
   if (r.action === 'archive') check(typeof r.value === 'boolean');
@@ -294,7 +298,28 @@ function parseAssistantRequest(r) {
   if ('cwd' in r) check(typeof r.cwd === 'string' && r.cwd.length > 0 && r.cwd.length <= 512 && ![...r.cwd].some(ch => ch.charCodeAt(0) < 32));
   if ('text' in r) check(typeof r.text === 'string' && r.text.trim().length > 0 && r.text.length <= 8000 && !r.text.includes('\0'));
   if ('context' in r) check(plain(r.context) && JSON.stringify(r.context).length <= 32768);
-  if ('mode' in r) check(['manual', 'data', 'all'].includes(r.mode));
+  if ('projectId' in r) {
+    uuid(r.projectId);
+    check(!('cwd' in r || 'sessionId' in r));
+  }
+  if ('version' in r) check(Number.isSafeInteger(r.version) && r.version >= 0);
+  if (r.action.includes('Project') || 'projectId' in r) line(r.boardId, 256);
+  if (r.action === 'assistantBindProject') {
+    if (r.scope !== null) {
+      exact(r.scope, 'table rowId');
+      line(r.scope.table, 48);
+      line(r.scope.rowId, 256);
+    }
+    check(Array.isArray(r.roots) && r.roots.length >= 1 && r.roots.length <= 6);
+    for (const root of r.roots) {
+      exact(root, 'label path');
+      line(root.label, 48);
+      line(root.path, 2048);
+    }
+    check(typeof r.goal === 'string' && r.goal.trim() && r.goal.length <= 2000 && !r.goal.includes('\0'));
+  }
+  if (r.action === 'assistantRunProject') check(['plan', 'execute', 'sync'].includes(r.mode));
+  else if ('mode' in r) check(['manual', 'data', 'all'].includes(r.mode));
   if ('decision' in r) check(['approve', 'reject'].includes(r.decision));
   if ('proposalId' in r) check(typeof r.proposalId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,124}$/.test(r.proposalId));
   if (r.action === 'assistantTaskDecide') {

@@ -9,6 +9,7 @@ import { caption, definitionChanges, measure } from './forms.mjs';
 import { createOperations, usageText, budgetText } from './operations.mjs';
 import { createTasks } from './tasks.mjs';
 import { createPlaybookPanel } from './playbook.mjs';
+import { createProjectPanel } from './projects.mjs';
 import { failureReason } from './locale.mjs';
 import { buildExecutionSummaryModel } from './execution-summary.mjs';
 
@@ -56,6 +57,7 @@ export function preview(React, ui, options = {}) {
   const Operations = createOperations(React, ui);
   const Tasks = createTasks(React, ui, { pollMs: options.taskPollMs });
   const PlaybookPanel = createPlaybookPanel(React, ui, { pollMs: options.playbookPollMs });
+  const ProjectPanel = createProjectPanel(React, ui, options);
   function UsagePanel({ t, job }) {
     if (!job?.usage && !job?.budget) return null;
     const lines = [];
@@ -203,7 +205,7 @@ export function preview(React, ui, options = {}) {
     return stack(
       h('div', { className: 'wsc-desk-hero', 'data-desk-hero': 'true' },
         h('div', { className: 'wsc-desk-titlebar' },
-          heading(board.name), note(`${board.project || t('Unbound')} · v${board.revision}`), box('grow'),
+          heading(board.name), note([board.project, `v${board.revision}`].filter(Boolean).join(' · ')), box('grow'),
           archived && btn(t('RestoreAction'), () => { if (session.checkLifecycle(board.id)) void session.restore(board.id); }, !!s.busy || !!s.pending || !!s.opConfirm, 'primary'),
           !archived && dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset), !!s.busy)),
         h('div', { className: 'wsc-desk-actions' },
@@ -223,6 +225,7 @@ export function preview(React, ui, options = {}) {
       archived && note(t('ArchivedReadOnly')),
       !archived && dirty && note(t('UnsavedHint')), !archived && !s.valid && note(t('Invalid')),
       scenarioBusy(s) && note(t('ScenarioBusy')),
+      h(ProjectPanel, { key: 'project-' + board.id, x, locked: opsLocked }),
       hasExecution && h(PlaybookPanel, { key: board.id, api: x.api, board, selected: s.ui?.selected ?? {}, locale: x.locale, dirty: dirty || !!s.busy || s.stale,
         onStageFocusChange: setStageViewFilter, runStageRef: stageRunRef,
         onBoardRevisionChange: rev => { if (!dirty && rev !== board.revision) tab.load(); } }),

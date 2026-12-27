@@ -17,7 +17,7 @@ export function authoring(React, ui) {
   }
   function project({ t, s, tab }) {
     if (s.board) return note(caption(s.board));
-    return field(t('Project'), stack(input(s.form.project, project => tab.amend({ project }), { maxLength: 256, placeholder: t('Unbound') }), note(t('Partition'))));
+    return field(t('Project'), stack(input(s.form.project, project => tab.amend({ project }), { maxLength: 256, placeholder: t('DefaultPartition') }), note(t('Partition'))));
   }
   function folder({ t, s, tab }, required) {
     return field(t(required ? 'RequiredSource' : 'Source'), input(s.form.root, root => tab.amend({ root, explicitRoot: true }),
@@ -62,7 +62,7 @@ export function authoring(React, ui) {
       const stage = s.readiness?.stage;
       const reason = stage ? `[${stage}] ${t(stage)}` : t('PreflightFailed');
       return box('form', box('hero', heading(t('Review')), h('b', null, t('PromptSent')), box('text', prompt),
-        note(`${t('Model')} · ${model} / ${provider}`), note(`${t('Project')} · ${s.board?.project || form.project.trim() || t('Unbound')}`),
+        note(`${t('Model')} · ${model} / ${provider}`), note(`${t('Project')} · ${s.board?.project || form.project.trim() || t('DefaultPartition')}`),
         root ? stack(h('strong', null, root), note(t('FolderScope'))) : h('strong', null, t('NoFiles')),
         s.board && note(t('ReviseScope')), note(t('Privacy')), note(t('Budget')), note(t('Lease')),
         box('card', row(btn(t('Preflight'), tab.preflight, !!s.busy), s.busy === 'preflight' && btn(t('Cancel'), tab.clearPreflight)),

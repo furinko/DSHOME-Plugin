@@ -3,6 +3,7 @@ import { digest, transaction } from './pages.mjs';
 import { check, editData, ensureBoard, guardJson, MIB, parseDraft, record, revisionOf, summary, validProject } from './model.mjs';
 import { refresh } from './refresh.mjs';
 import { scenarios } from './scenarios.mjs';
+import { projectDocument } from './projects.mjs';
 import { STUDIO_LIFECYCLE_ACTIONS } from './resolve.mjs';
 export { prepareRevision } from './model.mjs';
 
@@ -123,6 +124,13 @@ export function createStore(facility) {
   const guard = authorized => () => {
     try { return !life.signal.aborted && authorized() === true; } catch { return false; }
   };
+  function begin(authorized) {
+    const active = guard(authorized);
+    check(active(), '操作已取消或授权失效。', 'DENIED');
+    check(facility && typeof facility.open === 'function', '当前环境缺少工作台存储服务。', 'UNAVAILABLE');
+    if (!queues.has(facility)) queues.set(facility, { tail, lifecycle: new Map() });
+    return active;
+  }
   function enqueue(active, write, run) {
     const queue = queues.get(facility);
     const task = queue.tail.then(() => transaction(facility, active, run, { write }));
@@ -134,15 +142,28 @@ export function createStore(facility) {
   }
   return {
     signal: life.signal,
+    async projects(id, authorized, update, { summaryOnly = false } = {}) {
+      const active = begin(authorized);
+      check(update === undefined || typeof update === 'function');
+      return enqueue(active, !!update, async (entries, load, _publish, session) => {
+        if (update) check(!queues.get(facility).lifecycle.get(id)?.held, stale, 'STALE');
+        const latest = entries.findLast(entry => entry.id === id);
+        check(latest, absent, 'NOT_FOUND');
+        if (update) check(!latest.archived, archivedMessage, 'INVALID');
+        // The transaction always verifies the manifest. Decode the board only
+        // for binding checks, never for an empty lookup or a progress write.
+        const board = update && !summaryOnly ? load(latest) : summary(latest);
+        const document = await projectDocument(session, board, update);
+        if (!pending || update) observe(session);
+        return { board: !update && document.items.length && !summaryOnly ? load(latest) : board, document };
+      });
+    },
     async run(input, authorized = () => true, { beforeWrite, hasTaskLedger } = {}) {
-      const active = guard(authorized);
-      check(active(), '操作已取消或授权失效。', 'DENIED');
-      check(facility && typeof facility.open === 'function', '当前环境缺少工作台存储服务。', 'UNAVAILABLE');
+      const active = begin(authorized);
       guardJson(input, 40 * MIB);
       check(record(input) && (reads.includes(input.action) || writes.includes(input.action) || experiments.includes(input.action)));
       const request = structuredClone(input);
       const isWrite = writes.includes(request.action) || experimentWrites.includes(request.action);
-      if (!queues.has(facility)) queues.set(facility, { tail, lifecycle: new Map() });
       const { lifecycle } = queues.get(facility);
       const claim = {};
       function attempt(prepare, trackTasks = false) {

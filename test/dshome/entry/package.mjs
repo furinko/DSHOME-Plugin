@@ -23,7 +23,7 @@ const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
-assert.equal(pkg.version, '0.5.0-preview.33-whale.8');
+assert.equal(pkg.version, '0.5.0-preview.33-whale.9');
 assert.match(pkg.description, /Whale Workbench and Studio/);
 assert.deepEqual(pkg.dsh.client.inject, [
   '@deepseek-ai/dsh-api-gateway',

@@ -4,12 +4,15 @@ import { preview } from './preview.mjs';
 import { translator } from './locale.mjs';
 import { studioSession, isDirty } from './session.mjs';
 import { createAssistantDrawer } from './assistant.mjs';
+import { projectAt, projectSelection } from './selection.mjs';
 import { assistantText } from './assistant-locale.mjs';
 export { disposeStudio } from './session.mjs';
 export { studioZh, studioEn } from './locale.mjs';
 
 const names = { create: 'Create', upgrade: 'Upgrade', import: 'Import', manual: 'Blank', compose: 'Compose', desk: 'Loading' };
 const codeKeys = ['DISCONNECTED', 'STALE', 'NO_RECEIPT', 'Expired', 'UNSAVED', 'LOCKED'];
+const noTab = () => null;
+const noSubscription = () => () => {};
 const format = (template, values) => String(template).replace(/%([a-z]+)%/g, (match, key) => values[key] ?? match);
 function title(tab, t) {
   const { board, job, page } = tab.read();
@@ -22,6 +25,41 @@ export function createStudio(React, options = {}) {
   const { Job, Desk, History } = preview(React, ui, options);
   const components = { ...pages, desk: Desk, history: History };
   const AssistantDrawer = createAssistantDrawer(React, ui, { pollMs: options.assistantPollMs });
+  function AssistantDock({ tab, request, close, hostBridge, x }) {
+    const s = React.useSyncExternalStore(tab?.subscribe ?? noSubscription, tab?.read ?? noTab);
+    const [chat, setChat] = React.useState(null);
+    const projectTab = React.useRef(null);
+    const { api, locale, t, session } = x;
+    const board = s?.board;
+    const items = s?.projects?.items ?? [];
+    React.useLayoutEffect(() => {
+      if (items.length) projectTab.current = tab;
+      else if (projectTab.current !== tab) projectTab.current = null;
+    }, [tab, items.length]);
+    const table = items[0]?.scope?.table;
+    const target = React.useMemo(() => board && projectSelection(s, table), [board, s?.data, s?.ui, table]);
+    const match = target && projectAt(items, target.scope);
+    const project = match?.orphaned ? null : match;
+    const loading = tab?.id() && (!board || (s.page === 'desk' && !s.projects));
+    const hint = s?.projectReadError ? t('ProjectReadError') : loading ? t('Loading')
+      : items.length && !project ? t(target ? 'ProjectNoMatch' : 'ProjectNoRow')
+      : tab && projectTab.current === tab && !items.length ? t('ProjectDetached') : '';
+    const scope = JSON.stringify([tab?.key, project?.id, target?.scope]);
+    React.useLayoutEffect(() => { setChat(null); }, [scope]);
+    const ordinary = chat?.request === request && chat.scope === scope;
+    return h(AssistantDrawer, {
+      api, board, locale, hostBridge, open: x.active, onOpenChange: close,
+      selected: !ordinary && project ? target.selected : s?.ui?.selected,
+      project: !ordinary ? project : null, projectHint: !ordinary ? hint : '',
+      projectSessions: items.map(item => item.sessionId),
+      switchLabel: items.length || (hint && !ordinary && !loading) ? t(ordinary ? 'ProjectReturn' : 'ProjectOrdinary') : '',
+      onSwitch: () => setChat(ordinary ? null : { request, scope }),
+      onBoardCommitted: id => {
+        if (tab?.read().board?.id === id) void tab.reloadSaved();
+        void session.reload();
+      },
+    });
+  }
   function issue(e, t) {
     if (!e) return null;
     return h('div', { role: 'alert', className: 'wsc-alert' },
@@ -160,7 +198,7 @@ export function createStudio(React, options = {}) {
       const lifecycleLocked = locked || confirming(b.id);
       return h('div', { className: 'wsc-card wsc-item', key: b.id },
         btn(h(React.Fragment, null, h('b', null, b.name),
-          h('small', null, `${b.project || t('Unbound')} · v${b.revision}${archived ? ` · ${t('ArchivedLabel')}` : ''}`)),
+          h('small', null, [b.project, `v${b.revision}`, archived && t('ArchivedLabel')].filter(Boolean).join(' · '))),
           () => session.open('desk', { id: b.id }), false, 'cover',
           { 'aria-label': `${t(archived ? 'OpenArchived' : 'OpenWorkbench')} · ${b.name}` }),
         row(archived
@@ -240,17 +278,12 @@ export function createStudio(React, options = {}) {
     const t = translator(api, locale);
     const callback = React.useRef(onCatalog);
     const [dialog, setDialog] = React.useState(null);
-    const [assistantOpen, setAssistantOpen] = React.useState(false);
+    const [assistant, setAssistant] = React.useState({ open: false });
     const current = snap.tabs.find(tab => tab.key === snap.active);
-    const currentState = current ? current.read() : null;
-    const activeBoard = currentState?.board ?? null;
-    const onAssistantBoardCommitted = boardId => {
-      if (!current || !boardId) return;
-      const st = current.read();
-      if (st.board?.id === boardId && !isDirty(st) && !st.busy && !st.pending && current.load) {
-        void current.load();
-        void session.reload();
-      } else void session.reload();
+    const openAssistant = tab => {
+      if (tab.key !== session.read().active) session.select(tab);
+      // An earlier project action cannot reopen a drawer the user has since closed.
+      setAssistant(current => current === assistant ? { open: true } : current);
     };
     const boardId = current?.read().board?.id;
     const opened = JSON.stringify(snap.tabs.map(tab => tab.read().board?.id).filter(Boolean));
@@ -276,7 +309,7 @@ export function createStudio(React, options = {}) {
       setDialog(next);
     };
     const activeBoards = snap.boards.filter(b => b.archived !== true);
-    const x = { session, api, snap, boards: snap.boards, activeBoards, t, state, locale, active, flushLegacy, askLifecycle };
+    const x = { session, api, snap, boards: snap.boards, activeBoards, t, state, locale, active, flushLegacy, askLifecycle, openAssistant };
     const close = tab => {
       if (isDirty(tab.read())) { session.select(tab); tab.set({ guard: { label: 'Close', action: tab.close } }); }
       else tab.close();
@@ -294,18 +327,14 @@ export function createStudio(React, options = {}) {
             btn('×', () => close(tab), !!s.pending || !!s.busy || !!s.opConfirm || !!s.scenario?.pending, 'plain', { 'aria-label': `${t('Close')} · ${label}` }));
         }), btn('＋', () => session.open('create'), false, 'plain', { title: t('Create'), 'aria-label': t('Create') }),
         h('div', { className: 'wsc-grow' }),
-        btn(assistantText(api, locale, 'Title'), () => setAssistantOpen(v => !v), false, assistantOpen ? 'primary' : '',
-          { 'aria-label': assistantText(api, locale, 'ToggleAria'), 'aria-pressed': assistantOpen, 'aria-expanded': assistantOpen, 'data-assistant-toggle': 'true' })),
+        btn(assistantText(api, locale, 'Title'), () => setAssistant(v => ({ open: !v.open })), false, assistant.open ? 'primary' : '',
+          { 'aria-label': assistantText(api, locale, 'ToggleAria'), 'aria-pressed': assistant.open, 'aria-expanded': assistant.open, 'data-assistant-toggle': 'true' })),
       h('div', { className: 'wsc-mainrow' },
         h('div', { className: 'wsc-maincol' },
           h(Library, { x }),
           h('div', { className: 'wsc-panes', hidden: !current },
             ...snap.tabs.map(tab => h(Panel, { key: tab.key, shared: x, tab })))),
-        assistantOpen && h(AssistantDrawer, {
-          api, board: activeBoard, selected: currentState?.ui?.selected ?? {}, locale,
-          open: assistantOpen, onOpenChange: setAssistantOpen, onBoardCommitted: onAssistantBoardCommitted,
-          hostBridge,
-        })),
+        assistant.open && h(AssistantDock, { x, tab: current, request: assistant, close: () => setAssistant({ open: false }), hostBridge })),
       dialog && h(ConfirmDialog, { dialog, t, session, api, onClose: () => setDialog(null) }));
   };
 }

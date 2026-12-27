@@ -86,6 +86,17 @@ export const style = `
 .wsc-desk-hero{display:flex;flex-direction:column;gap:10px;padding:12px 16px;background:var(--ws-paper);border:1px solid var(--ws-line);border-radius:16px}
 .wsc-desk-titlebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .wsc-desk-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wsc-project{min-width:0;padding:6px 12px;border:1px solid var(--ws-line);border-radius:12px;background:var(--ws-paper);overflow-wrap:anywhere;container:project / inline-size}
+.wsc-project .wsc-btn{padding:4px 9px;min-height:30px;font-size:12px}
+.wsc-project-name{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46%}
+.wsc-project-brief{flex:1 1 140px;color:var(--ws-muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wsc-project .wsc-details{padding:7px 10px;border-radius:8px}
+@container project (max-width:520px){.wsc-project-brief{order:1;flex-basis:100%}}
+.wsc-project-body,.wsc-project-activity{display:flex;flex-direction:column;gap:8px;font-size:13px;min-width:0}
+.wsc-project>.wsc-project-body{padding:10px 0 6px;border-top:1px solid var(--ws-line);margin-top:5px}
+.wsc-project-root{display:grid;grid-template-columns:minmax(80px,1fr) minmax(120px,3fr) auto;align-items:end;gap:6px}
+.wsc-project-activity{padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
+.wsc-project :is(ol,ul){margin:4px 0;padding-inline-start:22px;max-height:14rem;overflow:auto}
 .wsc-more{position:relative}
 .wsc-more>summary{list-style:none;cursor:pointer;user-select:none}
 .wsc-more>summary::-webkit-details-marker{display:none}

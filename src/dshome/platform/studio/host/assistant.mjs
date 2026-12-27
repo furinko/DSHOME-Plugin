@@ -5,6 +5,9 @@ import { domainError, concealPaths, DOMAIN_CODES } from './assistant-core.mjs';
 import { needsReview, publicCard, releaseDesign, settleCard } from './assistant-cards.mjs';
 import { createAssistantState } from './assistant-state.mjs';
 import { buildAssistantTools } from './assistant-tools.mjs';
+import { createAssistantProjects, isProjectSession } from './assistant-projects.mjs';
+import { projectPrompt } from './project-context.mjs';
+import { activeRun } from './project-runs.mjs';
 import { createTaskLinkage } from './assistant-tasks.mjs';
 import { catalog } from '../../ai/llm.mjs';
 
@@ -39,7 +42,7 @@ function sanitizeContext(context) {
     const entries = [];
     for (const [table, ids] of Object.entries(selected)) {
       if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(table) || !Array.isArray(ids)) continue;
-      const clean = ids.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 128).slice(0, 16);
+      const clean = ids.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256).slice(0, 16);
       if (clean.length) entries.push([table, clean]);
       if (entries.length >= 16) break;
     }
@@ -98,7 +101,7 @@ export function buildAssistantSystemPrompt(session) {
   const recentCards = [...(session.cards?.values?.() ?? [])]
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, 6)
     .map(c => ({ cardId: c.cardId, kind: c.kind, title: c.title, status: c.status, baseRevision: c.baseRevision, resultRevision: c.resultRevision ?? null }));
-  const contextJson = JSON.stringify({
+  const shared = {
     boundBoard: boardInfo,
     boardDigest: digest ? {
       tableCount: digest.tableCount, viewCount: digest.viewCount,
@@ -106,16 +109,20 @@ export function buildAssistantSystemPrompt(session) {
     } : null,
     selectedRowsByTable: session.context?.selected ?? {},
     recentConfirmCards: recentCards,
+    approvalMode: session.taskLink?.approvalMode ?? 'manual',
+  };
+  const notes = (session.systemNotes ?? []).slice(-6);
+  if (session.project) return projectPrompt(session.project, shared, notes);
+  const contextJson = JSON.stringify({
+    ...shared,
     knownBoards: (session.knownBoards ?? []).slice(0, 20),
     workspaceCwd: session.sessionCwd ?? null,
     workspaceTitle: session.workspaceTitle ?? null,
     workspaceIsUserSpecified: Boolean(session.userSpecifiedCwd),
-    approvalMode: session.taskLink?.approvalMode ?? 'manual',
     trackedTasks: session.taskLink
       ? [...session.taskLink.watched.values()].sort((a, b) => b.addedAt - a.addedAt).slice(0, 8).map(w => ({ taskId: w.taskId, title: w.title, status: w.status, pendingProposals: w.pendingProposals ?? 0 }))
       : [],
   });
-  const notes = (session.systemNotes ?? []).slice(-6);
   return [
     '你是「鲸鱼助手」，是用户在「鲸鱼工作台」里的实时协作搭档，不是孤立的编程代理，也不是被动问答机器人。你与用户围绕同一张工作台一起工作：你运行在宿主持久化会话中（有自动压缩、文件与终端工具、技能与子代理），用户就在工作台主面板里看你的成果、审阅你的提案。',
     '协作认知与共同处境：把 boundBoard、boardDigest、selectedRowsByTable 当成你和用户共同看着的同一张台——里面实时记录了工作台名称、当前 revision、各表行数与关键字段、视图构成，以及用户此刻在界面上选中的行。回答与动手前先对齐这份共同上下文；若 boardDigest 显示版本已变或信息不够细，先调 wb_overview / wb_query_rows 核对最新表数据再下结论，绝不凭旧记忆编造表内事实。',
@@ -205,6 +212,12 @@ export function createAssistantManager(deps, options = {}) {
   const getSessionController = () => options.sessionController ?? deps.sessionController ?? safeGetService(hostCtx, 'sessionController');
   const getAgents = () => options.agents ?? deps.agents ?? safeGetService(hostCtx, 'agents');
 
+  const events = () => typeof hostCtx?.on === 'function' ? hostCtx : safeGetService(hostCtx, 'events');
+  const projects = createAssistantProjects({
+    store, now, sessions, alive: sessionAlive, owned: sessionOwned, archived: isHostSessionArchived, attach: openSession, close: closeSession,
+    get: name => name === 'agents' ? getAgents() : name === 'sessionController' ? getSessionController() : safeGetService(hostCtx, name),
+  });
+
   async function resolveTaskModelRoute(s, board, args = {}) {
     const hasP = Boolean(typeof args.provider === 'string' && args.provider.trim());
     const hasM = Boolean(typeof args.model === 'string' && args.model.trim());
@@ -231,13 +244,17 @@ export function createAssistantManager(deps, options = {}) {
     confirmCardById: confirmCard,
   }, options.taskPump ?? {});
 
-  function sessionAlive(s) {
+  function sessionAlive(s) { return !disposed && sessionOwned(s); }
+
+  function sessionOwned(s) {
     try {
-      return !disposed && !s.closed && (!s.owner || s.owner() === true) && !(s.peer?.aborted);
+      return !s.closed && (!s.owner || s.owner() === true) && !s.peer?.aborted;
     } catch { return false; }
   }
 
   async function wakeHostSession(s, bodyText, dedupeKey, hintSignal) {
+    // Applying a board proposal does not authorize another native project step.
+    if (s?.project) return { woken: false, reason: 'project' };
     try {
       if (disposed || !s || s.closed || !sessionAlive(s) || isHostSessionArchived(s.sessionId)) return { woken: false, reason: 'inactive' };
       const sc = getSessionController();
@@ -292,7 +309,8 @@ export function createAssistantManager(deps, options = {}) {
       context: { selected: { ...(s.context?.selected ?? {}) } },
       lastKnownBoard: s.lastKnownBoard ? { ...s.lastKnownBoard } : null,
       boardDigest: s.boardDigest ?? null,
-      turnNotice: s.persistenceNotice ?? s.turnNotice ?? null,
+      turnNotice: s.persistenceNotice ?? (s.projectError ? { kind: 'project', text: s.projectError } : s.turnNotice ?? null),
+      ...(s.project ? {projectId: s.project.id} : {}),
       workspaceTitle: s.workspaceTitle ?? null,
       workspaceCwd: s.sessionCwd ?? null,
       ...linkage.publicState(s),
@@ -344,7 +362,10 @@ export function createAssistantManager(deps, options = {}) {
   function ensurePromptSection(s) {
     const agents = getAgents();
     const agent = agents && typeof agents.get === 'function' ? agents.get(s.sessionId) : null;
-    if (agent?.ctx && s.sectionAgentCtx !== agent.ctx) attachPromptSection(s, agent.ctx);
+    if (agent?.ctx && s.sectionAgentCtx !== agent.ctx) {
+      attachPromptSection(s, agent.ctx);
+      if (s.project) projects.selectTools(s);
+    }
   }
 
   async function settleSessionCard(s, card, access, recover) {
@@ -375,8 +396,10 @@ export function createAssistantManager(deps, options = {}) {
   }
 
   function closeSession(s) {
+    if (s.closed) return;
     state.save(s);
     s.closed = true;
+    if (s.project) projects.stop(s);
     linkage.onClose(s);
     removePromptSection(s);
     if (s.removePeerListener) {
@@ -388,7 +411,7 @@ export function createAssistantManager(deps, options = {}) {
 
   function pruneSessions(sessionId) {
     const cutoff = now() - limits.sessionIdleMs;
-    const idle = [...sessions.values()].filter(s => !s.opening && ![...s.cards.values()].some(c => c.promise))
+    const idle = [...sessions.values()].filter(s => !s.opening && !s.savingProject && !(s.project && activeRun(s.project)) && ![...s.cards.values()].some(c => c.promise))
       .sort((a, b) => a.updatedAt - b.updatedAt);
     for (const s of idle) {
       if (s.updatedAt >= cutoff && (sessions.has(sessionId) || sessions.size < limits.maxSessions)) break;
@@ -432,6 +455,10 @@ export function createAssistantManager(deps, options = {}) {
       if (!s || s.opening || !sessionAlive(s)) {
         return JSON.stringify(toolFail('DENIED', '当前会话未绑定鲸鱼助手工作台上下文或绑定已失效。请在工作台的「鲸鱼助手」面板中打开对话后再调用 wb_* 工具。'));
       }
+      if (s.project) {
+        const reason = projects.guard({ name: meta.name, agent: getAgents()?.get?.(sid) }, s);
+        if (reason) return JSON.stringify(toolFail('DENIED', reason));
+      }
       if (exec?.signal?.aborted) return JSON.stringify(toolFail('CANCELLED', '本次工具调用已取消。'));
       s.updatedAt = now();
       try {
@@ -449,7 +476,11 @@ export function createAssistantManager(deps, options = {}) {
         }
         const runTool = s.toolMap.get(meta.name);
         const out = await runTool(args ?? {}, exec?.signal);
-        if (out?.ok && SESSION_WRITES.has(meta.name)) state.schedule(s);
+        if (out?.ok && SESSION_WRITES.has(meta.name)) {
+          state.schedule(s);
+          if (s.project && out.cardId) s.proposedTurn = activeRun(s.project)?.turn;
+          projects.cards(s);
+        }
         if (s.taskLink && s.taskLink.approvalMode !== 'manual') {
           void linkage.pumpSession(s, { force: true }).catch(() => {});
         }
@@ -463,6 +494,9 @@ export function createAssistantManager(deps, options = {}) {
 
   let hostHooksInstalled = false;
   const toolDisposers = [];
+  const missingProjectTools = new Set(['wb_overview', 'wb_query_rows', 'wb_propose_data_change']);
+  // Managed messages can survive a crash and arrive before a drawer reopens.
+  if (hostCtx?.on) toolDisposers.push(hostCtx.on('agent/pre-step', projects.preStep));
   let offSessionEvent = null;
   function installHostHooks() {
     if (hostHooksInstalled || disposed) return;
@@ -472,43 +506,51 @@ export function createAssistantManager(deps, options = {}) {
       for (const def of hostToolDefinitions) {
         try {
           const off = toolsService.register(def);
+          missingProjectTools.delete(def.name);
           if (typeof off === 'function') toolDisposers.push(off);
         } catch { /* continue registering remaining tools; registered ones are still tracked */ }
       }
     }
-    const eventsBus = safeGetService(hostCtx, 'events');
+    const eventsBus = events();
     if (eventsBus && typeof eventsBus.on === 'function') {
       const handler = (session, event) => {
-        if (event?.type === 'turn/end') {
-          const sid = session?.id ?? session?.header?.id;
-          const s = sid ? sessions.get(sid) : null;
-          if (s && sessionAlive(s)) {
-            const kind = event?.data?.reason?.kind ?? null;
-            if (kind === 'blocked' || kind === 'error' || kind === 'aborted') {
-              s.turnNotice = {
-                kind,
-                text: kind === 'blocked'
-                  ? '本轮消息未进入模型回复（被宿主前置门禁拦截，例如会话处于归档保护）。消息未生效，请点「新对话」换用正常会话重试。'
-                  : '本轮回复未正常完成。请先核对确认卡和工作台状态，再决定是否重试。',
-                at: now(),
-              };
-              s.updatedAt = now();
-            } else if (kind === 'completed' && s.turnNotice) {
-              s.turnNotice = null;
-            }
+        const s = sessions.get(session?.id ?? session?.header?.id);
+        if (!s || !event || !sessionAlive(s)) return;
+        if (s.project) projects.event(s, session, event);
+        if (s.closed) return;
+        if (event.type === 'turn/start') ensurePromptSection(s);
+        if (event.type === 'turn/end') {
+          const kind = event?.data?.reason?.kind ?? null;
+          if (kind === 'blocked' || kind === 'error' || kind === 'aborted') {
+            s.turnNotice = {
+              kind,
+              text: kind === 'blocked'
+                ? '本轮消息未进入模型回复（被宿主前置门禁拦截，例如会话处于归档保护）。消息未生效，请点「新对话」换用正常会话重试。'
+                : '本轮回复未正常完成。请先核对确认卡和工作台状态，再决定是否重试。',
+              at: now(),
+            };
+            s.updatedAt = now();
+          } else if (kind === 'completed' && s.turnNotice) {
+            s.turnNotice = null;
           }
-          return;
         }
-        if (event?.type !== 'turn/start') return;
-        const sid = session?.id ?? session?.header?.id;
-        const s = sid ? sessions.get(sid) : null;
-        if (s && sessionAlive(s)) ensurePromptSection(s);
       };
       try {
         const off = eventsBus.on('session/event', handler);
         if (typeof off === 'function') offSessionEvent = off;
       } catch { offSessionEvent = null; }
     }
+  }
+
+  let projectHooks = false;
+  function installProjectHooks() {
+    if (projectHooks) return;
+    const tools = safeGetService(hostCtx, 'tools');
+    if (!offSessionEvent || !tools?.guard || missingProjectTools.size) {
+      throw domainError('UNAVAILABLE', '工作台读写工具、原生工具门禁或会话事件服务不可用。');
+    }
+    toolDisposers.push(projects.subscribe(tools, events(), !!hostCtx?.on));
+    projectHooks = true;
   }
 
   async function confirmCard(s, cardId, access) {
@@ -523,6 +565,7 @@ export function createAssistantManager(deps, options = {}) {
       if (s.closed) return;
       const updated = await settleSessionCard(s, card, access, recover);
       if (s.closed) return;
+      projects.cards(s);
       await state.save(s);
       if (s.closed || s.cards.get(card.cardId) !== card) return;
       if (!updated) {
@@ -667,72 +710,72 @@ export function createAssistantManager(deps, options = {}) {
     }
   }
 
+  async function openSession(r, access, project, board) {
+    pruneSessions(r.sessionId);
+    const resumed = !!r.sessionId;
+    let s = sessions.get(r.sessionId);
+    if (resumed && isHostSessionArchived(r.sessionId)) throw domainError('NOT_FOUND', '该会话已归档，请新建会话或先取消归档。');
+    if (s) {
+      if (s.closed || s.peer !== (access.peer ?? null) || s.project?.id !== project?.id || (project && s.boardId !== r.boardId)) {
+        throw domainError('NOT_FOUND', '会话不存在或已失效，请重新打开助手会话。');
+      }
+      s.boardId = r.boardId ?? s.boardId;
+      if (r.context !== undefined) s.context = sanitizeContext(r.context);
+      s.updatedAt = now();
+    } else {
+      const created = resumed ? {sessionId: r.sessionId} : await createHostSession(r);
+      s = createSessionRecord({ sessionId: created.sessionId, boardId: r.boardId, context: r.context, peer: access.peer, owner: access.owner });
+      s.sessionCwd = created.cwd ?? null;
+      s.workspaceTitle = created.workspaceTitle ?? null;
+      s.workspaceSetupError = created.workspaceSetupError ?? null;
+      if (project) {
+        s.project = project;
+        s.sessionCwd = s.userSpecifiedCwd = project.roots[0].path;
+        s.workspaceTitle = project.roots[0].label;
+      }
+      sessions.set(s.sessionId, s);
+      s.opening = recoverSession(s, access);
+    }
+    if (project?.scope) s.context.selected[project.scope.table] = [project.scope.rowId];
+    if (!project && r.cwd?.trim()) s.sessionCwd = s.userSpecifiedCwd = r.cwd.trim();
+    if (r.provider && r.model) s.taskModelRoute = { provider: r.provider, model: r.model };
+    if (s.opening) {
+      await s.opening;
+      s.opening = null;
+      if (!sessionAlive(s)) {
+        closeSession(s);
+        throw domainError('DENIED');
+      }
+      if (s.persistedOnce) state.schedule(s);
+    }
+    if (project && !s.tracker) projects.observe(s);
+    linkage.register(s);
+    if (!s.removePeerListener && s.peer && typeof s.peer.addEventListener === 'function') {
+      const onAbort = () => closeSession(s);
+      s.peer.addEventListener('abort', onAbort, { once: true });
+      s.removePeerListener = () => s.peer.removeEventListener('abort', onAbort);
+    }
+    s.owner = access.owner ?? s.owner;
+    if (project) s.boardDigest = buildBoardDigest(board);
+    else await refreshBoardCache(s, access);
+    if (!sessionAlive(s) || !access.authorized()) throw domainError('DENIED');
+    ensurePromptSection(s);
+    if (!resumed) {
+      const sc = getSessionController();
+      if (sc && typeof sc.rename === 'function' && !s.sessionId.startsWith('whale-local-')) {
+        const title = `鲸鱼助手 · ${s.lastKnownBoard?.name ?? '工作台协作'}`.slice(0, 60);
+        try { await sc.rename({ sessionId: s.sessionId, title }); } catch {}
+      }
+    }
+    return snapshot(s, { opened: true, resumed });
+  }
+
   const actions = {
+    ...projects.actions,
     async assistantOpen(r, access) {
-      pruneSessions(r.sessionId);
-      const hadRecordBefore = typeof r.sessionId === 'string' && r.sessionId ? sessions.has(r.sessionId) : false;
-      let s, resumed = false;
-      if (typeof r.sessionId === 'string' && r.sessionId) {
-        if (isHostSessionArchived(r.sessionId)) throw domainError('NOT_FOUND', '该会话已归档，请新建会话或先取消归档。');
-        const existing = sessions.get(r.sessionId);
-        if (existing) {
-          if (existing.closed || existing.peer !== (access.peer ?? null)) throw domainError('NOT_FOUND', '会话不存在或已失效，请重新打开助手会话。');
-          s = existing;
-          resumed = true;
-          s.boardId = typeof r.boardId === 'string' ? r.boardId : s.boardId;
-          if (r.context !== undefined) s.context = sanitizeContext(r.context);
-          s.updatedAt = now();
-        } else {
-          s = createSessionRecord({
-            sessionId: r.sessionId, boardId: r.boardId, context: r.context,
-            peer: access.peer, owner: access.owner,
-          });
-          sessions.set(s.sessionId, s);
-          resumed = true;
-        }
-      } else {
-        const createdHost = await createHostSession(r);
-        s = createSessionRecord({
-          sessionId: createdHost.sessionId, boardId: r.boardId, context: r.context,
-          peer: access.peer, owner: access.owner,
-        });
-        s.sessionCwd = createdHost.cwd ?? null;
-        s.workspaceTitle = createdHost.workspaceTitle ?? null;
-        s.workspaceSetupError = createdHost.workspaceSetupError ?? null;
-        sessions.set(s.sessionId, s);
-      }
-      if (typeof r.cwd === 'string' && r.cwd.trim()) {
-        s.sessionCwd = r.cwd.trim();
-        s.userSpecifiedCwd = r.cwd.trim();
-      }
-      if (typeof r.provider === 'string' && r.provider && typeof r.model === 'string' && r.model) s.taskModelRoute = { provider: r.provider, model: r.model };
-      if (!hadRecordBefore) s.opening = recoverSession(s, access);
-      if (s.opening) {
-        await s.opening;
-        s.opening = null;
-        if (!sessionAlive(s)) {
-          if (!s.closed) closeSession(s);
-          throw domainError('DENIED');
-        }
-        if (s.persistedOnce) state.schedule(s);
-      }
-      linkage.register(s);
-      if (!s.removePeerListener && s.peer && typeof s.peer.addEventListener === 'function') {
-        const onAbort = () => closeSession(s);
-        s.peer.addEventListener('abort', onAbort, { once: true });
-        s.removePeerListener = () => s.peer.removeEventListener('abort', onAbort);
-      }
-      s.owner = access.owner ?? s.owner;
-      await refreshBoardCache(s, access);
-      ensurePromptSection(s);
-      if (!resumed) {
-        const sc = getSessionController();
-        if (sc && typeof sc.rename === 'function' && !s.sessionId.startsWith('whale-local-')) {
-          const title = `鲸鱼助手 · ${s.lastKnownBoard?.name ?? '工作台协作'}`.slice(0, 60);
-          try { await sc.rename({ sessionId: s.sessionId, title }); } catch {}
-        }
-      }
-      return snapshot(s, { opened: true, resumed });
+      if (r.projectId) return projects.open(r, access);
+      if (isProjectSession(r.sessionId)) throw domainError('DENIED', '请从对应的项目打开会话。');
+      return openSession(r, access);
     },
 
     async assistantGet(r, access) {
@@ -753,7 +796,11 @@ export function createAssistantManager(deps, options = {}) {
     async assistantSend(r, access) {
       const s = ownedSession(r.sessionId, access);
       const text = cleanUserText(r.text, limits.maxMessageChars);
-      if (r.context !== undefined) s.context = sanitizeContext(r.context);
+      if (r.context !== undefined) {
+        s.context = sanitizeContext(r.context);
+        const scope = s.project?.scope;
+        if (scope) s.context.selected[scope.table] = [scope.rowId];
+      }
       s.updatedAt = now();
       ensurePromptSection(s);
       const sc = getSessionController();
@@ -801,6 +848,7 @@ export function createAssistantManager(deps, options = {}) {
           `已取消应用：「${card.title}」未写入。`,
           false,
         );
+        projects.cards(s);
         await state.save(s);
         if (s.closed || s.cards.get(r.cardId) !== card) return snapshot(s);
         await wakeHostSession(s, `用户选择暂不应用确认卡「${card.title}」，未修改任何工作台内容。除非用户再次明确要求，不要重复生成相同修改；请简短确认后停下等待用户的新指示。`, `card-dismiss:${card.cardId}`, access?.signal);
@@ -814,6 +862,7 @@ export function createAssistantManager(deps, options = {}) {
       if ([...s.cards.values()].some(c => c.status === 'committing')) throw domainError('INVALID', '有确认卡仍在处理，请稍后再重置。');
       const unresolved = [...s.cards.values()].filter(c => c.status === 'uncertain').length;
       s.cards = new Map();
+      projects.cards(s);
       s.drafts = new Map();
       s.designDrafts = new Map();
       s.items = [];
@@ -871,10 +920,14 @@ export function createAssistantManager(deps, options = {}) {
       if (disposed || !access || typeof access.authorized !== 'function' || access.authorized() !== true) {
         throw domainError('DENIED');
       }
-      if (typeof request.action === 'string' && request.action.startsWith('assistant')) installHostHooks();
+      if (!['assistantProjects', 'assistantBindProject', 'assistantUnbindProject'].includes(request.action)) installHostHooks();
+      if (request.projectId && ['assistantOpen', 'assistantRunProject'].includes(request.action)) installProjectHooks();
       const fn = actions[request.action];
       if (!fn) throw domainError('INVALID', '未知助手操作。');
       return fn(request, access);
+    },
+    stopBoard(id) {
+      for (const s of sessions.values()) if (s.project && s.boardId === id) closeSession(s);
     },
     revoke(peer) {
       for (const s of [...sessions.values()]) if (s.peer === peer) closeSession(s);
@@ -882,6 +935,10 @@ export function createAssistantManager(deps, options = {}) {
     async dispose() {
       if (disposed) return;
       disposed = true;
+      // Stop accepting events, then drain observations made under a still-live
+      // owner grant before closing sessions and the underlying project store.
+      const pending = [...sessions.values()].map(s => s.savingProject).filter(Boolean);
+      if (pending.length) await Promise.all(pending);
       for (const s of [...sessions.values()]) closeSession(s);
       linkage.dispose();
       await state.drain();
@@ -898,7 +955,7 @@ export function createAssistantManager(deps, options = {}) {
       const label = `已批准落表 ${count} 项受控任务提案${brief}${revText}`;
       let notified = 0;
       for (const s of [...sessions.values()]) {
-        if (!sessionAlive(s) || isHostSessionArchived(s.sessionId)) continue;
+        if (s.project || !sessionAlive(s) || isHostSessionArchived(s.sessionId)) continue;
         const linked = s.boardId === boardId || (s.taskLink && [...s.taskLink.watched.values()].some(w => w.boardId === boardId));
         if (!linked) continue;
         try { await linkage.pumpSession(s, { force: true }); } catch {}

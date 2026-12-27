@@ -1,6 +1,8 @@
 // An extracted folder is only a suggestion. Preparation is local; only a later
 // click on the review card can turn the displayed scope into a start request.
+const multipleFolders = text => (text.match(/[a-z]:[\\/]|(?:^|[\s“‘"'\x60：])\/(?!\/)[^\s/]/giu)?.length ?? 0) > 1;
 export function suggestFolder(text) {
+  if (multipleFolders(text)) return '';
   const candidate = text.match(/(?:[a-z]:[\\/]|(?:^|[\s“‘"'`：])\/(?!\/))[^\r\n"'“”‘’`<>|，。！？；、]*/iu)?.[0];
   return (candidate || '').replace(/^[“‘"'`：]/u, '').trim().replace(/[,;.!?]+$/u, '');
 }
@@ -8,6 +10,7 @@ const unquote = s => s.trim().replace(/^[“"'`]|[”"'`]$/gu, '').trim();
 export function review(form, t) {
   const root = unquote(form.root);
   let prompt = form.prompt.trim();
+  if (multipleFolders(root)) throw Error(t('OtherPath'));
   if (root) {
     if (!/^(?:[a-z]:[\\/]|\/(?!\/)).+/iu.test(root) || root.length > 2048 || /[\u0000-\u001f]/u.test(root)) throw Error(t('BadRoot'));
     const pattern = root.replace(/[\\/]+$/u, '').split(/[\\/]+/u).map(fragment => fragment.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('[\\\\/]+');

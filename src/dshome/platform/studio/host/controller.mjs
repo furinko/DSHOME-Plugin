@@ -12,7 +12,8 @@ import { createModelBudget } from '../engine/budget.mjs';
 
 const busyMessage = '该工作台有进行中的制作草案，请先停止或确认后再归档/删除。';
 const admissions = new Set(['playbookRun', 'playbookDecide', 'playbookAutoApprove', 'triggerArm',
-  'operationStart', 'operationBatch', 'taskStart', 'taskResume', 'taskEnable']);
+  'operationStart', 'operationBatch', 'taskStart', 'taskResume', 'taskEnable',
+  'assistantBindProject', 'assistantRunProject', 'assistantUnbindProject']);
 
 function createTaskCommitHub(notifyCommitted, debounceMs = 200) {
   const pending = new Map();
@@ -131,6 +132,7 @@ export function createController(ports, options) {
           if (r.value === false) return;
           stopping = true;
           gateFor(r.id).controller.abort();
+          assistant.stopBoard?.(r.id);
           await tasks?.stopBoard(r.id);
         };
         try {
@@ -178,10 +180,10 @@ export function createController(ports, options) {
       }
       check(authorized(), 'DENIED');
       const r = parse(request);
-      if (admissions.has(r.action) && r.enabled !== false) {
+      if ((admissions.has(r.action) || (r.action === 'assistantOpen' && r.projectId)) && r.enabled !== false) {
         // Invalidate commands still awaiting a read or model authorization.
         // The kernel revokes established playbook grants in every overlapping Host.
-        gate = gateFor(r.id);
+        gate = gateFor(r.id ?? r.boardId);
         gate.users++;
         check(!gate.controller.signal.aborted, 'INVALID', '工作台正在归档或清理。');
         signal = AbortSignal.any([signal, gate.controller.signal]);
@@ -212,7 +214,8 @@ export function createController(ports, options) {
       playbook.dispose();
       life.abort();
       ops.dispose();
-      shutdown = Promise.all([jobs.dispose(), store.close(), stopTasks, assistant.dispose()]).then(() => { budget.dispose(); });
+      const close = Promise.resolve(assistant.dispose()).finally(() => store.close());
+      shutdown = Promise.all([jobs.dispose(), close, stopTasks]).then(() => { budget.dispose(); });
     }
     return shutdown;
   }

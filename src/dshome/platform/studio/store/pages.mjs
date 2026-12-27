@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { sameData } from '../../core/data.mjs';
 import { check, ensureBoard, guardJson, MIB, problem, summary, boardLimit } from './model.mjs';
 import { scenarioSpec } from './scenarios.mjs';
+import { projectSpec } from './projects.mjs';
 
 // The DSH JSON backend treats unreadable per-record documents as absent. Keep
 // authoritative manifests in a separate, strict single unit; never interpret
@@ -137,7 +138,7 @@ function verify(head, chunks) {
 // exactly the new, unreferenced keys, making even an interrupted batch safe to reap.
 export async function transaction(facility, authorized, run, options = {}) {
   const write = options.write === true;
-  let index, pages, auxiliary, result, error, publishing = false, scenarioWrite = false, head;
+  let index, pages, auxiliary, result, error, publishing = false, writeLabel, head;
   const auth = () => check(authorized() === true, '操作已取消或授权失效。', 'DENIED');
   try {
     auth();
@@ -160,21 +161,22 @@ export async function transaction(facility, authorized, run, options = {}) {
       requireIntact(keys.every(id => chunks.get(id) === undefined));
     }
 
-    // Scenario documents live in a separate optional domain. Its failure must
-    // not block unrelated writes: return the markers that still need cleanup
-    // so the manifest keeps them without making live work fail forever.
-    async function sweepScenarios(garbage) {
-      const scenes = [...new Set(garbage?.scenarios ?? [])];
-      if (!scenes.length) return [];
-      try {
-        auth();
-        const experiments = await session.open(scenarioSpec, 'experiments');
-        const existing = scenes.filter(id => experiments.get(id) !== undefined);
-        if (existing.length) await experiments.deleteMany(existing);
-        return existing.filter(id => experiments.get(id) !== undefined);
-      } catch {
-        return scenes;
+    // Keep the v1 list of board IDs until both auxiliary domains confirm removal.
+    async function sweepDocuments(garbage) {
+      const ids = [...new Set(garbage?.scenarios ?? [])];
+      if (!ids.length) return [];
+      const pending = new Set();
+      for (const [spec, name] of [[scenarioSpec, 'experiments'], [projectSpec, 'projects']]) {
+        try {
+          const docs = await session.open(spec, name);
+          const existing = ids.filter(id => docs.get(id) !== undefined);
+          if (existing.length) await docs.deleteMany(existing);
+          for (const id of existing) if (docs.get(id) !== undefined) pending.add(id);
+        } catch {
+          for (const id of ids) pending.add(id);
+        }
       }
+      return [...pending];
     }
 
     async function commitHead(next) {
@@ -191,14 +193,14 @@ export async function transaction(facility, authorized, run, options = {}) {
       if (!hasGarbage && pending.length === 0) return;
       publishing = true;
       await sweepChunks(head);
-      const remainingScenarios = await sweepScenarios(garbage);
+      const remaining = await sweepDocuments(garbage);
       const changed = pending.length > 0 || (garbage?.entries?.length ?? 0) > 0 ||
-        remainingScenarios.length !== (garbage?.scenarios?.length ?? 0);
+        remaining.length !== (garbage?.scenarios?.length ?? 0);
       if (changed) {
         auth();
         const next = { entries: head.entries, pending: [] };
         if (head.purges?.length) next.purges = head.purges;
-        if (remainingScenarios.length) next.garbage = { entries: [], scenarios: remainingScenarios };
+        if (remaining.length) next.garbage = { entries: [], scenarios: remaining };
         check(headSchema.safeParse(next).success, '工作台清单损坏。', 'UNAVAILABLE');
         await commitHead(next);
       }
@@ -208,7 +210,7 @@ export async function transaction(facility, authorized, run, options = {}) {
     async function publish(board, requestId, signature) {
       const { refs, blocks } = encode(board);
       const entry = { ...summary(board), requestId, digest: signature, refs };
-      // Recovery may leave scenario cleanup markers. Carry them through every step.
+      // Recovery may leave document cleanup markers. Carry them through every step.
       requireIntact(!head.pending?.length && !head.garbage?.entries.length);
       const next = { ...head, entries: [...head.entries, entry], pending: [] };
       check(headSchema.safeParse(next).success, '工作台历史版本或分块数量超限。', 'CAPACITY');
@@ -272,11 +274,8 @@ export async function transaction(facility, authorized, run, options = {}) {
       guardJson(next, 8 * MIB);
       await commitHead(next);
       await sweepChunks(head);
-      const remainingScenarios = await sweepScenarios(garbage);
-      // The logical delete is already published. Failing to clean the optional
-      // scenario domain leaves its marker in garbage and surfaces UNCERTAIN;
-      // retries (or any later write) finish it without reviving this board.
-      if (remainingScenarios.length) throw Error('scenario cleanup pending');
+      // Logical deletion is durable. A subsequent write can retry physical cleanup.
+      if ((await sweepDocuments(garbage)).length) throw Error('document cleanup pending');
       auth();
       const cleared = { entries: remaining, pending: [] };
       if (purges.length) cleared.purges = purges;
@@ -298,10 +297,10 @@ export async function transaction(facility, authorized, run, options = {}) {
         auth();
         return auxiliary.table(name);
       },
-      async commit(target, key, value) {
+      async commit(target, key, value, label = '试算情景') {
         auth();
         publishing = true;
-        scenarioWrite = target !== table;
+        writeLabel = target !== table && label;
         await putVerified(target, key, value);
       },
       purges: () => head.purges ?? [],
@@ -329,7 +328,7 @@ export async function transaction(facility, authorized, run, options = {}) {
     try { await pages?.close(); } catch (e) { error ??= e; }
     try { await index?.close(); } catch (e) { error ??= e; }
   }
-  if (publishing && (error || !authorized())) throw problem('UNCERTAIN', scenarioWrite ? '保存结果不明，请重新读取试算情景。' : '保存结果不明，请先查询操作回执。');
+  if (publishing && (error || !authorized())) throw problem('UNCERTAIN', writeLabel ? `保存结果不明，请重新读取${writeLabel}。` : '保存结果不明，请先查询操作回执。');
   if (error?.publicMessage) throw error;
   if (error) throw problem('UNAVAILABLE', '工作台存储不可用，未确认新版本。');
   auth();

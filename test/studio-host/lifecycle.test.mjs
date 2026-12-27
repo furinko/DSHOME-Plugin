@@ -106,7 +106,7 @@ test('every public Studio request has a transport policy for lost responses', ()
   const reads = [
     'list', 'get', 'history', 'receipt', 'scenarios', 'export', 'preflight', 'poll',
     'operationPoll', 'operationList', 'triggerStatus', 'taskList', 'taskGet', 'taskDraft',
-    'playbookStatus', 'assistantGet', 'assistantCardDetail',
+    'playbookStatus', 'assistantProjects', 'assistantGet', 'assistantCardDetail',
   ];
   const transient = [
     'manual', 'import', 'upgrade', 'compose', 'start', 'refresh', 'revise', 'inspectBinding',

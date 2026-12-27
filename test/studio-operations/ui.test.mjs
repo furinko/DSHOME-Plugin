@@ -99,6 +99,7 @@ function createRuntime() {
     change(node, checked) { node.props.onChange({ target: { checked } }); },
     choose(node, value) { node.props.onChange({ target: { value } }); },
     text: () => textOf(rendered),
+    deskTitle: () => textOf(elements().find(node => node.props.className === 'wsc-desk-titlebar')),
   };
 }
 
@@ -247,7 +248,7 @@ test('declared view operation exposes disclosure, model choice, consent, status,
   assert.match(confirmCall.requestId, /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/);
   text = runtime.text();
   assert.match(text, /已确认写回/);
-  assert.match(text, / · v2/);
+  assert.equal(runtime.deskTitle(), board.name + 'v2');
   assert.equal(runtime.button('确认写回'), undefined);
 
   // Discard works for a fresh proposal in a separate request handler.
@@ -377,7 +378,7 @@ test('UNCERTAIN confirmation retries with the original requestId and resolves th
   assert.equal(confirmCalls[1].requestId, confirmCalls[0].requestId);
   assert.equal(confirmCalls[1].expectedRevision, 1);
   assert.match(runtime.text(), /已确认写回/);
-  assert.match(runtime.text(), / · v2/);
+  assert.equal(runtime.deskTitle(), board.name + 'v2');
   assert.equal(runtime.button('确认写回'), undefined);
 });
 

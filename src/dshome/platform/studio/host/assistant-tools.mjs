@@ -4,6 +4,7 @@ import { validateDefinition, evaluate, ENGINE_GUIDE, CAPABILITIES } from '../eng
 import { revisionOf } from '../store/model.mjs';
 import { patch } from '../maker/contract.mjs';
 import { cardAutoEligible, dataPreview, definitionChanges, designPreview, requireReview, textOf } from './assistant-cards.mjs';
+import { projectScope, projectRows, projectChanges } from './project-context.mjs';
 import { domainError } from './assistant-core.mjs';
 import { requireSessionSpace } from './assistant-state.mjs';
 
@@ -41,6 +42,10 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
     const id = boardIdArg ?? session.boardId;
     if (!id || typeof id !== 'string') throw domainError('INVALID', '未指定目标工作台 boardId，请指定一个已存在工作台的 id，或先在工作台中打开它。');
     const board = await store.run({ action: 'get', id }, access.authorized);
+    if (session.project) {
+      if (board.archived) throw domainError('STALE', '工作台已归档。');
+      projectScope(board, session.project.scope);
+    }
     session.lastKnownBoard = { id: board.id, name: board.name, revision: board.revision, archived: board.archived === true };
     return board;
   }
@@ -199,7 +204,8 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
         if (w.op === 'in' && !Array.isArray(w.value)) return toolFail('INVALID', `where 字段 ${w.field} 的 in 需要数组 value`);
       }
       const ev = evaluate(board.definition, board.data);
-      const allRows = (ev.rows[args.table] ?? []).filter(row => where.every(w => {
+      const scope = projectRows(board, session.project?.scope)(args.table);
+      const allRows = (ev.rows[args.table] ?? []).filter(row => (!scope || scope.contains(row)) && where.every(w => {
         const v = row[w.field];
         if (w.op === 'eq') return v === w.value;
         if (w.op === 'in') return w.value.some(item => item === v);
@@ -398,6 +404,8 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       if (!summary || summary.length > 300) return toolFail('INVALID', 'summary 须为 1–300 字的变更说明。');
       if (!Array.isArray(args.actions) || !args.actions.length || args.actions.length > 64) return toolFail('LIMIT', 'actions 须为 1–64 项。');
 
+      const verify = session.project && projectChanges(board, session.project, summary);
+      let shared = false;
       let manualOnly = false;
       function resolveValue(value) {
         if (isDraftRef(value)) {
@@ -418,6 +426,10 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
 
       const tableMap = new Map(board.definition.tables.map(t => [t.key, t]));
       const batch = [];
+      function append(op) {
+        if (verify && !verify(op)) shared = true;
+        batch.push(op);
+      }
       try {
         for (const [i, raw] of args.actions.entries()) {
           const at = `actions[${i}]`;
@@ -435,17 +447,17 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
               if (field.formula || field.readonly) throw domainError('READONLY', `${at}.values.${fk} 公式或只读字段不可写入`);
               values[fk] = resolveValue(fv);
             }
+            const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id : `r_${randomId().replace(/[^A-Za-z0-9]/g, '').slice(0, 20)}`;
+            append({ type: 'add', table: table.key, id, values });
             if (table.primary && !own(values, table.primary)) {
               const pf = table.fields.find(f => f.key === table.primary);
               if (pf && pf.default === undefined) throw domainError('MISSING', `${at}.values 缺少主键字段 ${table.primary}（请提供主键值）`);
             }
             const missing = table.fields.filter(f => f.required && !f.formula && !f.readonly && !own(values, f.key) && f.default === undefined).map(f => f.key);
             if (missing.length) throw domainError('MISSING', `${at}.values 缺少必填字段：${missing.join('、')}`);
-            const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id : `r_${randomId().replace(/[^A-Za-z0-9]/g, '').slice(0, 20)}`;
-            batch.push({ type: 'add', table: table.key, id, values });
           } else if (raw.type === 'remove') {
             if (typeof raw.id !== 'string' || !raw.id) throw domainError('INVALID', `${at}.id 必填（行 _id）`);
-            batch.push({ type: 'remove', table: table.key, id: raw.id });
+            append({ type: 'remove', table: table.key, id: raw.id });
           } else {
             if (typeof raw.id !== 'string' || !raw.id) throw domainError('INVALID', `${at}.id 必填（行 _id）`);
             const field = table.fields.find(f => f.key === raw.field);
@@ -454,7 +466,7 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
             if (!own(raw, 'value')) throw domainError('INVALID', `${at}.value 必填`);
             const value = resolveValue(raw.value);
             const opType = field.transitions ? 'transition' : (raw.type === 'transition' ? 'transition' : 'edit');
-            batch.push({ type: opType, table: table.key, id: raw.id, field: field.key, value });
+            append({ type: opType, table: table.key, id: raw.id, field: field.key, value });
           }
         }
       } catch (err) {
@@ -486,6 +498,12 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       };
       if (merge && previous.manualOnly) requireReview(card, previous.message);
       else if (manualOnly) requireReview(card);
+      if (shared) requireReview(card, '涉及无法按项目区分的表，请核对归属后手动写入。');
+      const run = session.project?.runs[0];
+      if (run?.status === 'running') {
+        if (run.mode === 'plan') requireReview(card, '这是规划阶段的提案，核对后再写入。');
+        if (run.mode === 'execute') card.projectRunId = run.id;
+      }
       requireSessionSpace(session, card, previous);
       if (merge) {
         session.cards.delete(previous.cardId);
@@ -496,7 +514,8 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       publishCard(card);
       return {
         ok: true, cardId: card.cardId, status: 'pending', opCount: actions.length,
-        hint: cardAutoEligible(session.taskLink?.approvalMode, card)
+        hint: session.project ? '已提交项目数据卡，请核对界面上的审批和写入状态。本轮无需等待或重复提交。'
+          : cardAutoEligible(session.taskLink?.approvalMode, card)
           ? '当前审批档会自动处理这张不含删行的数据卡：系统落表后会向你投递 [工作台回执]，现在只需简短告知用户你提交了什么修改，收到回执后再继续下一步。'
           : '数据修改确认卡已展示给用户。当前修改需用户亲手点击「确认写入」才会落表（含删行操作在任何档位都需手点，或当前为手动审批档）；请简短说明改动并请用户核对确认，收到回执前不要声称数据已写入。',
       };
@@ -518,6 +537,9 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
     async execute(args, signal) {
       if (signal?.aborted) return toolFail('CANCELLED', '本次操作已停止。');
       try {
+        if (session.project && args?.boardId !== undefined && args.boardId !== session.boardId) {
+          return toolFail('DENIED', '项目会话仅能操作已绑定的工作台。');
+        }
         return await handlers[spec.name](args ?? {});
       } catch (err) {
         if (signal?.aborted || err?.code === 'CANCELLED') throw err;

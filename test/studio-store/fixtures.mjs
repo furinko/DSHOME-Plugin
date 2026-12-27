@@ -29,13 +29,13 @@ export const preview = ({ id, revision }, prices) => {
 // Simulates acknowledgement loss on either side of a table.put, and an
 // independently editable medium for negative tests. Real SDK tests are separate.
 export function memory() {
-  const maps = { manifests: new Map(), chunks: new Map(), experiments: new Map() };
+  const maps = { manifests: new Map(), chunks: new Map(), experiments: new Map(), projects: new Map() };
   const opened = new Set();
   return {
     ...maps, opened,
     async open(spec) {
       if (opened.has(spec.name)) throw Error('already-open');
-      if (!['dshome_studio', 'dshome_studio_pages', 'dshome_studio_scenarios'].includes(spec.name)) throw Error('legacy domain');
+      if (!['dshome_studio', 'dshome_studio_pages', 'dshome_studio_scenarios', 'dshome_studio_projects'].includes(spec.name)) throw Error('legacy domain');
       opened.add(spec.name);
       const facility = this;
       return { table(name) {

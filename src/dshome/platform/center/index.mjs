@@ -96,7 +96,7 @@ export function createCenter(React, Studio) {
     return !!boards.length && el('div', 'stack', h('h2', null, t('Studio')),
       el('div', mode === 'list' ? 'list' : 'cards', boards.map(b => h('article', { key: b.id, className: 'whc-card' },
         button(h(React.Fragment, null, h('b', null, b.name), h('small', null,
-          [b.project || t('None'), b.revision && `v${b.revision}`].filter(Boolean).join(' · '))), () => nav.openStudio(b.id), 'cardLink')))));
+          [b.project, b.revision && `v${b.revision}`].filter(Boolean).join(' · '))), () => nav.openStudio(b.id), 'cardLink')))));
   }
   function StudioHub({ x }) {
     const { t, view, update, nav, chat } = x;

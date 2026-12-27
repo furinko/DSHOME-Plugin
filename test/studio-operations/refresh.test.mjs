@@ -160,6 +160,7 @@ function createEffectRuntime({ maxPasses = 40 } = {}) {
     change(node, checked) { node.props.onChange({ target: { checked } }); },
     choose(node, value) { node.props.onChange({ target: { value } }); },
     text: () => textOf(rendered),
+    deskTitle: () => textOf(elements().find(node => node.props.className === 'wsc-desk-titlebar')),
     stats: () => ({ renders, effectRuns, loopDetected }),
   };
 }
@@ -258,6 +259,7 @@ async function mountOperations(t, { board, handler, ai }) {
     async studio(input, signal) {
       const request = parse(input);
       calls.push(request);
+      if (request.action === 'assistantProjects') return { version: 0, items: [] };
       return handler(request, signal);
     },
   };
@@ -351,7 +353,8 @@ test('D1: unchanged polls send no extra reads; running→proposed auto-updates b
   assert.equal(listOf(calls).length, settledCounts, 'idle panel stops polling');
   assert.equal(count(calls, 'operationPoll'), 3);
   // Reads only: no Host write, no model completion was triggered by refreshing.
-  const allowed = new Set(['get', 'list', 'operationList', 'triggerStatus', 'operationPoll']);
+  assert.equal(count(calls, 'assistantProjects'), 1, 'unbound boards check once and never poll for project changes');
+  const allowed = new Set(['get', 'list', 'assistantProjects', 'operationList', 'triggerStatus', 'operationPoll']);
   assert.equal(listOf(calls).every(action => allowed.has(action)), true, listOf(calls).join(','));
   const aiCalls = calls.filter(call => call.action === 'ai');
   assert.equal(aiCalls.length, 1);
@@ -446,7 +449,7 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   assert.equal(count(calls, 'operationConfirm'), 1);
   text = runtime.text();
   assert.match(text, /已写回/);
-  assert.match(text, /· v2/);
+  assert.equal(runtime.deskTitle(), board.name + 'v2');
   assert.match(text, /待审提案 · 0/);
   assert.equal(runtime.button('确认写回'), undefined);
   assert.equal(session.read().tabs[0].read().board.revision, 2);
@@ -504,7 +507,8 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   assert.equal(count(calls, 'operationConfirm'), 1);
   assert.equal(count(calls, 'operationDiscard'), 1);
   assert.equal(count(calls, 'operationStop'), 1);
-  assert.equal(listOf(calls).some(action => !['get', 'list', 'operationList', 'triggerStatus', 'operationPoll', 'operationStart', 'operationConfirm', 'operationDiscard', 'operationStop'].includes(action)), false, listOf(calls).join(','));
+  assert.equal(count(calls, 'assistantProjects'), 1);
+  assert.equal(listOf(calls).some(action => !['get', 'list', 'assistantProjects', 'operationList', 'triggerStatus', 'operationPoll', 'operationStart', 'operationConfirm', 'operationDiscard', 'operationStop'].includes(action)), false, listOf(calls).join(','));
   assert.equal(runtime.stats().loopDetected, false);
 });
 
@@ -542,7 +546,7 @@ test('D1: edit trigger submission and OVER_BUDGET skip auto-refresh on Board rev
   assert.match(text, /触发运行 · after_subject/);
   assert.match(text, /预留 500 · 并发中 1/);
   assert.match(text, /调用 0\/5 · 剩余 4 · token 0\/5000 · 剩余 4500/);
-  assert.match(text, /· v2/);
+  assert.equal(runtime.deskTitle(), board.name + 'v2');
 
   // The polled run settles to a proposal with usage: status + arm counters catch up.
   host.state.runs = [makeRun(probe, { runId: 'run-trig', status: 'proposed', source: 'trigger', trigger: 'after_subject', triggerId: 'trig-edit',
@@ -1038,7 +1042,8 @@ test('D1: a late manual refresh response never overwrites a newer automatic reco
   const afterSettle = listOf(calls).length;
   t.mock.timers.tick(1000); await flush(runtime);
   assert.equal(listOf(calls).length, afterSettle, 'no residual timer or loop');
-  const allowed = new Set(['get', 'list', 'operationList', 'triggerStatus', 'operationPoll']);
+  assert.equal(count(calls, 'assistantProjects'), 1, 'unbound boards check once and never poll for project changes');
+  const allowed = new Set(['get', 'list', 'assistantProjects', 'operationList', 'triggerStatus', 'operationPoll']);
   assert.equal(listOf(calls).every(action => allowed.has(action)), true, listOf(calls).join(','));
   assert.equal(calls.filter(call => call.action === 'ai').length, 1);
   assert.equal(runtime.stats().loopDetected, false);

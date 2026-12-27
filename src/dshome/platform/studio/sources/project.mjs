@@ -63,6 +63,17 @@ async function verifiedRoot(root) {
   } catch { fail('ROOT'); }
 }
 
+// A remembered directory is a reference, never an open source handle or a grant.
+// Content changes are expected. Replacing the directory at the same path is not.
+export async function projectDirectory(root) {
+  const {path, identity:stat} = await verifiedRoot(root);
+  check(stat.isDirectory() && stat.ino !== 0n, 'ROOT');
+  const identity = createHash('sha256').update([stat.dev, stat.ino, stat.birthtimeNs].join(':')).digest('hex');
+  return {path, identity};
+}
+
+export { samePath };
+
 export async function project(root, active) {
   active();
   const base = await verifiedRoot(root);

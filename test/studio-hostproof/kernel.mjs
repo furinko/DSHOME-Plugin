@@ -24,10 +24,10 @@ export function transient(ctx,id,meta) {
 }
 export const route = { provider: 'offline-fixture', model: 'host-proof' };
 
-export async function withKernel(answer, run, { desktop = false, usageForCall } = {}) {
+export async function withKernel(answer, run, { desktop = false, usageForCall, sessionLogs } = {}) {
   const ctx = new Context();
   const root = await mkdtemp(join(tmpdir(), 'whale-sdk-proof-'));
-  const logs = join(root, 'logs');
+  const logs = sessionLogs ?? join(root, 'logs');
   const requests = [], events = [], providerCalls = [];
   class Scripted extends LlmAdapter {
     async listModels(provider) {

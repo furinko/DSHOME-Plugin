@@ -9,6 +9,7 @@ export const STUDIO_WRITE_ACTIONS = Object.freeze([
   'operationConfirm',
   'taskStart', 'taskResume', 'taskPause', 'taskCancel', 'taskStopAll', 'taskEnable', 'taskDecide',
   'playbookRun', 'playbookDecide', 'playbookStop', 'playbookAutoApprove',
+  'assistantBindProject', 'assistantUnbindProject', 'assistantRunProject',
   'assistantOpen', 'assistantSend', 'assistantStop',
   'assistantConfirmCard', 'assistantDismissCard', 'assistantReset', 'assistantSetApproval',
   'assistantTaskDecide', 'assistantStopTasks',

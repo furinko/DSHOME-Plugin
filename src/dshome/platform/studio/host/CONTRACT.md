@@ -2,7 +2,7 @@
 
 Host 入口为 `createStudioHost(ctx, options)`。`run(request, signal, peerSignal?, isOwner?)` 逐次检查 owner 和请求权限。`signal` 只覆盖单次 RPC，`peerSignal` 标识稳定连接，`revoke(peerSignal)` 使该连接的授权失效。`dispose()` 释放宿主资源。浏览器关闭未必撤销凭证，长任务另有活动和预算限制。平台迁移后可用 `cancelLegacy(ids)` 释放相关内存草案。
 
-请求必须是安全 JSON，单次至多 8 MiB，响应至多 64 MiB。错误含 `code` 和 `publicMessage`。`host/requests.mjs` 列出 63 个动作及字段白名单，`store/resolve.mjs` 的 `STUDIO_WRITE_ACTIONS` 由两端共用。每个动作均在 `test/studio-host/lifecycle.test.mjs` 核对分类。
+请求必须是安全 JSON，单次至多 8 MiB，响应至多 64 MiB。错误含 `code` 和 `publicMessage`。`host/requests.mjs` 列出 67 个动作及字段白名单，`store/resolve.mjs` 的 `STUDIO_WRITE_ACTIONS` 由两端共用。每个动作均在 `test/studio-host/lifecycle.test.mjs` 核对分类。
 
 | 影响 | 丢失回复后的核对方式 |
 |---|---|
@@ -47,12 +47,28 @@ Host 入口为 `createStudioHost(ctx, options)`。`run(request, signal, peerSign
 - `{action:'renew',jobId}` → `{alive:true}`。start/refresh/bind 的 running、question、ready 须在 300 秒（5 分钟）内续租；轮询也算续租。过期不接受迟到的续租、修改或发布，须重新授权（前台每秒轮询天然持续续租，5 分钟无任何轮询/续期只用于回收断连或孤儿任务）。默认 `taskTimeout:null`（无墙钟超时）且 `expiry:null`（无绝对过期），不再因时长自动取消；中止手段是用户手动「停止」、连接断开撤销或上述孤儿租约。显式传数值 `taskTimeout`（毫秒）或 `expiry` 时仍按数值执行（`taskTimeout` 同时传给 `ports.make` 的 `timeoutMs` 与 `jobs` 定时器）。Host 调 `ports.make` 另显式传 `maxSteps:null`：Maker 制作轮不设单轮步数/工具数硬顶，持续小步推进直至显式 `workbench_submit`（或业务歧义 `workbench_ask`），`space.finish()` 显式交付闸与全量校验保留。手工、升级、组合和导入不获得项目或模型权限，无需续租。
 - 续改入口：`start` 可选 `retryOf`（64 字符内任务 jobId）。仅允许同 `peer` 下状态为 `failed`/`stopped` 且服务端留有 `savedDefinition` 快照的任务；Host 不接受客户端上传定义，只按 jobId 取服务端快照，并要求目标 `id`/`expectedRevision` 与原任务完全一致（不一致抛 `STALE`）、重新执行 `consent:true` 模型与来源授权及最新 `load` 校验后作为 `seedDefinition` 续改。工作草案快照只含定义（不含来源凭据/receipt 与私有源行）；`committed` 后清除，`poll` 在 `failed`/`stopped` 且快照存在时下发 `hasWorkDraft:true`。
 - Maker `workbench_patch` 为逐条顺序结算：按顺序对当前合法草案逐条 `patch` + 全量 `validateDefinition` + `preserves` 校验，通过的条目立即提交保留（后续条目可见前序成功改动），失败的条目只跳过并记入逐项 `results[{index,ok,path?,code,error,...}]`，绝不回滚已成功项；因此工作区草案任何时刻本身都是合法定义，`workbench_submit` 的版本绑定全量校验闸门不变（草案每次生效变动后仍需重新 `workbench_validate` 或 `workbench_submit({validate:true})`）。整批 0 成功时顶层 `ok:false`，部分成功顶层 `ok:false, partial:true` 并附汇总 `error`，全部成功 `ok:true`。`workbench_define` 与 `workbench_layout` 仍为整对象原子替换。到期/超时/停止统一由 `sweepJob` 幂等收口：多个截止时间同时到期时按最早到期的截止时间归类（同刻并列依次取租约、单轮超时、绝对上限），单轮超时一律落 `failed`（`error` 为 `制作超时，任务已取消。`），租约到期/绝对过期/手动停止/连接断开/授权失效落 `stopped` 且必带可读原因 `error`（不因 monitor/timer/RPC 谁先触发而不同）。
-- 鲸鱼助手宿主会话接口（跨 peer 一律 `NOT_FOUND`）：`assistantOpen {boardId, sessionId?, context?, cwd?, provider?, model?}`、`assistantGet`、`assistantSend`、`assistantStop`、`assistantConfirmCard`、`assistantDismissCard`、`assistantReset`、`assistantCardDetail`、`assistantSetApproval {sessionId,mode}`、`assistantTaskDecide`、`assistantStopTasks`。
-  - `assistantOpen` 传 `sessionId` 绑定既有未归档宿主会话，省略则新建 `standard` 预设宿主会话；默认写入 `<DSH_HOME || ~/.dsh>/whale-assistant-workspace/README.md`（`wx` 不覆盖），优先经 `workspaceRegistry` 幂等挂入「鲸鱼助手工作区」侧栏分组，失败回退普通目录 `cwd`，显式 `cwd` 优先。
+- 鲸鱼助手宿主会话接口（跨 peer 一律 `NOT_FOUND`）：`assistantOpen {boardId, sessionId?, projectId?, context?, cwd?, provider?, model?}`、`assistantGet`、`assistantSend`、`assistantStop`、`assistantConfirmCard`、`assistantDismissCard`、`assistantReset`、`assistantCardDetail`、`assistantSetApproval {sessionId,mode}`、`assistantTaskDecide`、`assistantStopTasks`。
+  - 普通对话的 `assistantOpen` 传 `sessionId` 绑定既有未归档宿主会话，省略则新建 `standard` 预设宿主会话；默认写入 `<DSH_HOME || ~/.dsh>/whale-assistant-workspace/README.md`（`wx` 不覆盖），优先经 `workspaceRegistry` 幂等挂入「鲸鱼助手工作区」侧栏分组，失败回退普通目录 `cwd`，显式 `cwd` 优先。
   - `assistantSend` 薄转发 `sessionController.prompt`（`mode:'queue'`），用户文本伪造 `[系统事件]`/`[工作台回执]` 前缀会被改写为 `用户补充：…`。`ctx.tools` 注册 14 个 `wb_*` 工具并注入 `whale:assistant` 动态提示词段；确认卡与草案落盘 `.session-state/<sessionId>.json` 跨重启恢复，`committing` 恢复为 `pending`。
 - **确认卡审批档（只管确认卡，不管任务提案）**：会话内存 `approvalMode` 三档（默认 `manual`）：`manual` 数据卡/改台卡都手点；`data` 自动落表不含 `remove` 删行的数据卡（改台卡手点）；`all` 额外自动应用改台卡，移除表、字段或原始存储值时仍需手动确认。**含 `remove` 的数据卡（`card.actions` `type:'remove'` 或 `previewOps` `op:'remove'`）在任何档位都永不自动批**。自动批仅处理 pending 卡，遇自动写入未成功即切回 `manual` 并写 `linkageNotice`。同卡的并发确认共享在途结果，未知写入只核对回执。`assistantStopTasks` 只取消本会话跟踪的活跃任务（`queued/running/awaiting_review`），不再改动 `approvalMode`。
 - **受控任务提案审批规则（B 方案统一）**：任务提案只由三条路径处理——owner 在界面亲手点批（阶段面板 `playbookDecide`、任务面板 `taskDecide`、抽屉 `assistantTaskDecide`）、本台「自动批准提案」开关（`playbookAutoApprove`）或阶段托管推进（`playbookRun` `mode:'auto'`）。抽屉 `approvalMode` 不审批、也不拦截任务提案；模型侧**不提供** `wb_decide_proposals` 工具，杜绝模型绕过本台开关自行批提案。所有批量/单条审批逻辑只有一份实现：`host/task-batch.mjs`（纯分类 `pickBatchProposals`、CRUD 判定、CAS 执行器 `executeTaskBatch` 与统一计数/文案），`playbookDecide`、Runner `pump` 与抽屉 `decideProposals` 全部共用。
-- **确认卡落表后的模型唤醒**：`confirmCard` 落表/失效/失败、用户暂不应用后走 `wakeHostSession` 投递 `[工作台回执]`（`mode:'queue'`），详见下文统一唤醒原语；`systemNotes` 的 `[系统事件]` 同步保留。
+- **普通对话确认卡落表后的模型唤醒**：`confirmCard` 落表/失效/失败、用户暂不应用后走 `wakeHostSession` 投递 `[工作台回执]`（`mode:'queue'`），详见下文统一唤醒原语；`systemNotes` 的 `[系统事件]` 同步保留。
+
+## 本机项目与原生 Agent
+
+| 动作 | 参数与语义 |
+| --- | --- |
+| `assistantProjects` | `boardId`。返回项目文档的 `version` 和 `items`，不创建会话。 |
+| `assistantBindProject` | `boardId, expectedRevision, version, scope, roots, goal, consent:true`。整台用 `scope:null`，同一张非扫描表的分行绑定用 `{table,rowId}`。一至六个 `{label,path}`，目标最多 2,000 字。 |
+| `assistantOpen` | 项目对话传 `boardId, projectId, context?`，不能指定会话 ID 或工作目录。宿主只复用绑定的会话，首次创建使用主目录或同路径工作区和 `standard` 预设。 |
+| `assistantRunProject` | `boardId, expectedRevision, version, projectId, mode, requestId, context?, consent:true`。先持久化受理记录，再把一次 `plan`、`execute` 或 `sync` 请求交给原生会话。近期同请求号只返回状态。旧版请求不能重复执行。 |
+| `assistantUnbindProject` | `boardId, expectedRevision, version, projectId, confirm:true`。运行中或正在提交的项目不能解绑。 |
+
+项目操作复用 owner 校验与归档门禁，写入前同时核对工作台修订和项目文档版本。项目会话 ID 由 Host 生成。打开及指令入模前复核本机目录身份、会话工作目录和项目行。项目标识不能用于普通会话恢复。规划只展示调查、原生计划和资料工具。执行沿用 DSH 工具与权限。项目所在对话不接收自动唤醒。
+
+整理回填默认只用工作台工具。上次执行的确认卡已经写入、修订号匹配且没有待审卡时，若原生任务树中的同一步仍受阻，`reviewId` 指向该步。用户主动整理时可读取原生进度。工具门禁仅允许在当前树上用 `id`、`status`、`note` 将这一步标为完成。切换任务树、暂停、插入新规划或新对话都使该核对目标失效。回填期间不提供文件和终端工具。
+
+`session/event` 与 `tools/result` 提供计划投影和实际执行记录。仅接收可归属的任务、命令与相对路径。执行时固定提交请求时的目标步骤。计划缺失、有执行记录却未回填或目标仍处于待办时，当前轮至多补一次核对提醒。业务写入沿用 `wb_propose_data_change` 与确认卡，确认前保持原修订，状态不明时遵循回执核对流程。
 
 ## 任务审批与回执通知
 

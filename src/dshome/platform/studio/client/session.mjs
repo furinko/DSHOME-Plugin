@@ -497,6 +497,13 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         fresh({ ...idle(), ui: s.ui, page: next, form: { ...blank(), ...form } });
       },
       load: () => !s.opConfirm && !scenarioBusy(s) && call({ action: 'get', id: requestedId }, board => showBoard(board)),
+      reloadSaved() {
+        if (s.page !== 'desk' || !s.board || isDirty(s)) return;
+        return call({ action: 'get', id: requestedId }, board => {
+          if (s.page === 'desk' && s.valid && !s.changes.length && !scenarioBusy(s) && !s.opConfirm
+            && board.revision > s.board.revision) showBoard(board, '', true);
+        });
+      },
       editDraft() {
         if (s.stale || s.busy || s.pending || !s.valid || s.trial || s.job?.status !== 'ready' || s.job.refresh || s.form.reply.trim()) return;
         fresh({ amendment: s.job.draft.definition });

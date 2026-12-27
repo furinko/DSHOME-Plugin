@@ -2,6 +2,9 @@ import { studioZh, studioEn } from './locale.mjs';
 import { renderExecutionSummaryNode } from './preview.mjs';
 import { assistantText } from './assistant-locale.mjs';
 import { WHALE_SESSION_SLOT } from './assistant-host.mjs';
+import { normalizeSelected } from './selection.mjs';
+
+export { normalizeSelected };
 
 const format = (template, values) => String(template).replace(/%([a-z]+)%/g, (m, k) => (k in values ? String(values[k]) : m));
 const uid = () => `ui_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -78,18 +81,6 @@ export function readSavedHostSessions(storage) {
 
 export function writeSavedHostSessions(storage, map) {
   try { storage?.setItem?.(SESSION_MAP_KEY, JSON.stringify(map)); } catch {}
-}
-
-export function normalizeSelected(selected) {
-  const out = {};
-  if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return out;
-  for (const [table, value] of Object.entries(selected)) {
-    if (!/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(table) || ['__proto__', 'constructor', 'prototype'].includes(table)) continue;
-    const ids = Array.isArray(value) ? value : (typeof value === 'string' && value ? [value] : []);
-    const clean = ids.filter(id => typeof id === 'string' && id.length > 0).slice(0, 16);
-    if (clean.length) out[table] = clean;
-  }
-  return out;
 }
 
 const OPEN_CARD_RANK = { uncertain: 0, pending: 1, committing: 2 };
@@ -215,11 +206,14 @@ export function createAssistantDrawer(React, ui, options = {}) {
       openDetail ? (detailState === 'loading' ? note(t('LoadingDetail')) : detailState ? h(DetailBlock, { detail: detailState, locale: t('Title') }) : null) : null);
   }
 
-  return function AssistantDrawer({ api, board, selected, locale, open, onOpenChange, onBoardCommitted, hostBridge }) {
+  return function AssistantDrawer({ api, board, selected, locale, open, onOpenChange, onBoardCommitted, hostBridge,
+    project, projectHint, projectSessions = [], switchLabel, onSwitch }) {
     const t = key => assistantText(api, locale, key);
     const tStudio = key => (locale === 'en' ? studioEn : studioZh)['studio' + key] ?? key;
     const ctxKey = board?.id ?? '__unbound__';
     const boardIdArg = board?.id ?? '';
+    const projectId = project?.id;
+    const waiting = Boolean(projectHint);
     const storage = options.storage !== undefined ? options.storage : defaultStorage();
     const canRetain = Boolean(hostBridge?.sessions?.retain);
     const canEmbed = Boolean(canRetain && hostBridge?.renderSlot && hostBridge?.SessionProvider);
@@ -250,7 +244,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const latestSelectedRef = React.useRef(selected);
     latestSelectedRef.current = selected;
 
-    const activeRef = open && view?.binding.ctxKey === ctxKey && view.binding.api === api ? view.binding : null;
+    const activeRef = open && !waiting && view?.binding.ctxKey === ctxKey && view.binding.api === api
+      && view.binding.projectId === projectId ? view.binding : null;
     const sessionId = activeRef?.sessionId ?? null;
     const snap = activeRef ? view.snap : null;
 
@@ -289,20 +284,21 @@ export function createAssistantDrawer(React, ui, options = {}) {
     }
 
     async function openForBoard(mode = 'resume', target) {
-      if (!open || openingRef.current) return;
+      if (!open || waiting || openingRef.current) return;
       clearTimeout(recoveryRef.current);
       const token = openingRef.current = {};
       setIssue(''); setUiBusy(mode); setSwitcherOpen(false);
-      const saved = readSavedHostSessions(storage)[ctxKey];
-      const current = () => openingRef.current === token && api.available?.() !== false && readSavedHostSessions(storage)[ctxKey] === saved;
+      const saved = projectId ? null : readSavedHostSessions(storage)[ctxKey];
+      const current = () => openingRef.current === token && api.available?.() !== false
+        && (projectId || readSavedHostSessions(storage)[ctxKey] === saved);
       const context = { selected: normalizeSelected(latestSelectedRef.current) };
       const request = sid => api.studio({
-        action: 'assistantOpen', boardId: boardIdArg, ...(sid ? { sessionId: sid } : {}),
+        action: 'assistantOpen', boardId: boardIdArg, ...(projectId ? { projectId } : sid ? { sessionId: sid } : {}),
         context,
       });
       try {
         if (!current()) throw Error(t('OpenSessionFailed'));
-        let requested = mode === 'resume' ? saved : target;
+        let requested = projectId ? project.sessionId : mode === 'resume' ? saved : target;
         let res;
         try { res = await request(requested); }
         catch (err) {
@@ -311,19 +307,22 @@ export function createAssistantDrawer(React, ui, options = {}) {
           res = await request();
         }
         const sid = res?.sessionId;
-        if (!current() || !validSessionId(sid) || (requested && sid !== requested) || (res.boardId != null && res.boardId !== boardIdArg)) {
+        if (!current() || !validSessionId(sid) || (requested && sid !== requested) || (!projectId && projectSessions.includes(sid))
+          || (res.boardId != null && res.boardId !== boardIdArg)) {
           throw Error(t('OpenSessionFailed'));
         }
         const ref = canRetain ? hostBridge.sessions.retain(sid, { source: 'gateway', facets: { conversation: true } }) : null;
         ref?.ready?.catch?.(() => {});
         releaseBinding();
         const binding = boundRef.current = {
-          api, ctxKey, sessionId: sid, ref, selectedKey: JSON.stringify(context.selected),
+          api, ctxKey, projectId, sessionId: sid, ref, selectedKey: JSON.stringify(context.selected),
           issued: 0, applied: 0, writes: 0, canRecover: !!requested,
         };
         storeSnap(binding, res, 0);
-        if (sid !== saved) writeSavedHostSessions(storage, { ...readSavedHostSessions(storage), [ctxKey]: sid });
-        writeSessionHistory(storage, withSessionInHistory(readSessionHistory(storage), ctxKey, sid));
+        if (!projectId) {
+          if (sid !== saved) writeSavedHostSessions(storage, { ...readSavedHostSessions(storage), [ctxKey]: sid });
+          writeSessionHistory(storage, withSessionInHistory(readSessionHistory(storage), ctxKey, sid));
+        }
         setTodoOpen(true);
       } catch (err) {
         if (openingRef.current === token) setIssue(err?.message || t('OpenSessionFailed'));
@@ -334,13 +333,14 @@ export function createAssistantDrawer(React, ui, options = {}) {
 
     React.useEffect(() => {
       setView(null);
-      if (open) void openForBoard();
+      setUiBusy(''); setIssue(''); setSwitcherOpen(false);
+      if (open && !waiting) void openForBoard();
       return () => {
         openingRef.current = null;
         clearTimeout(recoveryRef.current);
         releaseBinding();
       };
-    }, [open, ctxKey, api]);
+    }, [open, ctxKey, api, projectId, project?.sessionId, waiting]);
 
     async function requestSnap(request) {
       if (!activeRef || boundRef.current !== activeRef) return;
@@ -366,7 +366,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
       const timer = setTimeout(() => {
         if (boundRef.current !== activeRef) return;
         activeRef.selectedKey = selectedKey;
-        api.studio({ action: 'assistantOpen', boardId: boardIdArg, sessionId, context: { selected: normalizeSelected(latestSelectedRef.current) } })
+        api.studio({ action: 'assistantOpen', boardId: boardIdArg, ...(projectId ? { projectId } : { sessionId }),
+          context: { selected: normalizeSelected(latestSelectedRef.current) } })
           .catch(() => {});
       }, 450);
       return () => clearTimeout(timer);
@@ -381,6 +382,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
         if (err?.code !== 'NOT_FOUND' || boundRef.current !== activeRef || openingRef.current || api.available?.() === false) return;
         releaseBinding();
         setView(null);
+        if (projectId) { setIssue(err.message || t('OpenSessionFailed')); return; }
         const map = readSavedHostSessions(storage);
         if (map[ctxKey] && map[ctxKey] !== sessionId) return;
         delete map[ctxKey];
@@ -526,7 +528,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
       try { archivedIds = hostBridge?.workspaces?.list?.getSnapshot?.()?.archivedSessionIds ?? []; } catch { archivedIds = []; }
       const hist = readSessionHistory(storage)[ctxKey] ?? [];
       const mergedHist = sessionId && !hist.includes(sessionId) ? [sessionId, ...hist] : hist;
-      return buildSwitchableSessions({ historyIds: mergedHist, sessionsSnapshot: snapList, archivedIds, currentSessionId: sessionId, limit: 30 });
+      return buildSwitchableSessions({ historyIds: mergedHist, sessionsSnapshot: snapList, archivedIds: [...archivedIds, ...projectSessions], currentSessionId: sessionId, limit: 30 });
     }
 
     function renderSessionDropdown() {
@@ -602,7 +604,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
     }
 
     if (!open) return null;
-    const headItems = sessionId ? switcherItems() : [];
+    const headItems = sessionId && !projectId ? switcherItems() : [];
     const activeHeadItem = headItems.find(it => it.sessionId === sessionId);
     const headShortTitle = (activeHeadItem?.title ?? t('Title')).slice(0, 18);
     return h('aside', {
@@ -612,16 +614,19 @@ export function createAssistantDrawer(React, ui, options = {}) {
       h('style', null, style),
       h('span', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true' }, contextText),
       h('div', { className: 'wsc-asst-head' },
-        btn(headShortTitle + (switcherOpen ? ' ▴' : ' ▾'), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
+        projectId || waiting
+          ? h('strong', { className: 'wsc-project-name', title: project?.goal }, project?.roots[0].label ?? tStudio('ProjectHub'))
+          : btn(headShortTitle + (switcherOpen ? ' ▴' : ' ▾'), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
           'aria-expanded': switcherOpen, 'data-assistant-session-switcher-toggle': 'true', title: contextText,
           style: { flex: '1', minWidth: '0', maxWidth: '100%', justifyContent: 'flex-start', fontSize: '12px', padding: '3px 6px', minHeight: '26px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
         }),
         sessionId && typeof hostBridge?.openSession === 'function'
           ? btn(t('OpenInHostChat'), () => { const err = hostBridge.openSession(sessionId); if (err) setIssue(String(err)); }, false, 'plain', { 'data-assistant-open-host': 'true', title: t('OpenInHostChat'), style: { whiteSpace: 'nowrap', fontSize: '11px', padding: '3px 6px', minHeight: '26px', flex: 'none' } })
           : null,
-        btn(t('NewChat'), () => { void openForBoard('new'); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), title: t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '12px', padding: '3px 8px', minHeight: '26px' } }),
+        !projectId && !waiting && btn(t('NewChat'), () => { void openForBoard('new'); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), title: t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '12px', padding: '3px 8px', minHeight: '26px' } }),
+        switchLabel && btn(switchLabel, onSwitch, false, 'plain', { 'data-assistant-switch-mode': 'true' }),
         btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none', padding: '2px 6px', minHeight: '26px' } })),
-      renderSessionDropdown(),
+      !projectId && renderSessionDropdown(),
       renderApprovalBar(),
       issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
       snap?.turnNotice?.text ? h('div', { className: 'wsc-asst-warn', role: 'status', 'data-assistant-turn-notice': 'true' }, snap.turnNotice.text) : null,
@@ -632,8 +637,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
           ? h(hostBridge.SessionProvider, { session: activeRef.ref, empty: () => h('div', { className: 'wsc-asst-fallback' }, note(t('LoadingHostSession'))) },
               hostBridge.renderSlot(WHALE_SESSION_SLOT, {}))
           : h('div', { className: 'wsc-asst-fallback' },
-              note(!canEmbed || issue ? t('HostBridgeUnavailable') : t('LoadingHostSession')),
-              !uiBusy && btn(t('Retry'), () => { void openForBoard(); }, false, '', { 'data-assistant-retry-open': 'true' }))),
+              note(projectHint || (!canEmbed || issue ? t('HostBridgeUnavailable') : t('LoadingHostSession'))),
+              !waiting && !uiBusy && btn(t('Retry'), () => { void openForBoard(); }, false, '', { 'data-assistant-retry-open': 'true' }))),
       h('div', { className: 'wsc-asst-foot', style: { padding: '4px 10px' } },
         h('div', { className: 'wsc-asst-notice', title: t('MemNote'), style: { padding: 0, fontSize: '11px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('MemNote'))));
   };
