@@ -13,7 +13,7 @@ test('manifest engines.dsh targets ^0.4.0-rc.1 and matches package version', asy
   const rootPkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.engines.dsh, '^0.4.0-rc.1');
   assert.equal(manifest.version, rootPkg.version);
-  assert.equal(manifest.version, '0.5.0-preview.33-whale.13');
+  assert.equal(manifest.version, '0.5.0-preview.33-whale.14');
   assert.doesNotMatch(manifest.engines.dsh, /0\.3\.0/);
 });
 
