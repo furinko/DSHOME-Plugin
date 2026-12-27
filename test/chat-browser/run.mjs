@@ -6,7 +6,7 @@ import { assemble } from '../../scripts/build-dshome.mjs';
 import { mount } from './shell.mjs';
 
 const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_TEST_BROWSER } = process.env;
-assert.ok(DSH_INSTALL_DIR && DSH_NODE_EXECUTABLE, 'Set DSH_INSTALL_DIR and DSH_NODE_EXECUTABLE to the rc.5 SDK and its runtime.');
+assert.ok(DSH_INSTALL_DIR && DSH_NODE_EXECUTABLE, 'Set DSH_INSTALL_DIR (ASAR install: .../resources/app.asar/dsh) and DSH_NODE_EXECUTABLE to the 0.4.0-rc.1 SDK and its runtime.');
 const sdk = spawnSync(DSH_NODE_EXECUTABLE, [fileURLToPath(new URL('./sdk.mjs', import.meta.url))], {
   windowsHide: true, encoding: 'utf8', timeout: 20000, maxBuffer: 8 * 1024 * 1024,
   env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },

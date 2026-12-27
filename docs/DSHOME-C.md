@@ -108,8 +108,10 @@ node scripts/build-dshome.mjs <尚不存在的仓外绝对目录>
 | 托管状态机 | `npm run test:playbook-invariants` | 用 `PB_INV_EXTRA_COUNT`、`PB_INV_SEED_START`、`PB_INV_STEPS` 可复跑更多随机序列。 |
 | 可重复构建 | `npm run test:build` | 校验双入口及两次内存构建所有文件的 SHA-256。 |
 | 独立 Python 对账 | `npm run test:studio-cross-check` | `STUDIO_QA_PYTHON` 指向安装了 `openpyxl` 和 `xlsxwriter` 的 Python。 |
-| 模拟挂载与存储 | `npm run test:package` | `DSH_SDK_ROOT` 或 `DSH_INSTALL_DIR` 指向 0.4.0-rc.1 SDK。使用 ASAR 时还要设置 `DSH_NODE_EXECUTABLE`。 |
-| 打包后的切换、导航与重开 | `node test/platform-mode/run.mjs <临时候选目录>` | 设置 `DSH_INSTALL_DIR` 与 `DSH_NODE_EXECUTABLE`，候选包位于系统临时目录。 |
+| 模拟挂载与存储 | `npm run test:package` | `DSH_SDK_ROOT` 或 `DSH_INSTALL_DIR` 指向 0.4.0-rc.1 SDK 包根（ASAR 路径见表下说明）。使用 ASAR 时还要设置 `DSH_NODE_EXECUTABLE`。 |
+| 打包后的切换、导航与重开 | `node test/platform-mode/run.mjs <临时候选目录>` | 设置 `DSH_INSTALL_DIR`（同上）与 `DSH_NODE_EXECUTABLE`，候选包位于系统临时目录。 |
+
+0.4.0-rc.1 安装版把 SDK 包放在 `app.asar/dsh` 下，外层 `app.asar` 根只有桌面壳依赖。表中的 `DSH_INSTALL_DIR` / `DSH_SDK_ROOT`（以及 `test:chat-browser` 用的 `DSH_INSTALL_DIR`）在 ASAR 安装版均应设为 `<安装目录>/resources/app.asar/dsh`（例如 `D:/DeepSeekharness/resources/app.asar/dsh`），`DSH_NODE_EXECUTABLE` 指向 `DeepSeek Harness.exe`；上述脚本会自行给子进程设置 `ELECTRON_RUN_AS_NODE=1`。
 
 这些检查使用合成输入和隔离存储。真实桌面与在线模型验收需另行明确启用。`npm test` 不切换桌面，也不调用在线模型。
 
