@@ -108,7 +108,7 @@ export function createCenter(React, Studio) {
         h('rect', { x: 3.5, y: 13.5, width: 7, height: 7, rx: 1.5 }), h('rect', { x: 13.5, y: 13.5, width: 7, height: 7, rx: 1.5 })));
   }
   function HubTitle({ t, chat, children }) {
-    return el('div', 'titlebar', h(Mark), h('h1', null, t('Title')), chat,
+    return el('div', 'titlebar', h('h1', null, t('Title')), chat,
       children ? h('div', { className: 'whc-title-actions' }, children) : null);
   }
   function studioCards(boards, nav, t, mode, extra) {
@@ -348,7 +348,7 @@ export function createCenter(React, Studio) {
       (!sheet || studio) && status,
       // Tab can arrive from the host switch before it reaches the dialog.
       state && h('div', { className: 'whc-work', hidden: home || studio, inert: !!sheet },
-        el('header', 'bar', chat, button(h(React.Fragment, null, h(Mark), t('Home')), nav.onHome, 'plain'),
+        el('header', 'bar', chat, button(t('Home'), nav.onHome, 'plain'),
           el('nav', 'tabs', state.open.map(id => h('div', { className: 'whc-tab', key: id },
             button(get(id).name, () => open(id), 'plain', { 'aria-pressed': activeId === id }), icon('×', t('Close') + get(id).name, () => close(id))))),
           icon('⌕', t('Quick') + ' Ctrl K', () => update({ home: true, group: 'All', query: '' })),
@@ -372,7 +372,7 @@ export function createCenter(React, Studio) {
         })),
       nav.state ? h(Hub, { x }) : h(StudioHub, { x }),
       h('div', { className: 'whc-work', hidden: !studio },
-        el('header', 'bar', chat, button(h(React.Fragment, null, h(Mark), t('Home')), nav.onHome, 'plain', { disabled: nav.disabled })),
+        el('header', 'bar', chat, button(t('Home'), nav.onHome, 'plain', { disabled: nav.disabled })),
         h(Studio, { api, state: nav.state, t, dispatch: session.dispatch, flushLegacy, active: studio, locale: language.startsWith('zh') ? 'zh' : 'en', hostBridge,
           onClose: nav.onHome, onCatalog: session.onCatalog, reloadEpoch, ...view.studioRoute })),
       sheet && !studio && h(Layer, { key: kind, t, title: sheet.title || t(kind), assistant, busy, chat, bookmark: view.modal,

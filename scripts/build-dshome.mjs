@@ -25,7 +25,7 @@ const inside = (base, target) => {
 // Shared, client-only and host-only platform inputs. Studio areas are checked
 // separately below so a page can never pull in host code or Node built-ins.
 const hostPlatform = /^src\/dshome\/platform\/(host|wire|shared\/[a-z0-9-]+|core\/[a-z0-9-]+|apps\/[a-z0-9-]+|modules\/model|ai\/(index|llm|usage|route))\.mjs$/;
-const clientPlatform = /^src\/dshome\/platform\/(client|bridge|mode-locale|switch|wire|shared\/[a-z0-9-]+|core\/[a-z0-9-]+|apps\/[a-z0-9-]+|theme\/[a-z0-9-]+|center\/[a-z0-9-]+|modules\/[a-z0-9-]+|navigation\/[a-z0-9-]+|ai\/(client|usage|route))\.mjs$/;
+const clientPlatform = /^src\/dshome\/platform\/(client|bridge|mode-locale|switch|wire|shared\/[a-z0-9-]+|core\/[a-z0-9-]+|apps\/[a-z0-9-]+|theme\/[a-z0-9-]+|motion\/[a-z0-9-]+|center\/[a-z0-9-]+|modules\/[a-z0-9-]+|navigation\/[a-z0-9-]+|ai\/(client|usage|route))\.mjs$/;
 
 const chat = /^src\/dshome\/chat\/(?:(?:fold|map)\/)?[a-z-]+\.mjs$/;
 
@@ -89,7 +89,7 @@ async function bundle(source, face, pluginVersion) {
       'platform/wire.mjs', 'platform/switch.mjs', 'platform/theme/index.mjs', 'platform/theme/palette.mjs',
       'platform/theme/styles.mjs', 'platform/theme/fish.mjs', 'platform/shared/data.mjs', 'platform/shared/guard.mjs',
       'platform/core/index.mjs', 'platform/apps/index.mjs', 'platform/ai/client.mjs', 'platform/center/index.mjs',
-      'platform/modules/index.mjs', 'platform/navigation/index.mjs']
+      'platform/modules/index.mjs', 'platform/navigation/index.mjs', 'platform/motion/effects.mjs']
     : ['entry/host.mjs', 'platform/host.mjs', 'platform/wire.mjs', 'platform/shared/data.mjs',
       'platform/shared/guard.mjs', 'platform/core/index.mjs', 'platform/apps/index.mjs', 'platform/ai/index.mjs',
       'platform/ai/llm.mjs', 'platform/ai/usage.mjs'];

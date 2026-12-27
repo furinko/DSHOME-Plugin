@@ -108,12 +108,6 @@ export function createUi(React) {
       onSelectCapture: capture, onBlurCapture: capture, onFocusCapture: capture },
     assistant ? chat : el('header', 'cap', h('h2', { id: titleId }, title), chat, icon('×', t('Cancel'), onClose, { disabled: busy })), children));
   }
-  function Mark() {
-    return h('svg', { viewBox: '0 0 48 40', className: 'whc-mark', 'aria-hidden': true },
-      h('path', { fill: 'currentColor', d: 'M4 22c4-12 12-16 23-11 4 2 6 6 10 4 2-1-1-6 1-10 5 3 6 7 5 10l4-1c-1 8-6 9-10 10C30 38 9 37 4 25Q2 24 4 22Z' }),
-      h('circle', { cx: 13, cy: 19, r: 1.7, fill: 'var(--whc-card)' }),
-      h('path', { d: 'M6 25q8 5 17 0M17 6l-2-3m6 3 3-4', stroke: 'var(--whc-card)', strokeWidth: 2, fill: 'none', strokeLinecap: 'round' }));
-  }
   function Tide() {
     return h('svg', { viewBox: '0 0 460 190', preserveAspectRatio: 'xMaxYMax meet', className: 'whc-tide', 'aria-hidden': true },
       h('circle', { cx: 300, cy: 85, r: 68, fill: 'currentColor', opacity: .1 }),
@@ -126,5 +120,5 @@ export function createUi(React) {
     return el('div', 'cover', app.modules.slice(0, 4).map(m => h('div', { className: 'whc-mini ' + m.kind, key: m.key },
       h('span', null, m.title), h('i'), h('i'), h('i'))));
   }
-  return { h, el, row, note, button, icon, input, select, field, check, Project, Layer, Mark, Tide, Cover };
+  return { h, el, row, note, button, icon, input, select, field, check, Project, Layer, Tide, Cover };
 }

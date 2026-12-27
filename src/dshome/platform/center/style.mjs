@@ -17,7 +17,7 @@ export const css = `
 .whc-root .whc-btn:disabled{cursor:not-allowed;opacity:.5}.whc-root :is(.whc-btn,.whc-input,summary):focus-visible{outline:2px solid var(--whc-blue);outline-offset:2px}
 .whc-root .whc-input{flex:1;min-width:110px}.whc-root textarea.whc-input{width:100%;resize:vertical;flex:none}.whc-root input[type=checkbox]{accent-color:var(--whc-blue)}
 .whc-stack,.whc-canvas,.whc-prompt,.whc-list{display:flex;flex-direction:column;gap:14px}.whc-grow{flex:1}.whc-row,.whc-bar,.whc-nav,.whc-tab,.whc-tabs,.whc-module,.whc-project,.whc-status,.whc-check,.whc-cap{display:flex;align-items:center;gap:8px}
-.whc-row,.whc-project,.whc-status,.whc-module{flex-wrap:wrap;overflow-wrap:anywhere}.whc-note,.whc-btn small{font-size:13px;color:var(--whc-muted)}.whc-field{display:flex;flex-direction:column;gap:5px;flex:1}.whc-project{flex:1;min-width:min(100%,205px)!important}.whc-check{cursor:pointer;padding:4px 0}.whc-mark{width:32px;height:29px;color:var(--whc-blue);flex:none}
+.whc-row,.whc-project,.whc-status,.whc-module{flex-wrap:wrap;overflow-wrap:anywhere}.whc-note,.whc-btn small{font-size:13px;color:var(--whc-muted)}.whc-field{display:flex;flex-direction:column;gap:5px;flex:1}.whc-project{flex:1;min-width:min(100%,205px)!important}.whc-check{cursor:pointer;padding:4px 0}
 .whc-hub,.whc-work{overflow:auto;flex:1;min-height:0}.whc-canvas{width:min(100%,1190px);margin:auto;padding:clamp(16px,4cqw,48px);gap:22px}.whc-nav,.whc-tabs{overflow-x:auto;flex-wrap:nowrap;padding:3px}.whc-nav .whc-btn,.whc-tab,.whc-bar>.whc-btn{flex:none}
 .whc-hero{position:relative;overflow:hidden;isolation:isolate;padding:clamp(20px,4cqw,44px);background:linear-gradient(120deg,var(--whc-tint),color-mix(in srgb,var(--whc-blue) 18%,var(--whc-card)));border-radius:23px}
 .whc-hero small{color:var(--whc-blue);font-weight:600}.whc-root .whc-hero h2{font-size:clamp(22px,3.4cqw,35px);margin:8px 0 14px;max-width:65%;letter-spacing:-.04em}.whc-tide{position:absolute;right:0;bottom:0;height:100%;width:54%;color:var(--whc-blue);z-index:-1}
@@ -33,7 +33,7 @@ export const css = `
 .whc-collection{width:100%;display:grid;gap:8px}.whc-samples{display:grid;gap:6px}.whc-samples.board{grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr))}.whc-samples b{background:var(--whc-tint);border-radius:8px;padding:9px 12px}.whc-samples.board b{min-height:62px;border-top:2px solid var(--whc-blue)}
 .whc-shade{grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr)}.whc-sheet>.whc-status{position:sticky;top:60px;z-index:1}.whc-ai>.whc-status{top:0}
 .whc-titlebar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
-.whc-titlebar .whc-mark{width:28px;height:26px}.whc-titlebar>h1{flex:none}
+.whc-titlebar>h1{flex:none}
 .whc-titlebar>.whc-btn{min-height:28px;padding:3px 8px;font-size:12px;border-radius:7px}
 .whc-title-actions{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
 .whc-title-actions .whc-btn{min-height:30px;padding:4px 11px;font-size:12px;border-radius:8px}
@@ -73,5 +73,5 @@ export const css = `
 .whc-root .whc-btn.whc-create-card:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary);background:var(--whc-tint);color:var(--dsw-alias-brand-primary)}
 .whc-root .whc-btn.whc-create-card:hover:not(:disabled) b{color:var(--dsw-alias-brand-primary)}
 .whc-list .whc-create-card{min-height:56px;flex-direction:row;gap:10px;width:min(100%,480px);height:auto;padding:10px 14px}
-@container (max-width:580px){.whc-canvas{gap:14px}.whc-canvas>.whc-row>.whc-input{flex-basis:100%}.whc-tide{opacity:.25}.whc-root .whc-hero h2{max-width:100%}.whc-bar{gap:2px;padding:4px}.whc-root .whc-bar>.whc-btn{padding-inline:4px}.whc-bar .whc-mark{display:none}.whc-root .whc-tab .plain{max-width:110px}.whc-sheet{border-radius:13px}.whc-card .whc-row{flex-wrap:nowrap}.whc-root .whc-project{flex-basis:100%}}
+@container (max-width:580px){.whc-canvas{gap:14px}.whc-canvas>.whc-row>.whc-input{flex-basis:100%}.whc-tide{opacity:.25}.whc-root .whc-hero h2{max-width:100%}.whc-bar{gap:2px;padding:4px}.whc-root .whc-bar>.whc-btn{padding-inline:4px}.whc-root .whc-tab .plain{max-width:110px}.whc-sheet{border-radius:13px}.whc-card .whc-row{flex-wrap:nowrap}.whc-root .whc-project{flex-basis:100%}}
 `;

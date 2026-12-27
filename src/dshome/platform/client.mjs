@@ -1,4 +1,5 @@
 import { fishPath } from './theme/fish.mjs';
+import { createModeTransitionWatcher } from './motion/effects.mjs';
 import { installTheme } from './theme/index.mjs';
 import { createModeSwitch, makeCss } from './switch.mjs';
 import { WHALE_SESSION_SLOT, createWhaleHostSlotComponents, registerWhaleHostSlots } from './studio/client/assistant-host.mjs';
@@ -29,7 +30,8 @@ export function registerPlatform(ctx, React, api, version, Studio) {
   const locale = () => ctx.locale.getSnapshot();
   // Keep navigation, controls and theme independent of the optional session
   // services. Replacing the main declaration retires even stale callbacks.
-  return ctx.slots.inject('main', () => {
+  const modeMotion = createModeTransitionWatcher({ ctx, panel, doc: globalThis.document });
+  const mainLease = ctx.slots.inject('main', () => {
     let navigation, disposed = false;
     const current = () => ctx.layout.panelInfo.getSnapshot().activePanelId;
     function select(target) {
@@ -129,4 +131,8 @@ export function registerPlatform(ctx, React, api, version, Studio) {
       return dispose;
     } catch (error) { dispose(); throw error; }
   });
+  return () => {
+    modeMotion.dispose();
+    mainLease?.();
+  };
 }
