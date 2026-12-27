@@ -162,3 +162,11 @@ test('Maker assignment carries generic information-architecture constraints with
   assert.ok(!prompt.includes('8–20 个') && prompt.includes('playbook') && prompt.includes('tool@1'));
   assert.equal(ENGINE_GUIDE.indexOf('canvas') < 4000, true, 'ENGINE_GUIDE frozen guide keeps canvas within default 4000-char inspect window');
 });
+
+test('Maker UI guides carry span, visibility and tool color guardrails without layout quotas', async () => {
+  const { DESIGN_GUIDE, TOOL_GUIDE } = await import('../../src/dshome/platform/studio/maker/guide.mjs');
+  assert.ok(DESIGN_GUIDE.includes('交互方案') && DESIGN_GUIDE.includes('8–12') && DESIGN_GUIDE.includes('visibleWhen') && DESIGN_GUIDE.includes('本表字段'));
+  assert.ok(DESIGN_GUIDE.includes('config.accent') && !DESIGN_GUIDE.includes('8–20') && !TOOL_GUIDE.includes('8–20'));
+  assert.ok(TOOL_GUIDE.includes('不要同时写 tone 和 color') && TOOL_GUIDE.includes('文字固定白色') && TOOL_GUIDE.includes('最多一个 tone:"accent"'));
+  assert.equal(ENGINE_GUIDE.indexOf('canvas') < 4000, true);
+});

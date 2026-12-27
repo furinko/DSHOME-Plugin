@@ -601,6 +601,13 @@ test('assistant system prompt has clean positive collaboration rules without inc
   }
 });
 
+test('assistant design prompt avoids view-count quotas and carries layout and color guardrails', () => {
+  const p = buildAssistantSystemPrompt({ boardId: 'b1', lastKnownBoard: { id: 'b1', name: '结构约束台', revision: 1 }, boardDigest: null, context: { selected: {} }, cards: new Map(), knownBoards: [], systemNotes: [] });
+  assert.ok(!p.includes('8–20') && !p.includes('分组不超过'));
+  assert.ok(p.includes('信息架构建议') && p.includes('8–12') && p.includes('visibleWhen') && p.includes('config.accent'));
+  assert.ok(p.includes('playbook') && p.includes('preserves'));
+});
+
 test('assistantGet refreshes live boardDigest so prompt section reflects external edits and row counts; collaboration cognition present', async t => {
   const { manager, store, board, access, env } = await directManager(t);
   env.addAgent('cog-sess');
