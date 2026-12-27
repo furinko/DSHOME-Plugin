@@ -6,15 +6,18 @@ import { css } from './style.mjs';
 const issueKey = (table,id,field)=>JSON.stringify([table,id,field]);
 const message = e=>String(e?.message || e);
 
-// Normalize one immutable presentation snapshot. Do not serialize the live engine result:
-// actions, visibility and selection must resolve through the same compiled definition.
-export function prepare(engine,definition,data,ui) {
-  const result = engine.evaluate(data,ui);
+function summarizeResult(definition,result) {
   const cards = arrange(definition).filter(({view})=>viewVisible(result,view));
   const waiting = waitingForInput(result);
   const problems = new Map(waiting ? [] : result.issues.map(i=>[issueKey(i.table,i.row,i.field),i]));
   const problem = (table,row,field)=>problems.get(issueKey(table.key,row._id,field.key));
   return {result,cards,problem,waiting};
+}
+
+// Normalize one immutable presentation snapshot. Do not serialize the live engine result:
+// actions, visibility and selection must resolve through the same compiled definition.
+export function prepare(engine,definition,data,ui) {
+  return summarizeResult(definition,engine.evaluate(data,ui));
 }
 
 export function reference(definition,baseline) {
@@ -62,8 +65,16 @@ export function createStudioViews(React) {
       if (!next) report('');
     }
     const engine = useMemo(()=>attempt(()=>createEngine(definition)),[definition]);
+    const lastComputed = useRef(null);
     const [toolState] = useState(()=>tabTools(draftOwner,instance));
-    const prepared = useMemo(()=>engine.failure ? engine : attempt(()=>prepare(engine,definition,data,ui)),[engine,definition,data,ui]);
+    const prepared = useMemo(()=>{
+      if (engine.failure) return engine;
+      const cached = lastComputed.current;
+      if (cached && cached.engine === engine && cached.data === data && cached.ui === ui) {
+        return attempt(()=>summarizeResult(definition,cached.result));
+      }
+      return attempt(()=>prepare(engine,definition,data,ui));
+    },[engine,definition,data,ui]);
     const {failure,result,cards,problem,waiting} = prepared;
     const original = useMemo(()=>attempt(()=>reference(definition,baseline)),[definition,baseline]);
     const safeCards = failure ? [] : cards;
@@ -92,6 +103,7 @@ export function createStudioViews(React) {
       let next = result;
       for (const item of actions) next = engine.applyAction(next.data,next.ui,item);
       verify?.(next);
+      lastComputed.current = {engine,data:next.data,ui:next.ui,result:next};
       if (write) onAction(action,next);
       updateUi(next.ui);
       report('');

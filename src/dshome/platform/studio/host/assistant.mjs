@@ -205,6 +205,7 @@ export function createAssistantManager(deps, options = {}) {
   const idFactory = typeof options.idFactory === 'function' ? options.idFactory : randomUUID;
 
   const sessions = new Map();
+  const digestOrigins = new WeakMap();
   const home = assistantHome();
   const state = createAssistantState(home, now, options.stateFs ?? (options.workspaceFs ? null : undefined));
   let disposed = false;
@@ -578,6 +579,7 @@ export function createAssistantManager(deps, options = {}) {
       if (updated.id === s.boardId && updated.revision >= (s.boardDigest?.revision ?? 0)) {
         s.lastKnownBoard = { id: updated.id, name: updated.name, revision: updated.revision, archived: updated.archived === true };
         s.boardDigest = buildBoardDigest(updated);
+        digestOrigins.set(s, { boardId: updated.id, digest: s.boardDigest });
       }
       const message = `确认卡「${card.title}」已原子写入工作台，写入版本 revision=${updated.revision}。`;
       const label = card.kind === 'design' ? '已应用改台确认卡' : '已写入数据修改确认卡';
@@ -710,6 +712,7 @@ export function createAssistantManager(deps, options = {}) {
         const board = await store.run({ action: 'get', id: s.boardId }, access.authorized);
         s.lastKnownBoard = { id: board.id, name: board.name, revision: board.revision, archived: board.archived === true };
         s.boardDigest = buildBoardDigest(board);
+        digestOrigins.set(s, { boardId: board.id, digest: s.boardDigest });
       } catch { /* board may be missing; binding still works for other boards */ }
     }
   }
@@ -760,8 +763,10 @@ export function createAssistantManager(deps, options = {}) {
       s.removePeerListener = () => s.peer.removeEventListener('abort', onAbort);
     }
     s.owner = access.owner ?? s.owner;
-    if (project) s.boardDigest = buildBoardDigest(board);
-    else await refreshBoardCache(s, access);
+    if (project) {
+      s.boardDigest = buildBoardDigest(board);
+      digestOrigins.set(s, { boardId: board?.id, digest: s.boardDigest });
+    } else await refreshBoardCache(s, access);
     if (!sessionAlive(s) || !access.authorized()) throw domainError('DENIED');
     ensurePromptSection(s);
     if (!resumed) {
@@ -787,11 +792,29 @@ export function createAssistantManager(deps, options = {}) {
       await linkage.refreshTasksIfDue(s);
       s.updatedAt = now();
       if (s.boardId) {
-        try {
-          const board = await store.run({ action: 'get', id: s.boardId }, access.authorized);
-          s.lastKnownBoard = { id: board.id, name: board.name, revision: board.revision, archived: board.archived === true };
-          s.boardDigest = buildBoardDigest(board);
-        } catch {}
+        let cached = false;
+        if (typeof store.summary === 'function') {
+          try {
+            const summary = await store.summary(s.boardId, access.authorized);
+            const origin = digestOrigins.get(s);
+            const last = s.lastKnownBoard, digest = s.boardDigest, archived = summary?.archived === true;
+            if (summary?.id === s.boardId && last && digest && origin
+              && origin.digest === digest && origin.boardId === summary.id
+              && last.id === summary.id && last.revision === summary.revision && last.name === summary.name && last.archived === archived
+              && digest.revision === summary.revision && digest.name === summary.name && digest.archived === archived) {
+              s.lastKnownBoard = { id: summary.id, name: summary.name, revision: summary.revision, archived };
+              cached = true;
+            }
+          } catch {}
+        }
+        if (!cached) {
+          try {
+            const board = await store.run({ action: 'get', id: s.boardId }, access.authorized);
+            s.lastKnownBoard = { id: board.id, name: board.name, revision: board.revision, archived: board.archived === true };
+            s.boardDigest = buildBoardDigest(board);
+            digestOrigins.set(s, { boardId: board.id, digest: s.boardDigest });
+          } catch {}
+        }
       }
       ensurePromptSection(s);
       return snapshot(s);

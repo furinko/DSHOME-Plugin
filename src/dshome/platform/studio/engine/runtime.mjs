@@ -2,7 +2,14 @@ import { ENGINE_LIMITS as L, ensure, line, own, round, shape, snapshot, validSca
 import { calculate } from './expression.mjs';
 
 export function checkData(plan, input) {
-  const data = snapshot(input,'data',L.dataBytes);
+  return validateData(plan,snapshot(input,'data',L.dataBytes));
+}
+// Batch steps mutate an engine-private snapshot() copy, so pure-JSON descriptors
+// and prototypes hold by construction; full snapshot and byte cap run at batch end.
+export function checkDataStep(plan, data) {
+  return validateData(plan,data);
+}
+function validateData(plan, data) {
   shape(data,[...plan.tables.keys()],'data');
   let records = 0, cells = 0;
   for (const t of plan.tables.values()) {
@@ -15,18 +22,23 @@ export function checkData(plan, input) {
     ensure(records <= L.rows && cells <= L.cells,p,'记录或单元格数量超限','LIMIT');
     const ids = new Set(), keys = new Set();
     const raw = t.fields.filter(f => !f.formula);
-    const allowed = ['_id',...raw.map(f => f.key)];
-    for (const [index,row] of source.entries()) {
-      const at = `${p}[${index}]`;
-      shape(row,allowed,at);
-      line(row._id,at+'._id',256);
+    const allowed = new Set(['_id',...raw.map(f => f.key)]);
+    for (let index = 0; index < source.length; index++) {
+      const row = source[index], at = `${p}[${index}]`;
+      ensure(row !== null && typeof row === 'object' && !Array.isArray(row),at,'需对象');
+      for (const k of Object.keys(row)) if (!allowed.has(k)) ensure(false,`${at}.${k}`,'不支持的字段');
+      if (typeof row._id !== 'string' || row._id.length > 256 || !row._id.trim() || /[\u0000-\u001f\u007f]/.test(row._id)) line(row._id,at+'._id',256);
       ensure(!ids.has(row._id),at+'._id','记录 ID 重复','DUPLICATE'); ids.add(row._id);
       if (t.primary) {
         const id = row[t.primary];
-        ensure(id != null && (typeof id !== 'string' || id.trim()),at+'.'+t.primary,'主键为空','MISSING');
-        ensure(!keys.has(id),at+'.'+t.primary,'主键重复','DUPLICATE'); keys.add(id);
+        if (id == null || (typeof id === 'string' && !id.trim())) ensure(false,at+'.'+t.primary,'主键为空','MISSING');
+        if (keys.has(id)) ensure(false,at+'.'+t.primary,'主键重复','DUPLICATE');
+        keys.add(id);
       }
-      for (const f of raw) ensure(validScalar(f,row[f.key] ?? null),at+'.'+f.key,'字段类型、范围、选项或必填约束不符合定义','TYPE');
+      for (const f of raw) {
+        const value = row[f.key] ?? null;
+        if (!validScalar(f,value)) ensure(false,at+'.'+f.key,'字段类型、范围、选项或必填约束不符合定义','TYPE');
+      }
     }
   }
   return data;
@@ -143,7 +155,9 @@ export function materialize(plan,data,ui,previous) {
   for (const t of plan.tables.values()) {
     const source = t.scan ? scanRows(plan,t) : data[t.key] || [];
     rows[t.key] = source.map(r => ({...r}));
-    indexes.set(t.key,new Map(rows[t.key].map(r => [r._id,r])));
+    const tableIndex = new Map();
+    for (const row of rows[t.key]) tableIndex.set(row._id,row);
+    indexes.set(t.key,tableIndex);
     if (ui.selected && !indexes.get(t.key).has(ui.selected[t.key])) delete ui.selected[t.key];
   }
   const context = makeContext(rows,errors);

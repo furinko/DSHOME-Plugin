@@ -1,6 +1,5 @@
-import { requestDigest } from '../execution/identity.mjs';
 import {
-  currentPending, loopVisitKey, needsReconciliation, nextStageKey, resolvePlaybookTransition, resolveStageInputs,
+  currentPending, definitionDigest, loopVisitKey, needsReconciliation, nextStageKey, resolvePlaybookTransition, resolveStageInputs,
   rowLabels, selectedPins, stageDefinitionsFor, stageFocusViews, stageSummaryFor,
 } from './playbook-graph.mjs';
 
@@ -25,8 +24,9 @@ export function playbookStatus(st, board, list, { focusStageKey = null, selected
     };
   }
 
+  const scope = { indexes: new Map() };
   const stageTasks = st?.stageTasks ?? new Map();
-  const signature = requestDigest(board.definition);
+  const signature = definitionDigest(board);
   const same = signature === st?.stageSignature;
   const pins = selectedPins(board, same ? st.pins : null, st?.pipeline ? null : selected);
   const focusKeyForNext = focusStageKey ?? st?.activeStageKey ?? stages[0].key;
@@ -39,7 +39,7 @@ export function playbookStatus(st, board, list, { focusStageKey = null, selected
     const stalePendingCount = Math.max(0, pendingCount - committableCount);
     const committedInTask = sum?.committedProposals ?? 0;
     const resolved = template
-      ? resolveStageInputs({ board, template, stage: s, selected: selected ?? st?.lastSelected, pins })
+      ? resolveStageInputs({ board, template, stage: s, selected: selected ?? st?.lastSelected, pins }, scope)
       : { ok: false, message: '阶段任务模板不存在。', missing: [] };
 
     let state = 'idle';
@@ -57,7 +57,7 @@ export function playbookStatus(st, board, list, { focusStageKey = null, selected
     const rowCount = s.outputTable ? (board.data?.[s.outputTable]?.length ?? 0) : null;
     const nextKey = nextStageKey(stages, s);
     const trans = s.key === focusKeyForNext && s.branches?.length
-      ? resolvePlaybookTransition({ board, stages, stage: s, pins })
+      ? resolvePlaybookTransition({ board, stages, stage: s, pins }, scope)
       : { nextKey: s.branches?.length ? null : nextKey };
 
     return {
@@ -77,7 +77,7 @@ export function playbookStatus(st, board, list, { focusStageKey = null, selected
       missingInputs: resolved.missing ?? [],
       inputPreview: (resolved.inputs ?? []).map(inp => {
         const decl = (template?.inputs ?? []).find(i => i.key === inp.key);
-        return { key: inp.key, label: decl?.label ?? inp.key, count: inp.rowIds.length, labels: rowLabels(board, decl.table, inp.rowIds) };
+        return { key: inp.key, label: decl?.label ?? inp.key, count: inp.rowIds.length, labels: rowLabels(board, decl.table, inp.rowIds, scope) };
       }),
       committedCount: committedInTask,
     };
@@ -92,12 +92,12 @@ export function playbookStatus(st, board, list, { focusStageKey = null, selected
     activeStageKey, stages: outStages,
     loopPause: st?.loopPause ?? null,
     autoApprove: Boolean(st?.approval),
-    targets: summarizePins(board, pins),
+    targets: summarizePins(board, pins, scope),
     notice: st?.lastNotice ?? null, error: st?.lastError ?? null, revision: board.revision,
   };
 }
 
-function summarizePins(board, pins) {
+function summarizePins(board, pins, scope) {
   const out = [];
   const tableDefs = new Map((board.definition?.tables ?? []).map(td => [td.key, td]));
   for (const [tk, ids] of Object.entries(pins ?? {})) {
@@ -109,7 +109,7 @@ function summarizePins(board, pins) {
     const tDef = tableDefs.get(tk);
     out.push({
       table: tk, tableLabel: tDef?.label ?? tk, ids: validIds.slice(0, 8),
-      labels: rowLabels(board, tk, validIds),
+      labels: rowLabels(board, tk, validIds, scope),
     });
   }
   return out;

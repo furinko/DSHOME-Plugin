@@ -1,6 +1,7 @@
 import { CANVAS_GUIDE } from '../canvas/index.mjs';
 import { build } from './schema.mjs';
-import { checkData, checkUI, materialize } from './runtime.mjs';
+import { ensure } from './guard.mjs';
+import { checkData, checkDataStep, checkUI, materialize } from './runtime.mjs';
 import { apply, associate, toolFrame, viewVisible } from './actions.mjs';
 import { CAPABILITY_GUIDE } from './capabilities.mjs';
 export { ENGINE_LIMITS } from './guard.mjs';
@@ -38,7 +39,25 @@ export function engineFromPlan(plan) {
     apply(draft,action);
     return evaluate(draft.data,draft.ui);
   }
-  return {evaluate,applyAction};
+  function applyActions(data,ui,actions) {
+    ensure(Array.isArray(actions),'actions','动作须为数组');
+    if (!actions.length) return evaluate(data,ui);
+    let draftData = checkData(plan,data);
+    let checkedUi = checkUI(plan,ui);
+    let state = materialize(plan,draftData,checkedUi,previous);
+    previous = state.cache;
+    let current = associate(state.result,plan,state.cache);
+    for (let i = 0; i < actions.length; i++) {
+      apply(current,actions[i]);
+      draftData = i === actions.length - 1 ? checkData(plan,current.data) : checkDataStep(plan,current.data);
+      checkedUi = checkUI(plan,current.ui);
+      state = materialize(plan,draftData,checkedUi,previous);
+      previous = state.cache;
+      current = associate(state.result,plan,state.cache);
+    }
+    return current;
+  }
+  return {evaluate,applyAction,applyActions};
 }
 export function evaluate(definition,data,ui = {}) { return createEngine(definition).evaluate(data,ui); }
 export function applyAction(definition,data,ui,action) { return createEngine(definition).applyAction(data,ui,action); }

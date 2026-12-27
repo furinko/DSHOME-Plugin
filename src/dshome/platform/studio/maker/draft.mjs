@@ -1,4 +1,4 @@
-import { evaluate, applyAction, validateDefinition, waitingForInput, checkToolViews } from '../engine/index.mjs';
+import { evaluate, createEngine, validateDefinition, waitingForInput, checkToolViews } from '../engine/index.mjs';
 import { check, fail, object, own, shape, line, texts, patch, conceal } from './contract.mjs';
 import { reviewSuite } from './review.mjs';
 import { sameData } from '../../core/data.mjs';
@@ -241,9 +241,10 @@ export function workspace({source, draft, active, seedDefinition, seedReview, re
     const key = signature([fixture,actions]);
     if (!scenarios.has(key)) scenarios.set(key,scenarios.size+1);
     const scenario = scenarios.get(key);
-    let run = evaluate(definition,fixture);
+    const engine = createEngine(definition);
+    let run = engine.evaluate(fixture);
     for (const action of actions) {
-      try { run = applyAction(definition,run.data,run.ui,action); }
+      try { run = engine.applyAction(run.data,run.ui,action); }
       catch (error) {
         if (action?.type !== 'run' || !hard(error.code)) throw error;
         const command = definition.actions?.find(a=>a.key === action.key);

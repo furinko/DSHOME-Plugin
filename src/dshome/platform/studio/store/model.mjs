@@ -1,5 +1,5 @@
 import { assertData, sameData } from '../../core/data.mjs';
-import { createEngine } from '../engine/index.mjs';
+import { createEngine, engineFromPlan } from '../engine/index.mjs';
 import { build } from '../engine/schema.mjs';
 import { checkData } from '../engine/runtime.mjs';
 
@@ -101,7 +101,10 @@ function consistentSources(draft) {
 // One plan per validation. The base and current rows share the same definition.
 function validator(input) {
   const plan = engine(() => build(input));
-  return { definition: plan.definition, validate: data => engine(() => checkData(plan, data)) };
+  return { definition: plan.definition, plan, validate: data => engine(() => checkData(plan, data)) };
+}
+export function compileDefinition(input) {
+  return validator(input);
 }
 
 export function parseDraft(input) {
@@ -110,14 +113,14 @@ export function parseDraft(input) {
   const data = validate(input.data ?? {});
   return consistentSources({ definition, data, ...metadata(definition, input, data) });
 }
-export function ensureBoard(board) {
+function ensureBoardWith(board, compile, checkBase) {
   guardJson(board);
   validProject(board.project);
   check(board.name === board.definition.name);
   board.archived = board.archived ?? false;
   check(typeof board.archived === 'boolean', '工作台归档状态无效。');
-  const { validate } = validator(board.definition);
-  validate(board.base);
+  const { validate } = compile();
+  if (checkBase) validate(board.base);
   validate(board.data);
   check(sameData(metadata(board.definition, board, board.base), {
     bindings: board.bindings, evidence: board.evidence, assumptions: board.assumptions, checks: board.checks, warnings: board.warnings,
@@ -125,14 +128,19 @@ export function ensureBoard(board) {
   }));
   return board;
 }
-export function editData(board, actions) {
+export function ensureBoard(board) {
+  return ensureBoardWith(board, () => validator(board.definition), true);
+}
+// edit keeps the base and definition that load() already validated in this transaction.
+export function ensureEditedBoard(board, current, compiled) {
+  return ensureBoardWith(board, () => compiled, board.base !== current.base || board.definition !== current.definition);
+}
+export function editData(board, actions, plan) {
   check(Array.isArray(actions) && actions.length > 0 && actions.length <= 512, '一次保存须含 1–512 个编辑操作。');
   check(actions.some(a => a && !['select', 'filter'].includes(a.type)), '不能仅保存选择或筛选条件。');
   return engine(() => {
-    const runtime = createEngine(board.definition);
-    let data = board.data, ui = {};
-    for (const action of actions) ({ data, ui } = runtime.applyAction(data, ui, action));
-    return data;
+    const runtime = plan ? engineFromPlan(plan) : createEngine(board.definition);
+    return runtime.applyActions(board.data, {}, actions).data;
   });
 }
 

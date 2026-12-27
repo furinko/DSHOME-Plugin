@@ -4,7 +4,7 @@ import { EXECUTION_LIMITS } from '../execution/contract.mjs';
 import { requestDigest } from '../execution/identity.mjs';
 import { executeTaskBatch, batchOutcomeFor, formatBatchMessage, pickBatchProposals } from './task-batch.mjs';
 import {
-  chainStepCap, loopVisitKey, stageTaskTitle, belongsToStage, stageSummaryFor,
+  chainStepCap, definitionDigest, loopVisitKey, stageTaskTitle, belongsToStage, stageSummaryFor,
   currentPending, needsReconciliation, selectedPins, resolveStageInputs, resolvePlaybookTransition, stageDefinitionsFor,
 } from './playbook-graph.mjs';
 
@@ -139,7 +139,7 @@ export function createPlaybookRunner(deps, options = {}) {
   // Build a private candidate. Publish targets and authority only after the
   // task kernel has durably accepted the first command.
   function newSegment(st, board, stages, launch, access) {
-    const signature = requestDigest(board.definition);
+    const signature = definitionDigest(board);
     const same = st.stageSignature === signature;
     const { mode = 'step', provider, model, selected = {}, root } = launch;
     return {
@@ -177,7 +177,7 @@ export function createPlaybookRunner(deps, options = {}) {
     fail('NO_MODEL', '没有可用模型路线，请先确认模型可用或在发起时指定 provider 与 model。');
   }
 
-  async function startStageRun(st, board, stage, summaries, access, launch) {
+  async function startStageRun(st, board, stage, summaries, access, launch, scope) {
     const info = stageDefinitionsFor(board);
     const segment = launch ? newSegment(st, board, info.stages, launch, access) : st;
     const template = info.templates.get(stage.taskKey);
@@ -191,7 +191,7 @@ export function createPlaybookRunner(deps, options = {}) {
     if (currentPending(existing)) {
       return { outcome: 'needs_review', taskId: existing.id, message: `阶段「${stage.label}」仍有待审提案，请先核对并处理。` };
     }
-    const resolved = resolveStageInputs({ board, template, stage, selected: segment.lastSelected, pins: segment.pins });
+    const resolved = resolveStageInputs({ board, template, stage, selected: segment.lastSelected, pins: segment.pins }, scope);
     if (!resolved.ok) return { outcome: 'needs_input', message: resolved.message, missing: resolved.missing };
     const route = await resolveRoute(segment, board, stage, summaries);
     if (!access.authorized()) fail('CANCELLED', '本次启动已取消。');
@@ -234,7 +234,7 @@ export function createPlaybookRunner(deps, options = {}) {
     return { outcome: 'started', taskId: task.id, message: st.lastNotice };
   }
 
-  function advanceSettledStage(st, board, stage, task, { stages, templates }) {
+  function advanceSettledStage(st, board, stage, task, { stages, templates }, scope) {
     applyCommittedPins(st, task);
     const committedInTask = (task.proposals ?? []).filter(p => p.status === 'committed').length;
     if (task.status !== 'completed') return false;
@@ -261,7 +261,7 @@ export function createPlaybookRunner(deps, options = {}) {
       st.zeroCommitStreak = 0;
     }
 
-    const trans = resolvePlaybookTransition({ board, stages, stage, pins: st.pins });
+    const trans = resolvePlaybookTransition({ board, stages, stage, pins: st.pins }, scope);
     if (trans.blocked) {
       haltPipeline(st, trans.blocked, 'NEEDS_INPUT', { stageKey: stage.key });
       return false;
@@ -324,6 +324,7 @@ export function createPlaybookRunner(deps, options = {}) {
           else stopAutoApproveWithNotice(st, '连接或授权已失效，自动批准已关闭。');
           break;
         }
+        const scope = { indexes: new Map() };
 
         if (st.pipeline) {
           let board, task, boardRev, stage, defInfo;
@@ -331,7 +332,7 @@ export function createPlaybookRunner(deps, options = {}) {
             board = await readBoard(boardId, ka.authorized);
             if (!ka.authorized()) break;
             if (board.archived) fail('INVALID', '工作台已归档。');
-            if (st.stageSignature !== requestDigest(board.definition)) fail('STALE', '流程定义已变更，请重新确认。');
+            if (st.stageSignature !== definitionDigest(board)) fail('STALE', '流程定义已变更，请重新确认。');
             defInfo = stageDefinitionsFor(board);
             stage = defInfo.stages.find(s => s.key === st.activeStageKey);
             if (!stage) fail('STALE', '当前阶段已不存在。');
@@ -339,7 +340,7 @@ export function createPlaybookRunner(deps, options = {}) {
             if (!taskId) {
               const { tasks: summaries } = await tasks.run({ action: 'taskList', id: boardId, board }, ka);
               if (!ka.authorized()) break;
-              const started = await startStageRun(st, board, stage, summaries, ka);
+              const started = await startStageRun(st, board, stage, summaries, ka, undefined, scope);
               if (started.outcome !== 'started') {
                 haltPipeline(st, started.message, started.outcome === 'needs_input' ? 'NEEDS_INPUT' : 'NEEDS_REVIEW', { stageKey: stage.key });
               }
@@ -422,7 +423,7 @@ export function createPlaybookRunner(deps, options = {}) {
             break;
           }
 
-          if (advanceSettledStage(st, board, stage, task, defInfo)) continue;
+          if (advanceSettledStage(st, board, stage, task, defInfo, scope)) continue;
           break;
         }
 
@@ -669,7 +670,7 @@ export function createPlaybookRunner(deps, options = {}) {
     }
 
     if (r.action === 'playbookDecide') {
-      const signature = requestDigest(board.definition);
+      const signature = definitionDigest(board);
       const stageKey = stage.key;
       const ka = { signal: access.signal, authorized: access.authorized };
       const listRes = await tasks.run({ action: 'taskList', id: boardId, board }, ka);
@@ -716,7 +717,7 @@ export function createPlaybookRunner(deps, options = {}) {
         } else {
           const boardForNext = await readBoard(boardId, access.authorized);
           const pins = selectedPins(boardForNext, st.pins, r.selected);
-          const trans = requestDigest(boardForNext.definition) === signature
+          const trans = definitionDigest(boardForNext) === signature
             ? resolvePlaybookTransition({ board: boardForNext, stages, stage, pins })
             : { blocked: '阶段定义已变化，请刷新后重新确认。' };
           const nextKey = trans.nextKey;

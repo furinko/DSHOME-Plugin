@@ -207,6 +207,16 @@ export function createTaskKernel(deps = {}) {
     return board;
   }
 
+  async function readBoardSummary(id, access) {
+    fail(store && typeof store.run === 'function', 'UNAVAILABLE', '当前环境缺少工作台存储服务。');
+    const authorized = storeAuthorized(access);
+    const board = typeof store.summary === 'function'
+      ? await store.summary(id, authorized)
+      : await store.run({ action: 'get', id }, authorized);
+    fail(board && board.id === id, 'NOT_FOUND', '找不到该工作台。');
+    return board;
+  }
+
   // -------------------------------------------------------------------------
   // Ledger loading, orphan normalization and persistence
   // -------------------------------------------------------------------------
@@ -781,7 +791,7 @@ export function createTaskKernel(deps = {}) {
   async function taskList(r, access) {
     checkAccess(access);
     // Only the host's stage runner supplies an already authorized board snapshot.
-    const board = r.board?.id === r.id ? r.board : await readBoard(r.id, access);
+    const board = r.board?.id === r.id ? r.board : await readBoardSummary(r.id, access);
     const ledger = await exclusive(() => loadLedger(r.id));
     const launch = r.launch && checkReceipt(ledger, r.launch.id, r.launch.digest);
     return {
@@ -797,7 +807,7 @@ export function createTaskKernel(deps = {}) {
 
   async function taskGet(r, access) {
     checkAccess(access);
-    const board = await readBoard(r.id, access);
+    const board = await readBoardSummary(r.id, access);
     const ledger = await exclusive(() => loadLedger(r.id));
     if (!ledger) throw problem('NOT_FOUND', '找不到该任务的台账。');
     const task = findTask(ledger, r.taskId);

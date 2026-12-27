@@ -1,10 +1,59 @@
 import { build as buildPlan } from '../engine/schema.mjs';
 import { materialize, checkData, checkUI, makeContext } from '../engine/runtime.mjs';
+import { requestDigest } from '../execution/identity.mjs';
 
 const TITLE_TAG = '[阶段:';
 const MAX_STAGES_FALLBACK = 16;
 const DEFAULT_LOOP_MAX_VISITS = 3;
+const DEFINITION_DIGEST_MAX = 128;
 const planWeakCache = new WeakMap();
+const definitionDigests = new Map();
+
+export function definitionDigest(board) {
+  if (!board || typeof board.id !== 'string' || !board.id || !Number.isSafeInteger(board.revision)) {
+    return requestDigest(board?.definition);
+  }
+  const key = `${board.id}:${board.revision}`;
+  if (definitionDigests.has(key)) {
+    const hit = definitionDigests.get(key);
+    definitionDigests.delete(key);
+    definitionDigests.set(key, hit);
+    return hit;
+  }
+  const value = requestDigest(board.definition);
+  definitionDigests.set(key, value);
+  while (definitionDigests.size > DEFINITION_DIGEST_MAX) {
+    definitionDigests.delete(definitionDigests.keys().next().value);
+  }
+  return value;
+}
+
+function graphScope(scope) {
+  const local = scope ?? {};
+  if (!local.indexes) local.indexes = new Map();
+  return local;
+}
+
+function rowIndex(scope, rows) {
+  const local = graphScope(scope);
+  let byId = local.indexes.get(rows);
+  if (!byId) {
+    byId = new Map();
+    for (const row of rows) if (!byId.has(row._id)) byId.set(row._id, row);
+    local.indexes.set(rows, byId);
+  }
+  return byId;
+}
+
+function checkedDataFor(plan, data, scope) {
+  const local = graphScope(scope);
+  const checks = local.checks ?? (local.checks = new Map());
+  const hit = checks.get(plan);
+  if (hit && hit.dataRef === data) return hit.checked;
+  const checked = checkData(plan, data);
+  checks.set(plan, { dataRef: data, checked });
+  return checked;
+}
 
 function compiledPlanFor(definition) {
   if (!definition || typeof definition !== 'object') return null;
@@ -80,11 +129,11 @@ export function selectedPins(board, pins, selected) {
 
 // A missing selection and a lost target carry different intent. Never substitute
 // a different row for a selection that has disappeared, even for optional inputs.
-function targets(rows, requested, multiple = false, optional = false) {
+function targets(rows, requested, multiple = false, optional = false, scope) {
   const ids = [...new Set(requested ?? [])];
   if (ids.length) {
-    const available = new Set(rows.map(row => row._id));
-    if (ids.some(id => !available.has(id))) return { reason: 'lost' };
+    const byId = rowIndex(scope, rows);
+    if (ids.some(id => !byId.has(id))) return { reason: 'lost' };
     if (ids.length > (multiple ? 8 : 1)) return { reason: 'ambiguous' };
     return { ids };
   }
@@ -93,30 +142,33 @@ function targets(rows, requested, multiple = false, optional = false) {
   return { ids: rows.slice(0, 8).map(row => row._id) };
 }
 
-export function rowLabels(board, table, ids) {
+export function rowLabels(board, table, ids, scope) {
   const primary = board.definition.tables.find(t => t.key === table)?.primary;
+  const rows = board.data?.[table] ?? [];
+  const byId = rowIndex(scope, rows);
   return ids.slice(0, 3).map(id => {
-    const row = board.data[table]?.find(r => r._id === id);
+    const row = byId.get(id);
     return String((primary && row?.[primary]) || id).slice(0, 40);
   });
 }
 
-function targetMessage(board, table, reason) {
+function targetMessage(board, table, reason, scope) {
   const label = board.definition.tables.find(t => t.key === table)?.label ?? table;
   const rows = board.data[table] ?? [];
   if (!rows.length) return `「${label}」表当前无记录，请先补齐数据`;
-  const names = rowLabels(board, table, rows.slice(0, 3).map(r => r._id));
+  const names = rowLabels(board, table, rows.slice(0, 3).map(r => r._id), scope);
   const detail = reason === 'lost' ? '原目标已不存在' : '存在多个候选';
   return `「${label}」${detail}，请重新选择目标（${names.join('、')}${rows.length > names.length ? '…' : ''}）`;
 }
 
-export function resolveStageInputs({ board, template, stage, selected = {}, pins = {} }) {
+export function resolveStageInputs({ board, template, stage, selected = {}, pins = {} }, scope) {
+  const local = graphScope(scope);
   const allowEmpty = new Set(stage.allowEmptyInputs);
   const inputs = [], skipped = [], missing = [];
   for (const inp of template.inputs ?? []) {
     const rows = board.data?.[inp.table] ?? [];
     const requested = (!inp.multiple && pins?.[inp.table]) || selected?.[inp.table];
-    const { ids, reason } = targets(rows, requested, inp.multiple, inp.required === false);
+    const { ids, reason } = targets(rows, requested, inp.multiple, inp.required === false, local);
     if (ids?.length) {
       inputs.push({ key: inp.key, rowIds: ids });
     } else if (!reason && (inp.required === false || allowEmpty.has(inp.key))) {
@@ -127,12 +179,12 @@ export function resolveStageInputs({ board, template, stage, selected = {}, pins
     }
   }
   const message = missing.length
-    ? `阶段「${stage.label}」需要补选输入。${missing.map(m => targetMessage(board, m.table, m.reason)).join('。')}。`
+    ? `阶段「${stage.label}」需要补选输入。${missing.map(m => targetMessage(board, m.table, m.reason, local)).join('。')}。`
     : null;
   return { ok: missing.length === 0, inputs, skipped, missing, message };
 }
 
-export function resolvePlaybookTransition({ board, stages, stage, pins = {} }) {
+export function resolvePlaybookTransition({ board, stages, stage, pins = {} }, scope) {
   const fallback = nextStageKey(stages, stage);
   if (!board?.definition || !stage?.branches?.length) return { nextKey: fallback, matchedBranch: null };
   let plan;
@@ -140,16 +192,21 @@ export function resolvePlaybookTransition({ board, stages, stage, pins = {} }) {
   const pStage = plan?.playbook?.stages?.find(s => s.key === stage.key);
   const branches = Array.isArray(pStage?.branches) ? pStage.branches : [];
   if (!branches.length) return { nextKey: fallback, matchedBranch: null };
+  const local = graphScope(scope);
+  let checked;
+  try {
+    checked = checkedDataFor(plan, board.data, local);
+  } catch { return { nextKey: fallback, matchedBranch: null }; }
   let m;
   try {
-    m = materialize(plan, checkData(plan, board.data), checkUI(plan, {}), null);
+    m = materialize(plan, checked, checkUI(plan, {}), null);
   } catch { return { nextKey: fallback, matchedBranch: null }; }
   const ctx = makeContext(m.result.rows, m.cache.errors);
   const allRows = m.result.rows ?? {};
   for (const br of branches) {
     const tRows = Array.isArray(allRows[br.table]) ? allRows[br.table] : [];
-    const { ids, reason } = targets(tRows, pins[br.table]);
-    if (reason) return { nextKey: null, matchedBranch: null, blocked: targetMessage(board, br.table, reason) };
+    const { ids, reason } = targets(tRows, pins[br.table], false, false, local);
+    if (reason) return { nextKey: null, matchedBranch: null, blocked: targetMessage(board, br.table, reason, local) };
     const targetRows = tRows.filter(row => ids.includes(row._id));
     if (!targetRows.length) continue;
     let hit = false;

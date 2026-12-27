@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { digest, transaction } from './pages.mjs';
-import { check, editData, ensureBoard, guardJson, MIB, parseDraft, record, revisionOf, summary, validProject } from './model.mjs';
+import { check, compileDefinition, editData, ensureBoard, ensureEditedBoard, guardJson, MIB, parseDraft, record, revisionOf, summary, validProject } from './model.mjs';
 import { refresh } from './refresh.mjs';
 import { scenarios } from './scenarios.mjs';
 import { projectDocument } from './projects.mjs';
@@ -59,7 +59,7 @@ async function dispatch(request, entries, load, publish, session, { prepare, tra
     if (action === 'receipt') return null;
     hash = signature(request);
   }
-  let board;
+  let board, priorBoard, compiled;
   if (action === 'create') {
     const draft = parseDraft(request.draft), project = request.project ?? '';
     validProject(project);
@@ -102,14 +102,19 @@ async function dispatch(request, entries, load, publish, session, { prepare, tra
       } else if (action === 'previewRefresh') {
         return refresh(current, request.draft, undefined, true);
       } else if (action === 'refresh') board = refresh(current, request.draft, request.resolutions, false);
-      else if (action === 'edit') board = { ...current, data: editData(current, request.actions) };
+      else if (action === 'edit') {
+        compiled = compileDefinition(current.definition);
+        priorBoard = current;
+        board = { ...current, data: editData(current, request.actions, compiled.plan) };
+      }
       else if (action === 'revise') board = { ...current, ...revisionOf(current, request.draft) };
     }
   }
   board.name = board.definition.name;
   board.updatedAt = Date.now();
   board.revision++;
-  ensureBoard(board);
+  if (compiled) ensureEditedBoard(board, priorBoard, compiled);
+  else ensureBoard(board);
   const stored = await publish(board, requestId, hash);
   published.add(stored);
   return stored;
@@ -142,6 +147,14 @@ export function createStore(facility) {
   }
   return {
     signal: life.signal,
+    async summary(id, authorized = () => true) {
+      const active = begin(authorized);
+      return enqueue(active, false, async (entries) => {
+        const latest = entries.findLast(entry => entry.id === id);
+        check(latest, absent, 'NOT_FOUND');
+        return summary(latest);
+      });
+    },
     async projects(id, authorized, update, { summaryOnly = false } = {}) {
       const active = begin(authorized);
       check(update === undefined || typeof update === 'function');

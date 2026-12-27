@@ -1,5 +1,16 @@
 import { createEngine, selectedRow } from '../engine/index.mjs';
 
+const engineCache = new WeakMap();
+
+function engineFor(definition) {
+  let engine = engineCache.get(definition);
+  if (!engine) {
+    engine = createEngine(definition);
+    engineCache.set(definition, engine);
+  }
+  return engine;
+}
+
 export function normalizeSelected(selected) {
   const out = {};
   if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return out;
@@ -20,7 +31,7 @@ export function projectSelection({ board, data, ui }, table) {
   const source = definition.tables.find(item => item.key === table);
   if (!source || source.scan) return null;
   try {
-    const result = createEngine(definition).evaluate(data ?? board.data, ui ?? {});
+    const result = engineFor(definition).evaluate(data ?? board.data, ui ?? {});
     const row = selectedRow(result, { table });
     if (!row) return null;
     for (const key of Object.keys(selected)) {
