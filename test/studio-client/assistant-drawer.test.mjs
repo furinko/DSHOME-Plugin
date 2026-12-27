@@ -1041,3 +1041,54 @@ test('待办两组可独立折叠且收起时子项保留在树中，内联 diff
   assert.match(cssText, /\.wsc-asst-inline-item\{display:block/, 'inline field line uses normal text flow so spaces render');
   assert.match(cssText, /scrollbar-color:/, 'scrollable group body has visible scrollbar thumb');
 });
+
+
+test('默认对话视图不被待办遮挡，切到待办整幅展示且会话保持挂载不重开会话', async t => {
+  const card = {
+    cardId: 'c-view', kind: 'data', boardId: boardObj.id, baseRevision: 9, title: '改表卡', status: 'pending', createdAt: 1, opsCount: 1,
+    ops: [{ op: 'edit', table: 't', tableLabel: '表', id: 'r1', rowLabel: '行1', changes: [{ field: 'k', fieldLabel: '键', beforePreview: '旧', afterPreview: '新' }] }],
+  };
+  const { runtime, calls, bridge } = mountSavedSession(t, req => ({
+    sessionId: req.sessionId ?? 'hs-saved', boardId: boardObj.id, status: 'bound', seq: 3, approvalMode: 'manual',
+    cards: [card], trackedTasks: [], canStopTasks: false,
+  }));
+  await settleUntil(runtime, () => runtime.all(n => n.props?.['data-fake-session-provider']).length === 1, 'embedded session provider mounted');
+
+  const tabBtn = view => runtime.find(n => n.props?.['data-assistant-view'] === view);
+  const todoBox = () => runtime.find(n => n.props?.['data-assistant-todo-panel'] === 'true');
+  const conv = () => runtime.find(n => n.props?.['data-assistant-host-conversation'] === 'true');
+  const providerIds = () => runtime.all(n => n.props?.['data-fake-session-provider']).map(n => n.props['data-fake-session-provider']);
+  const providerCount = () => providerIds().length;
+  const openCalls = () => calls.filter(c => c.action === 'assistantOpen').length;
+
+  assert.equal(tabBtn('chat').props['aria-pressed'], true, 'chat tab active by default');
+  assert.equal(tabBtn('todo').props['aria-pressed'], false);
+  assert.match(runtime.textOf(tabBtn('todo')), /待办1/, 'todo tab carries pending count badge');
+  assert.equal(todoBox().props.style?.display, 'none', 'todo box takes zero layout height in chat view');
+  assert.notEqual(conv().props.style?.display, 'none', 'conversation visible in chat view');
+  assert.equal(providerCount(), 1, 'embedded session provider mounted in chat view');
+
+  const openBeforeSwitch = openCalls();
+  runtime.click(tabBtn('todo'));
+  await runtime.settle(2);
+  assert.equal(tabBtn('todo').props['aria-pressed'], true);
+  assert.equal(todoBox().props.style?.display, 'flex', 'todo view takes full remaining flex space');
+  assert.equal(conv().props.style?.display, 'none', 'conversation hidden via CSS in todo view');
+  assert.equal(providerCount(), 1, 'session provider stays mounted (not unmounted) in todo view');
+  assert.ok(runtime.find(n => n.props?.['data-assistant-card'] === 'c-view'), 'cards rendered in todo view');
+
+  runtime.click(tabBtn('chat'));
+  await runtime.settle(2);
+  assert.equal(todoBox().props.style?.display, 'none');
+  assert.notEqual(conv().props.style?.display, 'none');
+  assert.equal(providerCount(), 1, 'same provider still mounted after round trip');
+  assert.equal(openCalls(), openBeforeSwitch, 'view switches never issue extra assistantOpen calls');
+
+  // If user collapsed todo body via legacy toggle, selecting todo view restores body visibility.
+  runtime.click(runtime.find(n => n.props?.['data-todo-box-toggle'] === 'true'));
+  await runtime.settle(2);
+  assert.equal(runtime.find(n => n.props?.['data-assistant-cards'] === 'true'), undefined, 'legacy toggle collapses body');
+  runtime.click(tabBtn('todo'));
+  await runtime.settle(2);
+  assert.ok(runtime.find(n => n.props?.['data-assistant-cards'] === 'true'), 'selecting todo view restores collapsed body');
+});

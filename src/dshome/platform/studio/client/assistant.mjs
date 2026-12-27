@@ -100,15 +100,21 @@ const style = `
 .wsc-asst-cardsbox{flex:none;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);display:flex;flex-direction:column}
 .wsc-asst-todobox{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;border-bottom:1px solid var(--ws-line);background:var(--dsw-alias-bg-layer-1,var(--ws-paper))}
 .wsc-asst-todobody{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:2px 10px 6px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dsw-alias-label-tertiary) 45%,transparent) transparent}
+.wsc-asst-todo-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px 16px;color:var(--dsw-alias-label-secondary,var(--ws-muted));font-size:12.5px;border-bottom:1px solid var(--ws-line);background:var(--dsw-alias-bg-layer-1,var(--ws-paper))}
 .wsc-asst-group{margin:0;padding:0;border:0;background:transparent}
 .wsc-asst-group>.wsc-asst-group-label{list-style:none;cursor:pointer;user-select:none;box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:4px 2px;font-size:11px;font-weight:600;line-height:1.4;color:var(--dsw-alias-label-secondary,var(--ws-muted))}
 .wsc-asst-group>.wsc-asst-group-label::-webkit-details-marker{display:none}
 .wsc-asst-group>.wsc-asst-group-label::after{content:"";margin-left:auto;width:6px;height:6px;border-right:1.5px solid var(--ws-muted);border-bottom:1.5px solid var(--ws-muted);transform:rotate(-45deg);transition:transform .12s}
 .wsc-asst-group[open]>.wsc-asst-group-label::after{transform:rotate(45deg)}
-.wsc-asst-group-body{display:flex;flex-direction:column;gap:6px;padding:2px 0 4px}
-.wsc-asst-cardsgroup .wsc-asst-group-body{max-height:min(22vh,185px);overflow-y:auto;padding-right:4px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dsw-alias-label-tertiary) 45%,transparent) transparent}
-.wsc-asst-tasksbox .wsc-asst-group-body{max-height:min(17vh,145px);overflow-y:auto;padding-right:4px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dsw-alias-label-tertiary) 45%,transparent) transparent}
-.wsc-asst-tasksbox .wsc-asst-group-body>[data-assistant-batch-preview]{font-size:10.5px;line-height:1.3;margin:0}
+.wsc-asst-group-body{display:flex;flex-direction:column;gap:8px;padding:2px 0 6px}
+.wsc-asst-viewtabs{flex:none;display:flex;align-items:center;gap:2px;margin:6px 12px 0;padding:2px;border-radius:9px;background:var(--dsw-alias-bg-base,var(--ws-paper));border:1px solid var(--ws-line)}
+.wsc-asst-viewtabs .wsc-btn{flex:1;height:26px;min-height:26px;padding:2px 8px;border-color:transparent;font-size:12px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.wsc-asst-viewtabs .wsc-btn[aria-pressed=true]{background:var(--ws-tint);color:var(--dsw-alias-brand-primary,var(--ws-accent));border-color:color-mix(in srgb,var(--ws-accent) 28%,transparent);font-weight:650}
+.wsc-asst-viewtabs .wsc-btn:not([aria-pressed=true]):hover{background:transparent;color:var(--dsw-alias-label-primary)}
+.wsc-asst-viewbadge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:17px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b45309) 16%,transparent);color:var(--dsw-alias-state-warn-primary,#b45309);font-size:10.5px;font-weight:650;line-height:1}
+.wsc-asst-todobody>[data-assistant-batch-preview],.wsc-asst-tasksbox>[data-assistant-batch-preview]{margin:0;font-size:11px;line-height:1.35}
+.wsc-asst-cardsbar .wsc-btn[data-assistant-approve-all]{color:#fff;background:var(--dsw-alias-button-primary-fill);border-color:transparent}
+.wsc-asst-cardsbar .wsc-btn[data-assistant-approve-all]:disabled{opacity:.55}
 .wsc-asst-cardsgroup .wsc-asst-card{padding:9px 10px}
 .wsc-asst-group-label::before{content:"";width:3px;height:10px;border-radius:2px;background:var(--dsw-alias-brand-primary,var(--ws-accent));opacity:.75}
 .wsc-asst-cardsgroup{padding:0;display:flex;flex-direction:column;gap:8px}
@@ -284,6 +290,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const [issue, setIssue] = React.useState('');
     const [details, setDetails] = React.useState({});
     const [todoOpen, setTodoOpen] = React.useState(true);
+    const [viewTab, setViewTab] = React.useState('chat');
     const [cardsGroupOpen, setCardsGroupOpen] = React.useState(true);
     const [tasksGroupOpen, setTasksGroupOpen] = React.useState(true);
     const [switcherOpen, setSwitcherOpen] = React.useState(false);
@@ -548,6 +555,11 @@ export function createAssistantDrawer(React, ui, options = {}) {
     };
     const allCards = sortDrawerCards(snap?.cards ?? []);
     const pendingCards = allCards.filter(c => Object.hasOwn(OPEN_CARD_RANK, c.status));
+    const viewTodoCount = pendingCards.length + trackedTasks.reduce((n, w) => n + (w.pendingProposals ?? 0), 0);
+    function selectView(next) {
+      setViewTab(next);
+      if (next === 'todo' && !todoOpen) setTodoOpen(true);
+    }
     const handledCards = allCards.slice(pendingCards.length);
     const selectedRows = normalizeSelected(selected);
     const selectedCount = Object.values(selectedRows).reduce((n, arr) => n + arr.length, 0);
@@ -668,12 +680,13 @@ export function createAssistantDrawer(React, ui, options = {}) {
                       ...handledCards.slice(0, 10).map(renderCard)))
                 : null))
         : null;
-      return h('div', { className: 'wsc-asst-todobox', 'data-assistant-todo-panel': 'true' },
+      return h('div', { className: 'wsc-asst-todobox', 'data-assistant-todo-panel': 'true',
+          style: viewTab === 'todo' ? { flex: '1 1 auto', minHeight: 0, display: 'flex' } : { display: 'none' } },
         h('div', { className: 'wsc-asst-cardsbar' },
           btn(todoOpen ? '▾' : '▸', () => setTodoOpen(v => !v), false, 'plain', { 'aria-expanded': todoOpen, 'aria-label': t('TodoTitle'), 'data-todo-box-toggle': 'true', 'data-task-box-toggle': 'true', style: { padding: '1px 4px', minHeight: '24px', height: '24px', width: '24px' } }),
           h('span', null, t('TodoTitle') + (badge ? ` · ${badge}` : '')),
           h('div', { style: { flex: '1' } }),
-          trackedTasks.length > 0 ? btn(batchLabel, approveShown, Boolean(taskBusy) || !canApproveShown, 'plain', { 'data-assistant-approve-all': 'true', title: preview, style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', height: '24px', borderRadius: '7px', whiteSpace: 'nowrap' } }) : null,
+          trackedTasks.length > 0 ? btn(batchLabel, approveShown, Boolean(taskBusy) || !canApproveShown, 'primary', { 'data-assistant-approve-all': 'true', title: preview, style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', height: '24px', borderRadius: '7px', whiteSpace: 'nowrap' } }) : null,
           snap.canStopTasks ? btn(t('StopMyTasks'), () => { void stopMyTasks(); }, Boolean(taskBusy), 'plain', { 'data-assistant-stop-tasks': 'true', title: t('StopMyTasks'), style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', height: '24px', borderRadius: '7px', whiteSpace: 'nowrap' } }) : null),
         todoOpen ? h('div', { className: 'wsc-asst-todobody' }, cardSection, taskSection) : null);
     }
@@ -702,12 +715,21 @@ export function createAssistantDrawer(React, ui, options = {}) {
         btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), title: t('CloseLabel'), style: { flex: 'none', padding: '1px 6px', minHeight: '26px', height: '26px', fontSize: '14px', borderRadius: '7px' } })),
       h('span', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true' }, contextText),
       !projectId && renderSessionDropdown(),
+      h('div', { className: 'wsc-asst-viewtabs', role: 'group', 'aria-label': t('ViewLabel') },
+        btn(t('ViewChat'), () => selectView('chat'), false, viewTab === 'chat' ? 'primary' : 'plain', { 'aria-pressed': viewTab === 'chat', 'data-assistant-view': 'chat' }),
+        btn(h(React.Fragment, null, t('ViewTodo'), viewTodoCount > 0 ? h('span', { className: 'wsc-asst-viewbadge' } , String(viewTodoCount)) : null),
+          () => selectView('todo'), false, viewTab === 'todo' ? 'primary' : 'plain', { 'aria-pressed': viewTab === 'todo', 'data-assistant-view': 'todo' })),
       renderApprovalBar(),
       issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
       snap?.turnNotice?.text ? h('div', { className: 'wsc-asst-warn', role: 'status', 'data-assistant-turn-notice': 'true' }, snap.turnNotice.text) : null,
       snap?.linkageNotice?.text ? h('div', { className: snap.linkageNotice.isError ? 'wsc-asst-notice wsc-asst-error' : 'wsc-asst-notice', role: 'status', 'data-assistant-linkage-notice': 'true', style: { fontSize: '11px', padding: '3px 10px' } }, snap.linkageNotice.text) : null,
       renderTodoPanel(),
-      h('div', { className: 'wsc-asst-conv', 'data-assistant-host-conversation': 'true' },
+      viewTab === 'todo' && !(sessionId && (allCards.length || trackedTasks.length || snap?.canStopTasks))
+        ? h('div', { className: 'wsc-asst-todo-empty' },
+            h('span', null, t('TodoEmpty')),
+            btn(t('BackToChatView'), () => selectView('chat'), false, 'plain', { 'data-assistant-view-back': 'true' }))
+        : null,
+      h('div', { className: 'wsc-asst-conv', 'data-assistant-host-conversation': 'true', style: viewTab === 'chat' ? undefined : { display: 'none' } },
         canEmbed && sessionId && activeRef?.ref
           ? h(hostBridge.SessionProvider, { session: activeRef.ref, empty: () => h('div', { className: 'wsc-asst-fallback' }, note(t('LoadingHostSession'))) },
               hostBridge.renderSlot(WHALE_SESSION_SLOT, {}))
