@@ -1,5 +1,6 @@
 import { projectSelection, projectAt } from './selection.mjs';
 import { isDirty } from './session.mjs';
+import { usePageVisible } from './visibility.mjs';
 
 const running = item => ['queued', 'running'].includes(item.runs[0]?.status);
 const states = {
@@ -131,7 +132,8 @@ export function createProjectPanel(React, ui, { projectPollMs = 2500 } = {}) {
     const match = target && projectAt(items, target.scope);
     const project = match?.orphaned ? null : match;
     const offline = x.snap?.issue?.code === 'DISCONNECTED';
-    const live = active && !offline;
+    const pageVisible = usePageVisible(React);
+    const live = active && pageVisible && !offline;
     const editing = s.changes.length > 0 || !s.valid;
     const disabled = !live || busy || !doc || s.projectReadError || board.archived || locked;
     const pollMs = items.some(item => running(item) || item.pending) ? projectPollMs : projectPollMs * 4;
@@ -232,7 +234,7 @@ export function createProjectPanel(React, ui, { projectPollMs = 2500 } = {}) {
     const focus = step && [step.priority, t(next ? 'ProjectNext' : states[step.status]), step.title].filter(Boolean).join(' · ');
     const progress = project?.plan.length ? t('TaskPlan') + ' · ' + project.plan.filter(s => s.status === 'done').length + '/' + project.plan.length : '';
     const brief = latest && latest.status !== 'completed' ? t(states[latest.status]) : focus || progress || (latest && t('ProjectCompleted'));
-    return h('section', { className: 'wsc-project', 'data-project-panel': board.id, 'aria-label': t('ProjectHub') },
+    return h('section', { className: expanded ? 'wsc-project' : 'wsc-project wsc-project-compact', 'data-project-panel': board.id, 'aria-label': t('ProjectHub') },
       row(btn((expanded ? '▾ ' : '▸ ') + t(!items.length && doc && !board.archived ? 'ProjectConnect' : 'ProjectHub'), () => setExpanded(v => !v), false, 'plain',
         { 'aria-expanded': expanded, 'data-project-toggle': 'true' }),
       !expanded && s.projectReadError && note(t('ProjectReadError')),

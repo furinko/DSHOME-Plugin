@@ -219,7 +219,7 @@ test('修订从已保存版本出发，显示前后差异，确认后保留用�
   proposed.tables[0].fields[1].formula = 'price * 3';
   const draft = prepareRevision(board, { definition: proposed, data: { costs: [{ _id: 'r', price: 999 }] } }, { withBase: true });
   const { ui, click, start, calls, tab } = await mount(t, { board, draft });
-  await click('交给助手修改');
+  await click('改版工作台');
   assert.match(ui.text(), /保留什么、修改什么和预期效果/);
   await start();
   assert.equal(calls.find(req => req.action === 'start').expectedRevision, board.revision);

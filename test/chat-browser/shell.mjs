@@ -73,7 +73,24 @@ export async function mount({ cordis, cosmokit, classes }) {
       'data-chat-anchor-key': key, 'data-chat-turn': turn },
     h('div', { 'data-slot': 'conversation.chat.node' }, child));
   }
-  function Transcript({ state }) {
+  function nativeGroupRow(key, kind, label) {
+    return h('div', { key, 'data-chat-flow-key': key, 'data-chat-anchor-key': key,
+      'data-chat-flow-kind': kind, 'data-chat-turn': 2 },
+    h('div', { 'data-slot': 'conversation.chat.node' }, h('button', { 'data-program-call': '', 'data-state': 'ok' }, label)));
+  }
+  function NativeProcessGroup() {
+    return h('div', { 'data-chat-group-key': 'g1', 'data-chat-flow-key': 'g1', 'data-chat-anchor-key': 'group:g1',
+      'data-chat-turn': 2, 'data-step-process': '', 'data-chat-paging-anchor': '' },
+      h('div', { 'data-group-header': '' }, h('button', { type: 'button', 'aria-expanded': 'false' }, '原生过程组')),
+      h('div', { 'data-step-process-body': '',
+        ref: el => { if (el && !el.hasAttribute('hidden')) el.setAttribute('hidden', 'until-found'); } },
+        h('div', { 'data-step-process-content': '', 'data-chat-flow': '' },
+          nativeGroupRow('g1-a', 'tool-call', '组内工具一'),
+          nativeGroupRow('g1-b', 'tool-call', '组内工具二'),
+          nativeGroupRow('g1-c', 'command', '组内命令'))));
+  }
+
+  function Transcript({ state, nativeGroup }) {
     const actions = ['tool-call', 'command', 'context', 'tool-call'].map((kind, i) =>
       row('step' + i, kind, h('button', { 'data-program-call': '', 'data-state': i === 0 ? state : 'ok' }, kind)));
     const reasoning = h('div', { className: r.root, 'data-variant': 'think', 'data-state': 'done', 'data-expanded': '' },
@@ -83,16 +100,17 @@ export async function mount({ cordis, cosmokit, classes }) {
     const column = h('div', { className: v.column, 'data-chat-flow': '' },
       h('div', { 'data-slot': 'conversation.chat.flow' }, row('first', 'user', '请核对计划。'), actions,
         row('thought', 'assistant-step', reasoning),
-        items.map(({ turn, response, anchorKey }) => row(anchorKey, 'assistant-step', response, turn))));
+        items.map(({ turn, response, anchorKey }) => row(anchorKey, 'assistant-step', response, turn)),
+        nativeGroup && h(NativeProcessGroup, { key: 'native-process-group' })));
     return h('div', { className: c.viewArea }, h('div', { className: v.frame },
       h('div', { className: n.slot }, h('nav', { className: n.frame, 'data-host-rail': '' },
         h('button', { className: n.mark, title: '历史' }, '1'))),
       h('div', { className: v.root }, h('div', { className: v.scroll }, column))));
   }
 
-  const surface = source({ id: 's1', phase: 'active', state: 'error', variant: 'main', chat: true });
+  const surface = source({ id: 's1', phase: 'active', state: 'error', variant: 'main', chat: true, nativeGroup: false });
   function App() {
-    const { id, phase, state, variant, chat } = surface.use(s => s);
+    const { id, phase, state, variant, chat, nativeGroup } = surface.use(s => s);
     const hero = phase === 'hero';
     const hooks = {
       sessionId: id, useChat: select => select({ navigation: { items: () => id === 's1' ? items : [] } }),
@@ -105,7 +123,7 @@ export async function mount({ cordis, cosmokit, classes }) {
         'data-conversation-session': id, 'data-content-phase': phase },
       h(Frame, { usePanelInfo: panelInfo.use, hero },
         h('div', { className: c.scrollBody, 'data-conversation-scroll': '' },
-          chat && h(Transcript, { state }),
+          chat && h(Transcript, { state, nativeGroup }),
           h('div', { className: c.composerSeat, 'data-composer-seat': '' }, h('textarea', { placeholder: '输入' }))))));
   }
   const root = createRoot(document.querySelector('#mount'));

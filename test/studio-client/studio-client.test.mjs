@@ -208,8 +208,8 @@ test('both locales disclose the host maker limits, preview risk and failure log 
   const zh = translator({}, 'zh'), en = translator({}, 'en');
   assert.match(zh('Budget'), /不设固定步数和工具调用次数上限.*宿主额度.*随时停止/);
   assert.match(en('Budget'), /no fixed step or tool-call limit.*Host quotas.*stop at any time/);
-  assert.match(zh('ReviseRisk'), /先确认创建或应用修改.*交给助手修改.*失败.*无法恢复.*已保存的工作台不受影响/);
-  assert.match(en('ReviseRisk'), /create.*apply.*Revise with the assistant.*fails.*unrecoverable.*saved workbenches are unaffected/);
+  assert.match(zh('ReviseRisk'), /先确认创建或应用修改.*改版工作台.*失败.*无法恢复.*已保存的工作台不受影响/);
+  assert.match(en('ReviseRisk'), /create.*apply.*Revise workbench.*fails.*unrecoverable.*saved workbenches are unaffected/);
   assert.match(zh('RecordScope'), /当前标签.*关闭标签.*开始下一次制作.*清除/);
   assert.match(en('RecordScope'), /this tab.*Closing the tab.*starting the next task clears/);
 });

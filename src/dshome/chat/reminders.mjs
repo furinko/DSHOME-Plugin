@@ -55,16 +55,16 @@ function currentSession(ctx) {
 
 export function createReminders(browser) {
   let state = { prefs: preferences(browser), event: null, connected: false };
-  let audio, timeout, lastSound = -Infinity;
+  let audio, timeout, resuming = null, lastSound = -Infinity, disposed = false;
   const listeners = new Set();
   function update(change) {
+    if (disposed) return;
     state = { ...state, ...change };
     for (const listener of listeners) listener();
   }
-  function chime() {
+  function play() {
+    if (disposed || !audio || audio.state !== 'running') return;
     try {
-      audio ??= new browser.AudioContext();
-      if (audio.state !== 'running') { update({ muted: true }); return; }
       const gain = audio.createGain(), oscillator = audio.createOscillator(), at = audio.currentTime;
       oscillator.frequency.setValueAtTime(660, at);
       oscillator.frequency.setValueAtTime(880, at + 0.09);
@@ -72,7 +72,29 @@ export function createReminders(browser) {
       gain.gain.exponentialRampToValueAtTime(0.001, at + 0.22);
       oscillator.connect(gain).connect(audio.destination);
       oscillator.start(at); oscillator.stop(at + 0.23);
+      lastSound = Date.now();
       if (state.muted) update({ muted: false });
+    } catch { update({ muted: true }); }
+  }
+  function chime() {
+    if (disposed) return;
+    try {
+      audio ??= new browser.AudioContext();
+      if (audio.state === 'running') { play(); return; }
+      if (audio.state === 'suspended' && typeof audio.resume === 'function') {
+        if (resuming) return;
+        resuming = Promise.resolve(audio.resume()).then(() => {
+          if (disposed || !audio) return;
+          if (audio.state !== 'running') update({ muted: true });
+          else if (state.prefs.sound && state.prefs.enabled) play();
+        }, () => {
+          update({ muted: true });
+        }).finally(() => {
+          resuming = null;
+        });
+        return;
+      }
+      update({ muted: true });
     } catch { update({ muted: true }); }
   }
 
@@ -80,6 +102,7 @@ export function createReminders(browser) {
     const status = ctx.uiSession.sessionStatus, generation = ctx.connection.generation;
     let baseline, carrier;
     function sync() {
+      if (disposed) return;
       const next = generation.getSnapshot(), snapshot = status.getSnapshot();
       const connected = !!next && !next.signal?.aborted;
       if (!connected || next !== carrier) {
@@ -95,7 +118,7 @@ export function createReminders(browser) {
       browser.clearTimeout(timeout);
       timeout = browser.setTimeout(() => update({ event: null }), 8000);
       update({ event });
-      if (state.prefs.sound && Date.now() - lastSound >= 5000) { lastSound = Date.now(); chime(); }
+      if (state.prefs.sound && Date.now() - lastSound >= 5000) chime();
     }
     sync();
     const offStatus = status.subscribe(sync), offGeneration = generation.subscribe(sync);
@@ -112,7 +135,7 @@ export function createReminders(browser) {
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     getSnapshot: () => state,
     change(field, value) {
-      if (!switches.includes(field) || typeof value !== 'boolean') return;
+      if (disposed || !switches.includes(field) || typeof value !== 'boolean') return;
       const prefs = { ...state.prefs, [field]: value };
       let failed = false;
       try { browser.localStorage.setItem(key, JSON.stringify(prefs)); }
@@ -122,9 +145,14 @@ export function createReminders(browser) {
       if (field === 'sound' && value && prefs.enabled) chime();
     },
     dispose() {
+      if (disposed) return Promise.resolve();
+      disposed = true;
+      resuming = null;
       browser.clearTimeout(timeout);
       listeners.clear();
-      return audio?.close().catch(() => {});
+      const old = audio;
+      audio = null;
+      return old?.close().catch(() => {});
     },
   };
 }

@@ -21,7 +21,7 @@ export function playbookStatus(st, board, list, { focusStageKey = null, selected
       ok: true, supported: false, hasPlaybook: defInfo.hasPlaybook, isFallback: defInfo.isFallback,
       mode: st?.mode ?? 'step', pipelineActive: false, activeStageKey: null, autoApprove: Boolean(st?.approval), stages: [],
       notice: st?.lastNotice ?? null, error: st?.lastError ?? null, revision: board.revision,
-      reason: stages.length ? '当前环境未启用受控任务内核。' : '该工作台未声明 execution.tasks 受控任务模板，可先用「更多操作 → 交给助手修改」补齐任务模板与阶段流程。',
+      reason: stages.length ? '当前环境未启用受控任务内核。' : '该工作台未声明 execution.tasks 受控任务模板，可先用工作台顶部的「改版工作台」补齐任务模板与阶段流程。',
     };
   }
 

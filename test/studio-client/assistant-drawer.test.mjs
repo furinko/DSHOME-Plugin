@@ -797,3 +797,247 @@ test('drawer session switcher lists board history, New Chat preserves old sessio
   await settleUntil(runtime, () => runtime.find(n => n.props?.['data-assistant-drawer'] === 'true')?.props['data-host-session-id'] === 'hs-new-1', 'switched forward to hs-new-1 again');
   assert.equal(readSavedHostSessions(storage)['b-novel'], 'hs-new-1');
 });
+
+
+test('数据卡内联预览直接显示 before→after 且不发 assistantCardDetail，点查看详情才请求完整 detailOps', async t => {
+  const editCard = {
+    cardId: 'c-inline-edit', kind: 'data', boardId: boardObj.id, boardName: boardObj.name, baseRevision: 9,
+    title: '更新合同风险等级', summary: '调整风险与备注', status: 'pending', createdAt: 100, hasRemove: false, opsCount: 3,
+    ops: [
+      { op: 'edit', table: 't', tableLabel: '合同', id: 'r1', rowLabel: 'C-1001', changes: [
+        { field: 'risk', fieldLabel: '风险等级', beforePreview: '低', afterPreview: '中', afterChars: 1 },
+        { field: 'note', fieldLabel: '备注', beforePreview: '无', afterPreview: '补充说明', afterChars: 4 },
+      ] },
+      { op: 'edit', table: 't', tableLabel: '合同', id: 'r2', rowLabel: 'C-1002', changes: [
+        { field: 'owner', fieldLabel: '负责人', beforePreview: '张三', afterPreview: '李四', afterChars: 2 },
+        { field: 'term', fieldLabel: '账期', beforePreview: '30天', afterPreview: '45天', afterChars: 3 },
+      ] },
+      { op: 'edit', table: 't', tableLabel: '合同', id: 'r3', rowLabel: 'C-1003', changes: [
+        { field: 'sign', fieldLabel: '签署方', beforePreview: '甲', afterPreview: '乙', afterChars: 1 },
+      ] },
+    ],
+  };
+  const addCard = {
+    cardId: 'c-inline-add', kind: 'data', boardId: boardObj.id, boardName: boardObj.name, baseRevision: 9,
+    title: '新增条款', summary: '补一条条款', status: 'pending', createdAt: 99, hasRemove: false, opsCount: 1,
+    ops: [{ op: 'add', table: 't', tableLabel: '合同', id: 'r4', rowLabel: 'C-1004',
+      fields: [{ key: 'title', label: '标题', afterPreview: '补充担保协议', afterChars: 6 }] }],
+  };
+  const removeCard = {
+    cardId: 'c-inline-remove', kind: 'data', boardId: boardObj.id, boardName: boardObj.name, baseRevision: 9,
+    title: '清理草稿行', summary: '删除失效草稿', status: 'pending', createdAt: 98, hasRemove: true, opsCount: 1,
+    ops: [{ op: 'remove', table: 't', tableLabel: '合同', id: 'r9', rowLabel: 'C-1009' }],
+  };
+  const cards = [editCard, addCard, removeCard];
+  const { runtime, calls } = mountSavedSession(t, req => {
+    if (req.action === 'assistantCardDetail') {
+      return { sessionId: req.sessionId, card: { ...editCard, detailOps: [{ op: 'edit', tableLabel: '合同', rowLabel: 'C-1001',
+        changes: [{ key: 'risk', fieldLabel: '风险等级', before: '低', after: '中' }] }] } };
+    }
+    return { sessionId: req.sessionId ?? 'hs-saved', boardId: boardObj.id, status: 'bound', seq: 2, approvalMode: 'manual', cards };
+  });
+
+  await settleUntil(runtime, () => runtime.find(n => n.props?.['data-assistant-card'] === 'c-inline-edit'), 'data card rendered');
+
+  const editNode = runtime.find(n => n.props?.['data-assistant-card'] === 'c-inline-edit');
+  // Locate each card's own inline preview block.
+  const inlineOf = cardNode => (function findInline(n) {
+    if (!n || typeof n !== 'object') return null;
+    if (n.props?.['data-inline-ops'] === 'true') return n;
+    for (const ch of n.children || []) { const hit = findInline(ch); if (hit) return hit; }
+    return null;
+  })(cardNode);
+
+  const editInline = inlineOf(editNode);
+  assert.ok(editInline, 'edit card has inline ops block');
+  const editText = runtime.textOf(editInline);
+  assert.match(editText, /风险等级: 低 → 中/);
+  assert.match(editText, /备注: 无 → 补充说明/);
+  assert.match(editText, /负责人: 张三 → 李四/);
+  assert.doesNotMatch(editText, /第四项|账期: 30天|C-1003/, 'at most 3 field lines from first 2 ops shown');
+  assert.match(editText, /还有 2 项未展开，点「查看详情」核对/);
+
+  const afterSpans = (function collect(n, out = []) {
+    if (!n || typeof n !== 'object') return out;
+    if (n.props?.className === 'wsc-asst-inline-after') out.push(n);
+    (n.children || []).forEach(ch => collect(ch, out));
+    return out;
+  })(editInline);
+  assert.equal(runtime.textOf(afterSpans[0]), '中', 'new value rendered in its own highlighted span');
+
+  const wholeCardText = runtime.textOf(editNode);
+  assert.ok(wholeCardText.indexOf('调整风险与备注') < wholeCardText.indexOf('风险等级: 低 → 中'), 'inline ops sit below summary');
+  assert.ok(wholeCardText.indexOf('风险等级: 低 → 中') < wholeCardText.indexOf('查看详情'), 'inline ops sit above 查看详情 button');
+
+  const addInline = inlineOf(runtime.find(n => n.props?.['data-assistant-card'] === 'c-inline-add'));
+  assert.ok(addInline);
+  assert.match(runtime.textOf(addInline), /标题: /);
+  assert.equal(runtime.textOf(afterSpansOf(addInline)[0]), '补充担保协议');
+  assert.doesNotMatch(runtime.textOf(addInline), /未展开/);
+
+  const removeInline = inlineOf(runtime.find(n => n.props?.['data-assistant-card'] === 'c-inline-remove'));
+  assert.ok(removeInline);
+  assert.ok(removeTextHasFlag(removeInline, runtime), 'remove preview uses wsc-flag');
+  assert.match(runtime.textOf(removeInline), /删除 · 合同 · C-1009/);
+
+  assert.equal(calls.filter(c => c.action === 'assistantCardDetail').length, 0, 'inline preview never triggers assistantCardDetail RPC');
+  assert.equal(runtime.find(n => n.props?.['data-detail-ops'] === 'true'), undefined, 'full detailOps not mounted before expanding');
+
+  const detailBtn = (function findDetailBtn(n) {
+    if (!n || typeof n !== 'object') return null;
+    if (n.type === 'button' && typeof n.props?.['aria-expanded'] === 'boolean') return n;
+    for (const ch of n.children || []) { const hit = findDetailBtn(ch); if (hit) return hit; }
+    return null;
+  })(editNode);
+  assert.ok(detailBtn);
+  runtime.click(detailBtn);
+  await settleUntil(runtime, () => calls.some(c => c.action === 'assistantCardDetail' && c.cardId === 'c-inline-edit'), 'detail RPC sent on expand');
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-detail-ops'] === 'true')), 'detailOps block rendered');
+  assert.equal(calls.filter(c => c.action === 'assistantCardDetail').length, 1, 'exactly one detail request issued');
+  assert.match(runtime.text(), /低\s+→\s+中/);
+});
+
+function afterSpansOf(node) {
+  const out = [];
+  (function collect(n) {
+    if (!n || typeof n !== 'object') return;
+    if (n.props?.className === 'wsc-asst-inline-after') out.push(n);
+    (n.children || []).forEach(collect);
+  })(node);
+  return out;
+}
+
+function removeTextHasFlag(node, runtime) {
+  const stack = [node];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    if (typeof cur.props?.className === 'string' && cur.props.className.split(/\s+/).includes('wsc-flag') && runtime.textOf(cur).includes('删除')) return true;
+    stack.push(...(cur.children || []));
+  }
+  return false;
+}
+
+function styleNodeOf(runtime) {
+  const drawer = runtime.find(n => n.props?.['data-assistant-drawer'] === 'true');
+  return (drawer.children || []).find(ch => ch?.type === 'style');
+}
+
+test('审批档显示「全自动」与当前档完整后果句（不截断），分组标签与可见上下文胶囊条清晰分家', async t => {
+  assert.equal(assistantLocales.zh.Approval_all, '全自动');
+  assert.equal(assistantLocales.en.Approval_all, 'All auto');
+  assert.equal(assistantLocales.zh.ApprovalHint_manual, '每次改表、改台都先展示变更并等你亲手确认');
+  assert.equal(assistantLocales.zh.ApprovalHint_data, '普通改表自动写入；删行、改台仍需你确认');
+  assert.equal(assistantLocales.zh.ApprovalHint_all, '改表、改台自动写入；删行、删字段仍须手动确认');
+
+  let mode = 'manual';
+  const card = {
+    cardId: 'c-appr', kind: 'data', boardId: boardObj.id, baseRevision: 9, title: '改表卡', status: 'pending', createdAt: 1, ops: [],
+  };
+  const task = {
+    taskId: 'task-appr', boardId: boardObj.id, templateKey: 'gen_ideas', title: '任务1', status: 'awaiting_review',
+    pendingProposals: 1, pendingItems: [{ proposalId: 'pa_1', status: 'pending', summary: '提案1', baseRevision: 9, creates: 1, updates: 0, tables: ['t'], previews: [] }],
+  };
+  const { runtime, update } = mountSavedSession(t, req => {
+    if (req.action === 'assistantSetApproval') mode = req.mode;
+    return {
+      sessionId: req.sessionId ?? 'hs-saved', boardId: boardObj.id, status: 'bound', seq: 2, approvalMode: mode,
+      cards: [card], trackedTasks: [task], canStopTasks: false,
+    };
+  });
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-approval-mode'] === 'all')), 'approval bar rendered');
+
+  const bar = () => runtime.find(n => n.props?.['data-assistant-approval-bar'] === 'true');
+  const hintText = () => {
+    const found = runtime.find(n => n.props?.className === 'wsc-asst-hint-text');
+    assert.ok(found, 'hint text node rendered');
+    return found;
+  };
+  const hints = {
+    manual: '每次改表、改台都先展示变更并等你亲手确认',
+    data: '普通改表自动写入；删行、改台仍需你确认',
+    all: '改表、改台自动写入；删行、删字段仍须手动确认',
+  };
+  const labels = ['手动', '数据自动', '全自动'];
+  ['manual', 'data', 'all'].forEach((m, i) => {
+    const b = runtime.find(n => n.props?.['data-assistant-approval-mode'] === m);
+    assert.equal(runtime.textOf(b), labels[i]);
+    assert.equal(b.props.title, hints[m], `title keeps full ApprovalHint_${m}`);
+  });
+  assert.ok(runtime.find(n => n.props?.className === 'wsc-asst-seg'), 'segmented container wraps mode buttons');
+  const scopeLabel = runtime.find(n => n.props?.className === 'wsc-asst-scope');
+  assert.equal(scopeLabel.props['data-label'], '确认卡');
+  assert.equal(runtime.textOf(scopeLabel), '', 'visual scope label uses CSS ::before so textOf stays clean');
+  assert.equal(runtime.textOf(bar()), '手动数据自动全自动' + hints.manual);
+  assert.equal(runtime.textOf(hintText()), hints.manual);
+  assert.notEqual(hintText().props.style?.whiteSpace, 'nowrap', 'no inline nowrap on consequence sentence');
+  assert.notEqual(hintText().props.style?.overflow, 'hidden');
+  assert.match(runtime.textOf(styleNodeOf(runtime)), /\.wsc-asst-hint-text\{[^}]*white-space:normal/, 'CSS allows hint sentence to wrap');
+
+  for (const m of ['data', 'all']) {
+    runtime.click(runtime.find(n => n.props?.['data-assistant-approval-mode'] === m));
+    await settleUntil(runtime, () => mode === m && runtime.find(n => n.props?.['data-assistant-approval-mode'] === m)?.props['aria-pressed'] === true, `mode ${m} selected`);
+    assert.equal(runtime.textOf(hintText()), hints[m], 'dynamic consequence sentence follows mode');
+    assert.ok(runtime.textOf(bar()).includes(hints[m]));
+  }
+
+  const cardsGroup = runtime.find(n => n.props?.['data-assistant-cards'] === 'true');
+  const tasksGroup = runtime.find(n => n.props?.['data-assistant-tasks'] === 'true');
+  assert.match(runtime.textOf(cardsGroup), /助手确认卡 · 1/);
+  assert.match(runtime.textOf(tasksGroup), /受控任务提案 · 1/);
+  assert.match(runtime.text(), /工作台待办 · 2/);
+
+  update({ selected: { t: ['r1', 'r2'] } });
+  await runtime.settle(3);
+  const ctx = runtime.find(n => n.props?.['data-assistant-context'] === 'true');
+  assert.ok(ctx);
+  assert.equal(ctx.props.className, 'wsc-asst-ctx');
+  assert.equal(runtime.textOf(ctx), '当前关联: 长篇小说工作台 · v9 · 已选中 2 行', 'context capsule keeps exact contextText content');
+
+  const cssText = runtime.textOf(styleNodeOf(runtime));
+  assert.doesNotMatch(cssText, /\.wsc-asst-ctx\{[^}]*opacity:0/, 'context bar no longer visually hidden');
+  assert.match(cssText, /\.wsc-asst-ctx\{display:block/, 'context bar styled as visible block capsule');
+
+  const footNotice = runtime.find(n => n.props?.className === 'wsc-asst-notice' && n.props?.title === assistantLocales.zh.MemNote);
+  assert.ok(footNotice, 'full MemNote kept in footer text node and title');
+  assert.equal(footNotice.props.style.whiteSpace, 'normal');
+  assert.equal(footNotice.props.style.overflow, 'visible');
+  assert.ok(runtime.text().includes(assistantLocales.zh.MemNote));
+});
+
+
+test('待办两组可独立折叠且收起时子项保留在树中，内联 diff 使用正常文本流', async t => {
+  const card = {
+    cardId: 'c-g1', kind: 'data', boardId: boardObj.id, baseRevision: 9, title: '数据卡', status: 'pending', createdAt: 1, opsCount: 1,
+    ops: [{ op: 'edit', table: 't', tableLabel: '表', id: 'r1', rowLabel: '第一行', changes: [{ field: 'k', fieldLabel: '键', beforePreview: '甲', afterPreview: '乙' }] }],
+  };
+  const task = {
+    taskId: 'task-g1', boardId: boardObj.id, templateKey: 'gen', title: '复核任务', status: 'awaiting_review',
+    pendingProposals: 1, pendingItems: [{ proposalId: 'p-g1', status: 'pending', summary: '把甲改成乙', baseRevision: 9, creates: 0, updates: 1, tables: ['表'], previews: [] }],
+  };
+  const { runtime } = mountSavedSession(t, req => ({
+    sessionId: req.sessionId ?? 'hs-saved', boardId: boardObj.id, status: 'bound', seq: 2, approvalMode: 'manual',
+    cards: [card], trackedTasks: [task], canStopTasks: false,
+  }));
+  await settleUntil(runtime, () => Boolean(runtime.find(n => n.props?.['data-assistant-tasks'] === 'true')), 'two groups mounted');
+  const cardsGroup = () => runtime.find(n => n.props?.['data-assistant-cards'] === 'true');
+  const tasksGroup = () => runtime.find(n => n.props?.['data-assistant-tasks'] === 'true');
+  assert.equal(cardsGroup().type, 'details');
+  assert.equal(cardsGroup().props.open, true);
+  assert.equal(tasksGroup().type, 'details');
+  assert.equal(tasksGroup().props.open, true);
+
+  cardsGroup().props.onToggle({ currentTarget: { open: false } });
+  await runtime.settle(2);
+  assert.equal(cardsGroup().props.open, false, 'card group collapses via toggle');
+  assert.ok(runtime.find(n => n.props?.['data-task-proposal-id'] === 'p-g1'), 'task proposal stays mounted while card group closed');
+
+  tasksGroup().props.onToggle({ currentTarget: { open: false } });
+  await runtime.settle(2);
+  assert.equal(tasksGroup().props.open, false, 'task group collapses independently');
+  assert.equal(cardsGroup().props.open, false, 'task toggle does not reopen card group');
+
+  const cssText = runtime.textOf(styleNodeOf(runtime));
+  assert.match(cssText, /\.wsc-asst-inline-item\{display:block/, 'inline field line uses normal text flow so spaces render');
+  assert.match(cssText, /scrollbar-color:/, 'scrollable group body has visible scrollbar thumb');
+});

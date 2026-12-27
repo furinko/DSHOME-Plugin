@@ -41,9 +41,10 @@ export function renderExecutionSummaryNode(model, ui, t) {
 }
 
 export function buildDeskMetaSummary(t, board) {
-  const stats = measure(board), warnings = board?.warnings?.length ?? 0, assumptions = board?.assumptions?.length ?? 0;
+  const tables = board.definition.tables.length, views = board.definition.views.length;
+  const warnings = board?.warnings?.length ?? 0, assumptions = board?.assumptions?.length ?? 0;
   return t('DeskMetaOverview') + ' · ' + [
-    stats.tables + ' ' + t('Table'), stats.views + ' ' + t('View'),
+    tables + ' ' + t('Table'), views + ' ' + t('View'),
     ...(warnings ? [t('Warnings') + ' ' + warnings] : []),
     ...(assumptions ? [t('DeskAssumptionsShort') + ' ' + assumptions] : []),
   ].join(' · ');
@@ -54,7 +55,7 @@ export function preview(React, ui, options = {}) {
   const Views = createStudioViews(React);
   const Editor = createEditor(React);
   const Scenarios = createScenarios(React);
-  const Operations = createOperations(React, ui);
+  const Operations = createOperations(React, ui, { pollMs: options.operationPollMs });
   const Tasks = createTasks(React, ui, { pollMs: options.taskPollMs });
   const PlaybookPanel = createPlaybookPanel(React, ui, { pollMs: options.playbookPollMs });
   const ProjectPanel = createProjectPanel(React, ui, options);
@@ -220,7 +221,8 @@ export function preview(React, ui, options = {}) {
     const stageRunRef = React.useRef(null);
     if (!board) return s.busy ? null : btn(t('Reread'), tab.load);
     const archived = board.archived === true;
-    const dirty = !!s.changes.length || !s.valid, locked = dirty || s.stale || scenarioBusy(s) || !!s.opConfirm;
+    const unsaved = !!s.changes.length, invalid = !s.valid;
+    const locked = unsaved || invalid || s.stale || scenarioBusy(s) || !!s.opConfirm;
     const opsLocked = locked || !!s.busy || !!s.pending;
     const hasOperations = Array.isArray(board.definition.operations) && board.definition.operations.length > 0;
     const hasExecution = Array.isArray(board.definition.extensions)
@@ -228,16 +230,19 @@ export function preview(React, ui, options = {}) {
     const copy = () => session.open('compose', { name: `${board.name} · ${t('SaveAs')}`,
       parts: [{ id: board.id, revision: board.revision, views: board.definition.views, keys: board.definition.views.map(v => v.key) }] });
     const metaSummary = buildDeskMetaSummary(t, board);
-    const reread = () => dirty ? x.ask('Reread', tab.load) : tab.load();
-    return stack(
+    const reread = () => (unsaved || invalid) ? x.ask('Reread', tab.load) : tab.load();
+    const modifyTitle = x.locale === 'en'
+      ? 'Let the assistant change workbench structure and views; edit table data directly in the cells below'
+      : '让制作助手修改工作台结构与视图；修改表格数据请直接在下方单元格编辑';
+    return h('div', { className: 'wsc-stack wsc-desk' },
       h('div', { className: 'wsc-desk-hero', 'data-desk-hero': 'true' },
         h('div', { className: 'wsc-desk-titlebar' },
           heading(board.name), note([board.project, `v${board.revision}`].filter(Boolean).join(' · ')), box('grow'),
           archived && btn(t('RestoreAction'), () => { if (session.checkLifecycle(board.id)) void session.restore(board.id); }, !!s.busy || !!s.pending || !!s.opConfirm, 'primary'),
-          !archived && dirty && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset), !!s.busy)),
+          !archived && unsaved && btn(t('RollbackEdits'), () => x.ask('RollbackEdits', tab.reset), !!s.busy, 'plain')),
         h('div', { className: 'wsc-desk-actions' },
-          !archived && btn(t('Modify'), () => tab.begin('create'), locked, dirty ? '' : 'primary', { 'data-desk-modify': 'true' }),
-          !archived && dirty && btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'primary', { 'data-desk-save': 'true' }),
+          !archived && btn(t('Modify'), () => tab.begin('create'), locked, 'wsc-desk-modify', { 'data-desk-modify': 'true', title: modifyTitle }),
+          !archived && unsaved && btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'wsc-cta', { 'data-desk-save': 'true' }),
           h('details', { className: 'wsc-more' },
             h('summary', { className: 'wsc-btn', 'data-desk-more': 'true' }, t('DeskMoreActions') + ' ⋯'),
             h('div', { className: 'wsc-more-menu' },
@@ -250,17 +255,18 @@ export function preview(React, ui, options = {}) {
                 !archived && btn(t('ArchiveWorkbench'), () => x.askLifecycle({ kind: 'archive', id: board.id, name: board.name, archived: false }), !!s.busy || !!s.pending || !!s.opConfirm),
                 btn(t('PurgeAction'), () => x.askLifecycle({ kind: 'purge', id: board.id, name: board.name }), !!s.busy || !!s.pending || !!s.opConfirm, 'danger')))))),
       archived && note(t('ArchivedReadOnly')),
-      !archived && dirty && note(t('UnsavedHint')), !archived && !s.valid && note(t('Invalid')),
+      !archived && unsaved && h('p', { className: 'wsc-note wsc-desk-unsaved' }, t('UnsavedHint')),
+      !archived && invalid && h('p', { className: 'wsc-note wsc-desk-invalid', role: 'status' }, t('Invalid')),
       scenarioBusy(s) && note(t('ScenarioBusy')),
       h(ProjectPanel, { key: 'project-' + board.id, x, locked: opsLocked }),
-      hasExecution && h(PlaybookPanel, { key: board.id, api: x.api, board, selected: s.ui?.selected ?? {}, locale: x.locale, dirty: dirty || !!s.busy || s.stale,
+      hasExecution && h(PlaybookPanel, { key: board.id, api: x.api, board, active: x.active !== false, selected: s.ui?.selected ?? {}, locale: x.locale, dirty: unsaved || !!s.busy || s.stale,
         onStageFocusChange: setStageViewFilter, runStageRef: stageRunRef,
-        onBoardRevisionChange: rev => { if (!dirty && rev !== board.revision) tab.load(); } }),
+        onBoardRevisionChange: rev => { if (!unsaved && !invalid && rev !== board.revision) tab.load(); } }),
       h('div', { 'data-desk-canvas': 'true' }, h(Canvas, { x, draft: board, data: s.data, baseline: board.base, desk: true, readOnly: archived,
         viewFilterKeys: stageViewFilter?.keys ?? null, stageFilterLabel: stageViewFilter?.label ?? '', emptyActionForView: stageViewFilter?.emptyActionForView,
         onOperation: archived ? undefined : (key, rowId) => setOpRequest({ key, rowId, serial: Date.now() + Math.random() }) })),
       hasOperations && h(Operations, { x, board, request: opRequest, locked: opsLocked }),
-      h('div', { className: 'wsc-stack', 'data-desk-meta': 'true' },
+      h('div', { className: 'wsc-stack wsc-desk-meta', 'data-desk-meta': 'true' },
         hasExecution && h('details', { className: 'wsc-details wsc-meta-details' },
           h('summary', null, `${t('TasksTitle')} · ${t('DeskTasksMeta')}`),
           h('div', { className: 'wsc-meta-body' }, h(Tasks, { key: board.id, x, board }))),
@@ -269,7 +275,7 @@ export function preview(React, ui, options = {}) {
           : h('details', { className: 'wsc-details wsc-meta-details' },
               h('summary', null, t('DeskScenariosMeta')),
               h('div', { className: 'wsc-meta-body' }, h(Scenarios, { key: `${board.id}:${board.revision}`, board, data: s.data, ui: s.ui, locale: x.locale, state: s.scenario, unsaved: !!s.changes.length,
-                run: (r, signal) => x.api.studio(r, signal), busy: dirty || s.stale || !!s.busy || !!s.pending || !!s.opConfirm,
+                run: (r, signal) => x.api.studio(r, signal), busy: unsaved || invalid || s.stale || !!s.busy || !!s.pending || !!s.opConfirm,
                 onChange: next => tab.scenario(s.instance, next), onApply: actions => tab.applyScenario(s.instance, actions) }))),
         h('details', { className: 'wsc-details wsc-meta-details' },
           h('summary', null, metaSummary),

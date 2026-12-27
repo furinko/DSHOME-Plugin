@@ -3,6 +3,7 @@ import { EXECUTION_LIMITS, TASK_BUDGET_DEFAULTS } from '../execution/contract.mj
 import { createTaskReview, isOpenProposal } from './task-review.mjs';
 import { renderTaskStart } from './task-start.mjs';
 import { codeText, errorInfo, format, timeText } from './task-text.mjs';
+import { isLiveView, usePageVisible } from './visibility.mjs';
 
 const TASK_ACTIVE = new Set(['queued', 'running']);
 const TASK_TERMINAL = new Set(['completed', 'failed', 'cancelled']);
@@ -61,6 +62,10 @@ export function createTasks(React, ui, options = {}) {
   return function Tasks({ x, board }) {
     const { t, api, snap } = x;
     const linkLost = snap?.issue?.code === 'DISCONNECTED';
+    const pageVisible = usePageVisible(React);
+    const liveView = isLiveView(x.active, pageVisible);
+    const liveRef = React.useRef(liveView);
+    liveRef.current = liveView;
     const boardArchived = board.archived === true;
     const definitions = board.definition?.execution;
     const templates = Array.isArray(definitions?.tasks) ? definitions.tasks : [];
@@ -92,6 +97,8 @@ export function createTasks(React, ui, options = {}) {
     const writeFlight = React.useRef(null);
     const modelsFlight = React.useRef(null);
     const listFlightDone = React.useRef(null);
+    const detailFlightDone = React.useRef(null);
+    const wasLiveList = React.useRef(false);
     const startReq = React.useRef(null);
     const checkFlight = React.useRef(null);
     const lockedRef = React.useRef(false);
@@ -117,9 +124,19 @@ export function createTasks(React, ui, options = {}) {
     const busyNow = !!busy;
     const writesBlocked = archived || linkLost || busyNow;
 
-    async function loadList({ quiet = false, writer = null } = {}) {
-      if (disposed.current || linkRef.current || listFlight.current || writeFlight.current !== writer) return null;
+    async function loadList({ quiet = false, writer = null, keepOnHide = false } = {}) {
+      if (disposed.current || linkRef.current || writeFlight.current !== writer) return null;
+      if (!quiet) setListLoading(true);
+      while (listFlight.current) {
+        if (quiet) return null;
+        const pending = listFlightDone.current;
+        if (!pending) break;
+        await pending;
+        if (disposed.current || linkRef.current || writeFlight.current !== writer) return null;
+      }
       const ctrl = new AbortController();
+      ctrl.quiet = quiet;
+      ctrl.keepOnHide = keepOnHide || !!writer;
       listFlight.current = ctrl;
       let settleDone;
       const done = new Promise(resolve => { settleDone = resolve; });
@@ -143,16 +160,31 @@ export function createTasks(React, ui, options = {}) {
         setListIssue(errorInfo(t, error));
         return null;
       } finally {
-        if (listFlight.current === ctrl) listFlight.current = null;
+        if (listFlight.current === ctrl) {
+          listFlight.current = null;
+          if (!disposed.current && !ctrl.signal.aborted && !quiet) setListLoading(false);
+        }
         if (listFlightDone.current === done) listFlightDone.current = null;
         settleDone();
-        if (!disposed.current && !ctrl.signal.aborted && !quiet) setListLoading(false);
       }
     }
-    async function loadDetail(id, { quiet = false, writer = null } = {}) {
-      if (!id || disposed.current || linkRef.current || detailFlight.current || writeFlight.current !== writer) return null;
+    async function loadDetail(id, { quiet = false, writer = null, keepOnHide = false } = {}) {
+      if (!id || disposed.current || linkRef.current || writeFlight.current !== writer) return null;
+      if (!quiet) setDetailLoading(true);
+      while (detailFlight.current) {
+        if (quiet) return null;
+        const pending = detailFlightDone.current;
+        if (!pending) break;
+        await pending;
+        if (disposed.current || linkRef.current || writeFlight.current !== writer) return null;
+      }
       const ctrl = new AbortController();
+      ctrl.quiet = quiet;
+      ctrl.keepOnHide = keepOnHide || !!writer;
       detailFlight.current = ctrl;
+      let settleDone;
+      const done = new Promise(resolve => { settleDone = resolve; });
+      detailFlightDone.current = done;
       if (!quiet) setDetailLoading(true);
       try {
         const result = await api.studio({ action: 'taskGet', id: board.id, taskId: id }, ctrl.signal);
@@ -171,14 +203,18 @@ export function createTasks(React, ui, options = {}) {
         }
         return null;
       } finally {
-        if (detailFlight.current === ctrl) detailFlight.current = null;
-        if (!disposed.current && !ctrl.signal.aborted && !quiet) setDetailLoading(false);
+        if (detailFlight.current === ctrl) {
+          detailFlight.current = null;
+          if (!disposed.current && !ctrl.signal.aborted && !quiet) setDetailLoading(false);
+        }
+        if (detailFlightDone.current === done) detailFlightDone.current = null;
+        settleDone();
       }
     }
-    async function refreshBoth() {
+    async function refreshBoth({ quiet = false } = {}) {
       if (disposed.current || linkRef.current) return;
-      const listed = await loadList();
-      if (listed && selectedRef.current) await loadDetail(selectedRef.current);
+      const listed = await loadList({ quiet });
+      if (listed && selectedRef.current) await loadDetail(selectedRef.current, { quiet });
     }
     async function write(label, request) {
       if (disposed.current || linkRef.current || writeFlight.current) return;
@@ -224,7 +260,19 @@ export function createTasks(React, ui, options = {}) {
         flight.current?.abort();
         flight.current = null;
       }
-      listFlightDone.current = checkFlight.current = null;
+      listFlightDone.current = detailFlightDone.current = checkFlight.current = null;
+    }
+    function abortQuietReads() {
+      const listCtrl = listFlight.current;
+      if (listCtrl?.quiet && !listCtrl.keepOnHide) {
+        listCtrl.abort();
+        if (listFlight.current === listCtrl) listFlight.current = null;
+      }
+      const detailCtrl = detailFlight.current;
+      if (detailCtrl?.quiet && !detailCtrl.keepOnHide) {
+        detailCtrl.abort();
+        if (detailFlight.current === detailCtrl) detailFlight.current = null;
+      }
     }
     React.useEffect(() => {
       if (!linkLost) return;
@@ -241,6 +289,7 @@ export function createTasks(React, ui, options = {}) {
     React.useEffect(() => {
       disposed.current = false;
       boardGen.current += 1;
+      wasLiveList.current = false;
       setBusy('');
       setListLoading(false);
       setDetailLoading(false);
@@ -261,15 +310,20 @@ export function createTasks(React, ui, options = {}) {
         abortRequests();
       };
     }, [board.id]);
-    // Load on mount/board change and reload only after an explicit reconnect.
+    // Load on mount/board change, explicit reconnect and return to a live view.
     React.useEffect(() => {
-      if (linkLost) return undefined;
-      void refreshBoth();
+      if (linkLost || !liveView) return undefined;
+      const quiet = wasLiveList.current;
+      wasLiveList.current = true;
+      void refreshBoth({ quiet });
       return undefined;
-    }, [board.id, linkLost]);
+    }, [board.id, linkLost, liveView]);
+    React.useEffect(() => {
+      if (!liveView) abortQuietReads();
+    }, [liveView]);
     // Load detail when the selected task changes.
     React.useEffect(() => {
-      if (!selectedId || linkLost) return undefined;
+      if (!selectedId || linkLost || !liveRef.current) return undefined;
       void loadDetail(selectedId);
       return () => {
         detailFlight.current?.abort();
@@ -279,22 +333,23 @@ export function createTasks(React, ui, options = {}) {
     // One in-flight poll while any task is queued/running; no timer when idle.
     const active = Array.isArray(listData?.tasks) && listData.tasks.some(task => TASK_ACTIVE.has(task.status));
     React.useEffect(() => {
-      if (!active || linkLost) return undefined;
+      if (!active || linkLost || !liveView) return undefined;
       let cancelled = false;
       let timer = null;
       const tick = async () => {
-        if (cancelled || disposed.current || linkRef.current) return;
+        if (cancelled || disposed.current || linkRef.current || !liveRef.current) return;
         await loadList({ quiet: true });
         const id = selectedRef.current;
-        if (id && !cancelled && !disposed.current && !linkRef.current) await loadDetail(id, { quiet: true });
-        if (!cancelled && !disposed.current && !linkRef.current) timer = setTimeout(tick, pollMs);
+        if (id && !cancelled && !disposed.current && !linkRef.current && liveRef.current) await loadDetail(id, { quiet: true });
+        if (!cancelled && !disposed.current && !linkRef.current && liveRef.current) timer = setTimeout(tick, pollMs);
       };
       timer = setTimeout(tick, pollMs);
       return () => {
         cancelled = true;
         clearTimeout(timer);
+        abortQuietReads();
       };
-    }, [active, linkLost, board.id, pollMs]);
+    }, [active, linkLost, board.id, pollMs, liveView]);
 
     async function loadModels() {
       // While an UNCERTAIN start is locked, loading the catalog must not clear
@@ -396,10 +451,10 @@ export function createTasks(React, ui, options = {}) {
           if (!sameBoard()) return;
         }
         if (!sameBoard()) return;
-        const listed = await loadList();
+        const listed = await loadList({ keepOnHide: true });
         if (!listed || !sameBoard()) return;
         if (selectedRef.current) {
-          await loadDetail(selectedRef.current, { quiet: true });
+          await loadDetail(selectedRef.current, { quiet: true, keepOnHide: true });
           if (!sameBoard()) return;
         }
         setForm(current => (current.uncertain ? { ...current, uncertain: false } : current));

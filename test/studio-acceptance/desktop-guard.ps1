@@ -54,6 +54,40 @@ foreach ($unknown in @($cli.CommandLine.Replace('headless', 'desktop'), $cli.Com
   $other.CommandLine = $unknown
   Assert-Refused AMBIGUOUS_TREE { Find-DshRoot @(Select-DshProcesses @($root, $other) $exe 7) }
 }
+$slashCli = New-DshFixture 20 2
+$slashCli.CommandLine = '"D:/fixture/DeepSeek Harness.exe" --expose-internals D:/fixture/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js --profile headless --json'
+$slashWorker = New-DshFixture 21 20
+$slashGrandchild = New-DshFixture 22 21
+$slashTree = @($slashGrandchild, $slashWorker, $slashCli)
+$slashRows = @(Select-DshProcesses ($slashTree + @($root, $child)) $exe 7)
+if ($slashRows.Count -ne 2 -or (Find-DshRoot $slashRows).ProcessId -ne 10) { throw 'Forward-slash headless work confused with desktop' }
+if (@(Select-DshProcesses $slashTree $exe 7).Count) { throw 'Forward-slash headless work blocks desktop restart' }
+
+$cliForward = 'D:/fixture/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
+$cliBackslash = 'D:\fixture\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js'
+foreach ($commandLine in @(('"D:\fixture\DeepSeek Harness.exe" --expose-internals "' + $cliForward + '" --profile headless --json'),
+                          ('"D:/fixture/DeepSeek Harness.exe" --expose-internals "' + $cliBackslash + '" --profile headless --json'))) {
+  $mixedCli = New-DshFixture 20 2
+  $mixedCli.CommandLine = $commandLine
+  $mixedWorker = New-DshFixture 21 20
+  $mixedGrandchild = New-DshFixture 22 21
+  $mixedTree = @($mixedGrandchild, $mixedWorker, $mixedCli)
+  $mixedRows = @(Select-DshProcesses ($mixedTree + @($root, $child)) $exe 7)
+  if ($mixedRows.Count -ne 2 -or (Find-DshRoot $mixedRows).ProcessId -ne 10) { throw 'Mixed-separator headless work confused with desktop' }
+  if (@(Select-DshProcesses $mixedTree $exe 7).Count) { throw 'Mixed-separator headless work blocks desktop restart' }
+}
+
+foreach ($unknown in @($slashCli.CommandLine.Replace('--profile headless', '--profile web'),
+                      $slashCli.CommandLine.Replace('--profile headless', '--profile headless-test'),
+                      $slashCli.CommandLine.Replace('D:/fixture/resources', 'D:/elsewhere/resources'),
+                      $slashCli.CommandLine.Replace('/cli.js', '/other-cli.js'),
+                      $slashCli.CommandLine.Replace('cli.js', 'cli.js.bak'),
+                      $slashCli.CommandLine.Replace('"D:/fixture/DeepSeek Harness.exe"', '"D:/other/DeepSeek Harness.exe"'),
+                      ('other ' + $slashCli.CommandLine))) {
+  $other = New-DshFixture 23 3
+  $other.CommandLine = $unknown
+  Assert-Refused AMBIGUOUS_TREE { Find-DshRoot @(Select-DshProcesses @($root, $other) $exe 7) }
+}
 $incomplete = New-DshFixture 14 1 7 $null
 Assert-Refused UNKNOWN_EXECUTABLE { Read-DshProcesses $exe 7 ([DateTime]::MinValue) { $root; $incomplete } }
 $snapshots = [Collections.Queue]::new()

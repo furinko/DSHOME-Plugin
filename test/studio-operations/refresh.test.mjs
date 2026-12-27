@@ -279,6 +279,8 @@ const flush = async (runtime, rounds = 5) => {
   }
 };
 const count = (calls, action) => calls.filter(call => call.action === action).length;
+const budgetDetail = runtime => runtime.find(node => node.props?.['data-ops-budget'] === 'true')?.props.title ?? '';
+const usageDetail = runtime => runtime.all(node => Boolean(node.props?.['data-run-usage'])).map(node => node.props.title ?? '').join('\n');
 
 function listOf(calls) {
   return calls.map(call => call.action).filter(action => action !== 'ai');
@@ -338,10 +340,10 @@ test('D1: unchanged polls send no extra reads; running→proposed auto-updates b
   assert.equal(count(calls, 'triggerStatus'), 2, 'one trigger reconcile on the transition');
   text = runtime.text();
   assert.match(text, /待审提案/);
-  assert.match(text, /合计 15/);
-  assert.match(text, /调用 2\/5/);
-  assert.match(text, /token\(含缓存读\) 115\/1000/);
-  assert.match(text, /预留 0 · 并发中 0/);
+  assert.match(usageDetail(runtime), /合计 15/);
+  assert.match(budgetDetail(runtime), /调用 2\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 115\/1000/);
+  assert.match(budgetDetail(runtime), /预留 0 · 并发中 0/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 15\/5000 · 剩余 4985/);
   assert.match(text, /待审提案 · 1/);
   assert.ok(runtime.button('确认写回'));
@@ -410,7 +412,7 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   const { runtime, calls, session } = await mountOperations(t, { board, handler: host.handler });
   await flush(runtime);
   assert.equal(count(calls, 'operationList'), 1);
-  assert.match(runtime.text(), /调用 0\/5 · 剩余 5 · 制作步数 0\/3 · token\(含缓存读\) 0\/1000/);
+  assert.match(budgetDetail(runtime), /调用 0\/5 · 剩余 5 · 制作步数 0\/3 · token\(含缓存读\) 0\/1000/);
 
   // Start a manual run: the reserved Host budget appears automatically.
   runtime.click(runtime.find(node => node.type === 'button' && node.props['data-operation'] === 'triage'));
@@ -439,8 +441,8 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   assert.equal(count(calls, 'operationList'), afterStartReads + 1);
   text = runtime.text();
   assert.match(text, /待审提案/);
-  assert.match(text, /调用 1\/5/);
-  assert.match(text, /token\(含缓存读\) 15\/1000/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 15\/1000/);
   assert.match(text, /待审提案 · 1/);
 
   // Confirm: pending drops to 0 and the Board moves to v2 without manual refresh.
@@ -481,7 +483,7 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   assert.equal(count(calls, 'operationStop'), 1);
   text = runtime.text();
   assert.match(text, /已取消/);
-  assert.match(text, /预留 0 · 并发中 0/);
+  assert.match(budgetDetail(runtime), /预留 0 · 并发中 0/);
   assert.equal(runtime.button('确认写回'), undefined);
 
   // running → failed observed by the poll: fixed error and settled budget
@@ -498,9 +500,9 @@ test('D1: start/confirm/discard/stop reconcile budget, pending and runs without 
   text = runtime.text();
   assert.match(text, /失败/);
   assert.match(text, /OVER_BUDGET/);
-  assert.match(text, /调用 2\/5/);
-  assert.match(text, /token\(含缓存读\) 18\/1000/);
-  assert.match(text, /预留 0 · 并发中 0/);
+  assert.match(budgetDetail(runtime), /调用 2\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 18\/1000/);
+  assert.match(budgetDetail(runtime), /预留 0 · 并发中 0/);
 
   // Only the user's explicit actions were writes; status refresh stayed read-only.
   assert.equal(count(calls, 'operationStart'), 1);
@@ -527,7 +529,7 @@ test('D1: edit trigger submission and OVER_BUDGET skip auto-refresh on Board rev
   await flush(runtime);
   assert.equal(count(calls, 'operationList'), 1);
   assert.equal(count(calls, 'triggerStatus'), 1);
-  assert.match(runtime.text(), /调用 0\/5 · 剩余 5/);
+  assert.match(budgetDetail(runtime), /调用 0\/5 · 剩余 5/);
   const tab = session.read().tabs[0];
 
   // A published revision fires the edit trigger on the Host; the new run and
@@ -557,9 +559,9 @@ test('D1: edit trigger submission and OVER_BUDGET skip auto-refresh on Board rev
   host.state.pending = { 'board-1': 1 };
   t.mock.timers.tick(700); await flush(runtime);
   text = runtime.text();
-  assert.match(text, /合计 12/);
-  assert.match(text, /调用 1\/5/);
-  assert.match(text, /token\(含缓存读\) 12\/1000/);
+  assert.match(usageDetail(runtime), /合计 12/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.match(text, /待审提案 · 1/);
 
@@ -615,7 +617,7 @@ test('D1+D2: armed interval nextAt schedules one refresh per Host tick; CAPACITY
   let text = runtime.text();
   assert.match(text, /按间隔触发 60s/);
   assert.match(text, /已武装/);
-  assert.match(text, /调用 0\/5 · 剩余 5/);
+  assert.match(budgetDetail(runtime), /调用 0\/5 · 剩余 5/);
 
   // Nothing happens before the due time: there is no polling loop.
   t.mock.timers.tick(59_999); await flush(runtime);
@@ -648,9 +650,9 @@ test('D1+D2: armed interval nextAt schedules one refresh per Host tick; CAPACITY
   t.mock.timers.tick(700); await flush(runtime);
   text = runtime.text();
   assert.match(text, /待审提案/);
-  assert.match(text, /合计 12/);
-  assert.match(text, /调用 1\/5/);
-  assert.match(text, /token\(含缓存读\) 12\/1000/);
+  assert.match(usageDetail(runtime), /合计 12/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.match(text, /待审提案 · 1/);
   const afterSettle = listOf(calls).length;
@@ -681,8 +683,8 @@ test('D1+D2: armed interval nextAt schedules one refresh per Host tick; CAPACITY
   assert.match(text, /待审提案 · 0/);
   assert.match(text, /未武装/);
   assert.equal(runtime.all(node => node.props && node.props['data-armed'] === 'true').length, 0);
-  assert.match(text, /调用 1\/5/);
-  assert.match(text, /token\(含缓存读\) 12\/1000/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 12\/1000/);
   const afterDisarm = listOf(calls).length;
   t.mock.timers.tick(200_000); await flush(runtime);
   assert.equal(listOf(calls).length, afterDisarm, 'disarmed panel sends no timers or polls');
@@ -998,7 +1000,7 @@ test('D1: a late manual refresh response never overwrites a newer automatic reco
   const { runtime, calls, session } = await mountOperations(t, { board, handler });
   await flush(runtime);
   assert.equal(listCount, 1);
-  assert.match(runtime.text(), /调用 0\/5 · 剩余 5/);
+  assert.match(budgetDetail(runtime), /调用 0\/5 · 剩余 5/);
   const tab = session.read().tabs[0];
 
   // Manual refresh #2 read the old Host state; its response is delayed.
@@ -1021,8 +1023,8 @@ test('D1: a late manual refresh response never overwrites a newer automatic reco
   let text = runtime.text();
   assert.match(text, /触发运行 · after_subject/);
   assert.match(text, /待审提案 · 1/);
-  assert.match(text, /调用 1\/5/);
-  assert.match(text, /token\(含缓存读\) 12\/1000/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.ok(runtime.button('确认写回'));
   assert.equal(runtime.button('刷新运行').props.disabled, false, 'superseded manual refresh releases busy');
@@ -1033,7 +1035,7 @@ test('D1: a late manual refresh response never overwrites a newer automatic reco
   text = runtime.text();
   assert.match(text, /触发运行 · after_subject/);
   assert.match(text, /待审提案 · 1/);
-  assert.match(text, /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.ok(runtime.button('确认写回'), 'new proposal stays confirmable');
   assert.equal(runtime.button('丢弃提案').props.disabled, false);
@@ -1079,8 +1081,8 @@ test('D1: atomic triggerStatus.runs snapshot wins over a stale operationList run
   const text = runtime.text();
   assert.match(text, /触发运行 · after_subject/);
   assert.match(text, /待审提案 · 1/);
-  assert.match(text, /调用 1\/5/);
-  assert.match(text, /token\(含缓存读\) 12\/1000/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /token\(含缓存读\) 12\/1000/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.ok(runtime.button('确认写回'));
   assert.equal(listCalls, 1, 'atomic status read needs no consistency follow-up');
@@ -1145,7 +1147,7 @@ test('D1: disconnect during an in-flight manual refresh clears busy and recovers
   await flush(runtime);
   assert.equal(listCalls, afterReconnect + 1);
   assert.match(runtime.text(), /待审提案 · 1/);
-  assert.match(runtime.text(), /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
   assert.equal(runtime.button('刷新运行').props.disabled, false);
   assert.equal(runtime.stats().loopDetected, false);
 });
@@ -1417,7 +1419,7 @@ test('D1: a mixed two-read snapshot triggers one bounded follow-up reconcile unt
   const text = runtime.text();
   assert.match(text, /触发运行 · after_subject/);
   assert.match(text, /待审提案 · 1/);
-  assert.match(text, /调用 1\/5/);
+  assert.match(budgetDetail(runtime), /调用 1\/5/);
   assert.match(text, /调用 1\/5 · 剩余 4 · token 12\/5000 · 剩余 4988/);
   assert.ok(runtime.button('确认写回'), 'proposal matching the pending count is visible');
   const after = listOf(calls).length;
@@ -1723,4 +1725,187 @@ test('D1: a catalog response started before a disconnect is discarded across rec
   assert.equal(runtime.text().includes('Stale Catalog'), false, 'late pre-disconnect catalog ignored');
   assert.equal(aiCalls, 2);
   assert.equal(runtime.stats().loopDetected, false);
+});
+
+
+test('B-poll: two active runs resolve out of order without aborting each other, reordering or overlapping batches', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(20_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, []);
+  const runA = makeRun(probe, { runId: 'run-a', status: 'running', model: 'model-a0', diff: [], usage: null });
+  const runB = makeRun(probe, { runId: 'run-b', status: 'running', model: 'model-b0', diff: [], usage: null });
+  const state = { runs: [runB, runA], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }) };
+  const gates = new Map([['run-a', Promise.withResolvers()], ['run-b', Promise.withResolvers()]]);
+  const firstSignals = new Map(), pollCounts = new Map(), inFlight = new Map();
+  let maxPerRunInFlight = 0;
+  const handler = async (request, signal) => {
+    if (request.action === 'list') return { boards: [clone(board)] };
+    if (request.action === 'get') return clone(board);
+    if (request.action === 'operationList') return { runs: clone(state.runs), budget: clone(state.budget) };
+    if (request.action === 'operationPoll') {
+      const id = request.runId;
+      const seen = (pollCounts.get(id) ?? 0) + 1;
+      pollCounts.set(id, seen);
+      if (seen === 1) firstSignals.set(id, signal);
+      inFlight.set(id, (inFlight.get(id) ?? 0) + 1);
+      maxPerRunInFlight = Math.max(maxPerRunInFlight, inFlight.get(id));
+      try {
+        if (seen === 1) return clone(await gates.get(id).promise);
+        return clone(state.runs.find(item => item.runId === id));
+      } finally {
+        inFlight.set(id, inFlight.get(id) - 1);
+      }
+    }
+    throw Error(`Unexpected request: ${JSON.stringify(request)}`);
+  };
+  const { runtime } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  const runOrder = () => runtime.all(node => node.props?.['data-run']).map(node => node.props['data-run']);
+  assert.deepEqual(runOrder(), ['run-b', 'run-a']);
+
+  t.mock.timers.tick(700);
+  await tick(4);
+  assert.equal(pollCounts.get('run-a'), 1);
+  assert.equal(pollCounts.get('run-b'), 1);
+  t.mock.timers.tick(700);
+  await tick(4);
+  assert.equal(pollCounts.get('run-a'), 1, 'slow in-flight batch does not overlap at 700ms');
+  assert.equal(pollCounts.get('run-b'), 1);
+
+  const nextA = { ...clone(runA), model: 'model-a1', updatedAt: Number(Date.now()) + 10 };
+  const nextB = { ...clone(runB), model: 'model-b1', updatedAt: Number(Date.now()) + 10 };
+  state.runs = [nextB, nextA];
+  gates.get('run-b').resolve(nextB);
+  await flush(runtime, 3);
+  assert.equal(firstSignals.get('run-a').aborted, false, 'run-b settling never aborts run-a in-flight poll');
+  assert.equal(firstSignals.get('run-b').aborted, false, 'activeKey membership is unchanged so effect did not restart');
+
+  gates.get('run-a').resolve(nextA);
+  await flush(runtime, 5);
+  assert.deepEqual(runOrder(), ['run-b', 'run-a'], 'mergeRun updates in place instead of moving last reply to front');
+  assert.match(runtime.text(), /model-a1/);
+  assert.match(runtime.text(), /model-b1/);
+  assert.equal(maxPerRunInFlight, 1);
+
+  t.mock.timers.tick(700);
+  await flush(runtime, 5);
+  assert.equal(pollCounts.get('run-a'), 2, 'next batch starts only after previous batch settled');
+  assert.equal(pollCounts.get('run-b'), 2);
+  assert.equal(maxPerRunInFlight, 1);
+});
+
+test('B-poll: a late poll snapshot cannot overwrite a newer applied status reconcile even when poll ctrl is not aborted', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(21_000_000);
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, []);
+  const initial = makeRun(probe, { runId: 'run-stay', status: 'running', model: 'model-initial', diff: [], usage: null });
+  const fresh = { ...clone(initial), model: 'model-fresh',
+    usage: { available: true, inputTokens: 6, outputTokens: 4, totalTokens: 10 } };
+  let hostRuns = [initial];
+  const pollGate = Promise.withResolvers();
+  let pollSignal, pollCalls = 0;
+  const handler = async (request, signal) => {
+    if (request.action === 'list') return { boards: [clone(board)] };
+    if (request.action === 'get') return clone(board);
+    if (request.action === 'operationList') {
+      return { runs: clone(hostRuns), budget: clone(budgetSnapshot({ calls: 1, makerSteps: 0, tokens: 10 })) };
+    }
+    if (request.action === 'operationPoll') {
+      pollCalls += 1;
+      pollSignal = signal;
+      return pollGate.promise;
+    }
+    throw Error(`Unexpected request: ${JSON.stringify(request)}`);
+  };
+  const { runtime, calls } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  assert.match(runtime.text(), /model-initial/);
+
+  t.mock.timers.tick(700);
+  await tick(4);
+  assert.equal(pollCalls, 1, 'poll is in flight');
+
+  hostRuns = [fresh];
+  assert.equal(runtime.click(runtime.button('刷新运行')), true);
+  await flush(runtime, 5);
+  assert.match(runtime.text(), /model-fresh/, 'manual status refresh applied fresh run state');
+  assert.equal(pollSignal.aborted, false, 'activeKey stayed the same so poll request was not aborted');
+
+  const listBefore = count(calls, 'operationList');
+  pollGate.resolve({ ...clone(initial), model: 'model-stale-late', updatedAt: Number(Date.now()) + 500 });
+  await flush(runtime, 6);
+  assert.match(runtime.text(), /model-fresh/);
+  assert.equal(runtime.text().includes('model-stale-late'), false, 'late poll issued before reconcile was discarded');
+  assert.equal(count(calls, 'operationList'), listBefore, 'discarded stale poll triggers no extra reconcile');
+});
+
+test('B-poll: document.hidden pauses Operations poll and auto reconcile, aborts in-flight poll, resumes with one read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.timers.setTime(22_000_000);
+  const listeners = new Set();
+  const fakeDoc = {
+    hidden: false, visibilityState: 'visible',
+    addEventListener(type, fn) { if (type === 'visibilitychange') listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === 'visibilitychange') listeners.delete(fn); },
+  };
+  const previousDoc = globalThis.document;
+  globalThis.document = fakeDoc;
+  t.after(() => {
+    if (globalThis.document === fakeDoc) {
+      if (previousDoc === undefined) delete globalThis.document;
+      else globalThis.document = previousDoc;
+    }
+  });
+  const setHidden = hidden => {
+    fakeDoc.hidden = hidden;
+    fakeDoc.visibilityState = hidden ? 'hidden' : 'visible';
+    for (const fn of [...listeners]) fn();
+  };
+
+  const probe = feedbackProbe();
+  const board = boardWithTriggers(probe, []);
+  const running = makeRun(probe, { runId: 'run-vis', status: 'running', model: 'model-vis', diff: [], usage: null });
+  const host = createFakeHost({
+    board, runs: [running], budget: budgetSnapshot({ calls: 0, makerSteps: 0, tokens: 0 }), pollTime: true,
+  });
+  const gate = Promise.withResolvers();
+  let firstPoll = true, pollSignal;
+  const handler = async (request, signal) => {
+    if (request.action === 'operationPoll') {
+      if (firstPoll) {
+        firstPoll = false;
+        pollSignal = signal;
+        return gate.promise;
+      }
+      return clone(running);
+    }
+    return host.handler(request, signal);
+  };
+  const { runtime, calls } = await mountOperations(t, { board, handler });
+  await flush(runtime);
+  assert.equal(count(calls, 'operationList'), 1);
+  assert.equal(count(calls, 'operationPoll'), 0, 'mount itself does not issue an immediate operationPoll');
+
+  t.mock.timers.tick(700);
+  await tick(4);
+  assert.equal(count(calls, 'operationPoll'), 1);
+  setHidden(true);
+  await flush(runtime, 3);
+  assert.equal(pollSignal.aborted, true, 'hiding aborts in-flight read-only operationPoll');
+
+  t.mock.timers.tick(10_000);
+  await flush(runtime, 3);
+  assert.equal(count(calls, 'operationPoll'), 1, 'hidden panel sends no further operationPoll');
+  assert.equal(count(calls, 'operationList'), 1, 'hidden panel sends no status reconcile');
+
+  setHidden(false);
+  await flush(runtime, 5);
+  assert.equal(count(calls, 'operationList'), 2, 'restoring visibility triggers one immediate read-only status refresh');
+  t.mock.timers.tick(700);
+  await flush(runtime, 5);
+  assert.equal(count(calls, 'operationPoll'), 2, 'poll timer resumed after visibility returns');
+  gate.resolve(running);
+  await flush(runtime, 3);
 });

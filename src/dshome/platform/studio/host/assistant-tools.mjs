@@ -376,7 +376,7 @@ export function buildAssistantTools({ session, store, tasks, access, limits, now
       return {
         ok: true, cardId: card.cardId, status: 'pending',
         hint: cardAutoEligible(session.taskLink?.approvalMode, card)
-          ? '当前为全托管（all）档，该改台确认卡将由系统自动应用并向你投递 [工作台回执]；若自动应用失败会切回手动并提示用户。请简短说明改动要点，不要声称尚未完成的修改已生效。'
+          ? '当前为全自动（all）档，该改台确认卡将由系统自动应用并向你投递 [工作台回执]；若自动应用失败会切回手动并提示用户。请简短说明改动要点，不要声称尚未完成的修改已生效。'
           : '确认卡已出现在用户界面。当前档位下改台卡需用户点击「确认应用」才会写入工作台；请用简短文字总结改动并提醒用户审阅确认卡，收到 [工作台回执] 或看到 committed 前不要声称已经修改完成。',
       };
     },

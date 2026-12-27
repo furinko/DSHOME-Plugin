@@ -455,7 +455,7 @@ test('lightweight React render: Library cards are not nested buttons and archive
   const archivedLabels = buttons().map(b => text(b));
   assert.ok(archivedLabels.some(label => label.includes('恢复')));
   assert.ok(archivedLabels.some(label => label.includes('彻底删除')));
-  for (const hidden of ['修改设计', '交给助手修改', '保存更改', '手工绑定来源', '定义另存为', '刷新项目数据']) {
+  for (const hidden of ['修改设计', '交给助手修改', '改版工作台', '保存更改', '手工绑定来源', '定义另存为', '刷新项目数据']) {
     assert.equal(archivedLabels.some(label => label.includes(hidden)), false, hidden);
   }
   const allText = nodes.map(text).join(' ');

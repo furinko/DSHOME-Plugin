@@ -14,6 +14,17 @@ export function createCenter(React, Studio) {
   const ui = createUi(React), editors = createEditors(React, ui);
   const Confirm = createConfirm(ui);
   const { h, el, button, input, icon, note, row, check, Project, Cover, Mark, Tide, Layer } = ui;
+  function HistoryEntry({ entry, archived, t, onRollback }) {
+    const [open, setOpen] = React.useState(false);
+    return h('details', { onToggle: event => {
+      const value = event?.currentTarget?.open ?? event?.target?.open;
+      setOpen(value === undefined ? !open : Boolean(value));
+    } },
+      h('summary', null, `v${entry.version} · ${entry.app.name}`),
+      h(Cover, { app: entry.app }),
+      open && h('pre', { className: 'whc-code' }, JSON.stringify(entry.app, null, 2)),
+      !archived && button(t('Rollback'), onRollback));
+  }
   function Manage({ x, board }) {
     const { t, state, run, session, amend, sheet, finish, show, preview, reload, actions } = x;
     const space = state.spaces.find(s => s.id === board.spaceId);
@@ -73,10 +84,8 @@ export function createCenter(React, Studio) {
             disabled: !!purgeBlock, title: purgeReason || undefined })),
         restoreReason && note(restoreReason), purgeReason && purgeReason !== restoreReason && note(purgeReason));
     }) : note(t('NoArchivedModules')),
-    h('h3', null, t('History')), note(t('HistoryHelp')), [...board.history].reverse().map(entry => h('details', { key: entry.version },
-      h('summary', null, `v${entry.version} · ${entry.app.name}`), h(Cover, { app: entry.app }),
-      h('pre', { className: 'whc-code' }, JSON.stringify(entry.app, null, 2)),
-      !archived && button(t('Rollback'), () => act({ type: 'rollback', boardId, version: entry.version })))));
+    h('h3', null, t('History')), note(t('HistoryHelp')), [...board.history].reverse().map(entry =>
+      h(HistoryEntry, { key: entry.version, entry, archived, t, onRollback: () => act({ type: 'rollback', boardId, version: entry.version }) })));
   }
   function Settings({ x }) {
     const { t, state, sheet, amend, run, session, finish } = x;
@@ -85,24 +94,51 @@ export function createCenter(React, Studio) {
     const projects = Array.isArray(prefs.projects) ? prefs.projects.filter(p => typeof p === 'string') : [];
     const patch = delta => amend({ prefs: { ...prefs, ...delta } });
     return el('div', 'stack', check(t('Startup'), !!prefs.restore, restore => patch({ restore })),
-      h('h3', null, t('Sections')), ...['Continue', 'Open', 'Recent', 'Create'].map(k => check(t(k), !hidden.includes(k),
+      h('h3', null, t('Sections')), note(t('SectionsHelp')), ...['Continue', 'Open', 'Recent', 'Create'].map(k => check(t(k), !hidden.includes(k),
         show => patch({ hidden: show ? hidden.filter(v => v !== k) : [...hidden, k] }))),
       h('h3', null, t('Projects')), note(t('ProjectHelp')), note(t('SavedProjects')), row(input(sheet.name || '', name => amend({ name }), { maxLength: 80, placeholder: t('ProjectName') }),
         button(t('Add'), () => amend({ prefs: { ...prefs, projects: [...new Set([...projects, sheet.name.trim()])] }, name: '' }), '', { disabled: !sheet.name?.trim() })),
       ...projects.map(name => row(name, icon('×', t('Remove'), () => patch({ projects: projects.filter(n => n !== name) })))),
       button(t('Save'), () => run(async () => finish(await session.dispatch({ type: 'prefs', prefs }), false)), 'primary'));
   }
-  function studioCards(boards, nav, t, mode) {
-    return !!boards.length && el('div', 'stack', h('h2', null, t('Studio')),
-      el('div', mode === 'list' ? 'list' : 'cards', boards.map(b => h('article', { key: b.id, className: 'whc-card' },
-        button(h(React.Fragment, null, h('b', null, b.name), h('small', null,
-          [b.project, b.revision && `v${b.revision}`].filter(Boolean).join(' · '))), () => nav.openStudio(b.id), 'cardLink')))));
+  function studioIcon() {
+    return h('span', { className: 'whc-card-badge' },
+      h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinejoin: 'round' },
+        h('rect', { x: 3.5, y: 3.5, width: 7, height: 7, rx: 1.5 }), h('rect', { x: 13.5, y: 3.5, width: 7, height: 7, rx: 1.5 }),
+        h('rect', { x: 3.5, y: 13.5, width: 7, height: 7, rx: 1.5 }), h('rect', { x: 13.5, y: 13.5, width: 7, height: 7, rx: 1.5 })));
+  }
+  function HubTitle({ t, chat, children }) {
+    return el('div', 'titlebar', h(Mark), h('h1', null, t('Title')), chat,
+      children ? h('div', { className: 'whc-title-actions' }, children) : null);
+  }
+  function studioCards(boards, nav, t, mode, extra) {
+    if (!boards.length && !extra) return null;
+    const items = boards.map(b => {
+      const body = h(React.Fragment, null,
+        h('div', { className: 'whc-card-top', 'aria-hidden': true }, studioIcon()),
+        h('b', null, b.name),
+        h('small', null, [b.project, b.revision && `v${b.revision}`].filter(Boolean).join(' · ')),
+        h('span', { className: 'whc-card-foot' },
+          b.open ? h('span', { className: 'whc-pill' }, t('Open')) : null,
+          h('span', { className: 'whc-open-go' }, t('OpenGo'))));
+      return h('article', { key: b.id, className: 'whc-card whc-studio-card' },
+        button(body, () => nav.openStudio(b.id), 'cardLink'));
+    });
+    return el('div', 'stack',
+      boards.length ? h('h2', { className: 'whc-sec-title' }, t('Studio'), h('span', { className: 'whc-count' }, boards.length)) : null,
+      el('div', mode === 'list' && boards.length ? 'list' : 'cards', ...items, extra || null));
+  }
+  function createCardButton(t, nav) {
+    return button(h(React.Fragment, null,
+      h('span', { className: 'whc-create-plus', 'aria-hidden': true }, '＋'),
+      h('b', null, t('Create')), h('small', null, t('CreateCardHint'))),
+    nav.onCreate, '', { className: 'whc-btn whc-create-card', 'data-create-card': 'true', disabled: nav.disabled, title: t('Create') });
   }
   function StudioHub({ x }) {
     const { t, view, update, nav, chat } = x;
     const boards = findStudioBoards(view.studioBoards, view.query);
     return h('section', { className: 'whc-hub', hidden: !nav.home, inert: !!view.sheet, 'aria-label': t('Home') }, el('div', 'canvas',
-      row(h(Mark), h('h1', null, t('Title')), chat),
+      h(HubTitle, { t, chat }),
       row(input(view.query, query => update({ query }), { type: 'search', placeholder: t('StudioSearch'), 'aria-label': t('StudioSearch'),
         'data-search': true, onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && boards.length) nav.openStudio(boards[0].id); } }),
       button('＋ ' + t('Create'), nav.onCreate, 'primary', { disabled: nav.disabled }),
@@ -111,6 +147,7 @@ export function createCenter(React, Studio) {
   }
   function Hub({ x }) {
     const { state, t, view, update, show, open, run, session, manage, home, nav, actions } = x;
+    const moreRef = React.useRef(null);
     const { prefs } = state;
     const group = view.query.trim() && view.group === 'Home' ? 'All' : view.group;
     const all = boardsFor(state, group.toLowerCase(), view.query);
@@ -147,8 +184,13 @@ export function createCenter(React, Studio) {
     const recent = recentBoards(state);
     const content = isHome ? recent : all;
     const hasContent = content.length > 0 || archivedSpaceList.length > 0;
+    const createEntry = isHome && !fresh && visible('Create') ? createCardButton(t, nav) : null;
+    const moreItem = (label, hint, onClick, disabled = false) => h('div', { className: 'whc-more-item', key: label },
+      button(label, () => { if (moreRef.current) moreRef.current.open = false; onClick(); }, 'plain', { disabled }),
+      h('small', null, hint));
     return h('section', { className: 'whc-hub', hidden: !home, inert: !!view.sheet, 'aria-label': t('Home') }, el('div', 'canvas',
-      row(h(Mark), h('h1', null, t('Title')), x.chat, el('div', 'grow'), active && button('← ' + t('Back'), () => update({ home: false })),
+      h(HubTitle, { t, chat: x.chat },
+        active && button('← ' + t('Back'), () => update({ home: false }), 'plain'),
         button(t('Reload'), x.reload, 'plain'), button(t('Settings'), () => show({ kind: 'Settings' }))),
       row(!fresh && input(view.query, query => update({ query }), { type: 'search', placeholder: t('Search'), 'aria-label': t('Search'), 'data-search': true,
         onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && group !== 'Archive') {
@@ -156,20 +198,23 @@ export function createCenter(React, Studio) {
         } } }),
       button('＋ ' + t('Create'), nav.onCreate, 'primary', { disabled: nav.disabled }),
       view.studioRoute.navigationKey > 0 && button(t('ResumeStudio'), nav.resumeStudio, '', { disabled: nav.disabled }),
-      button(t('Legacy'), () => show({ kind: 'Legacy' })), button(t('LegacyImport'), () => show({ kind: 'Import' })),
-      !!state.boards.length && button(t('Compose'), () => show({ kind: 'Compose' }), '', { disabled: !boardsFor(state, 'all').length })),
+      h('details', { className: 'whc-more-menu', ref: moreRef },
+        h('summary', { title: t('More'), 'aria-label': t('More') }, '⋯'),
+        h('div', { className: 'whc-more-pop' },
+          moreItem(t('Legacy'), t('LegacyHint'), () => show({ kind: 'Legacy' })),
+          moreItem(t('LegacyImport'), t('LegacyImportHint'), () => show({ kind: 'Import' })),
+          !!state.boards.length && moreItem(t('Compose'), t('ComposeHint'), () => show({ kind: 'Compose' }), !boardsFor(state, 'all').length)))),
       !fresh && el('nav', 'nav', ...['Home', 'All', 'Spaces', 'Solo', 'Favorites', 'Archive'].map(k => button(t(k),
         () => update({ group: k, query: '' }), 'plain', { 'aria-pressed': group === k }))),
       isHome && (fresh || visible('Continue') && active) && el('div', 'hero', h(Tide),
         h('small', null, fresh ? t('Title') : t('Continue')), h('h2', null, fresh ? t('Empty') : active.name),
         fresh ? note(t('Welcome')) : button(t('Resume') + ' →', () => open(active.id), 'primary')),
       isHome && visible('Open') && !!state.open.length && row(h('h3', null, t('Open')), ...state.open.map(id => button(state.boards.find(b => b.id === id).name, () => open(id)))),
-      studioCards(boards, nav, t, prefs.display),
+      studioCards(boards, nav, t, prefs.display, createEntry),
       !fresh && (!isHome || visible('Recent')) && (!boards.length || hasContent) && el('div', 'stack', row(h('h2', null, t(isHome ? 'Recent' : group)), el('div', 'grow'),
         ...['Cards', 'List'].map(mode => button(t(mode), () => run(() => session.dispatch({ type: 'prefs', prefs: { display: mode.toLowerCase() } })),
           'plain', { 'aria-pressed': (prefs.display || 'cards') === mode.toLowerCase() }))),
-        hasContent ? el('div', prefs.display === 'list' ? 'list' : 'cards', ...archivedSpaceList.map(spaceCard), ...content.map(card)) : note(t('NoResults'))),
-      isHome && !fresh && visible('Create') && button('✧ ' + t('Create'), nav.onCreate, 'template', { disabled: nav.disabled })));
+        hasContent ? el('div', prefs.display === 'list' ? 'list' : 'cards', ...archivedSpaceList.map(spaceCard), ...content.map(card)) : note(t('NoResults')))));
   }
   return function Center({ api, navigation, subscribeLocale, locale, hostBridge }) {
     const language = React.useSyncExternalStore(subscribeLocale, locale).active;

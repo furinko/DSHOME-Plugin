@@ -45,10 +45,13 @@ export function createRail(React, ctx, api, navigation) {
       },
     });
     function row(item) {
-      const title = [item.name, item.open && t('Open'), item.favorite && t('Favorite')].filter(Boolean).join(' · ');
-      return h('button', { type: 'button', className: 'whn-link', key: item.id, title,
+      const sub = wide && item.subtitle ? item.subtitle : '';
+      const title = [item.name, item.subtitle, item.open && t('Open'), item.favorite && t('Favorite')].filter(Boolean).join(' · ');
+      return h('button', { type: 'button', className: sub ? 'whn-link whn-has-sub' : 'whn-link', key: item.id, title,
         'aria-label': title, ...follow(item.current, () => navigation.open(item.id)) },
-      icon(item.space ? 'space' : 'board'), label(item.name), item.favorite && icon('star'),
+      icon(item.space ? 'space' : 'board'),
+      sub ? h('span', { className: 'whn-text' }, label(item.name), h('span', { className: 'whn-sub', dir: 'auto' }, sub)) : label(item.name),
+      item.favorite && icon('star'),
       item.open && h('span', { className: 'whn-open', 'aria-hidden': true }));
     }
     function group(name, groupRows) {

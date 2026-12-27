@@ -37,8 +37,15 @@ export function picture(rows, origin, { scale, strip, picture }, offset, width) 
     marks.push({ top, bottom: top + h, label, turn: Number.isSafeInteger(turn) && turn > 0 ? turn : null });
     observed.add(row);
   }
+  function measureWindow(items, top, bottom, visit) {
+    const cache = new Map();
+    windowRows(items, top, bottom, row => {
+      if (!cache.has(row)) cache.set(row, measure(row));
+      return cache.get(row);
+    }, visit);
+  }
   const page = { top: origin + start / scale, bottom: origin + end / scale };
-  windowRows(rows.children, page.top, page.bottom, measure, (row, rect) => {
+  measureWindow(rows.children, page.top, page.bottom, (row, rect) => {
     if (!row.hasAttribute('data-chat-group-key') || row.hasAttribute('data-chat-paging-anchor')) {
       return draw(row, rect);
     }
@@ -51,7 +58,7 @@ export function picture(rows, origin, { scale, strip, picture }, offset, width) 
     const from = Math.max(clip.top, page.top), to = Math.min(clip.bottom, page.bottom);
     if (to > from) {
       observed.add(body);
-      windowRows(members.children, from, to, measure, (child, box) => draw(child, box, clip));
+      measureWindow(members.children, from, to, (child, box) => draw(child, box, clip));
     }
   });
   return { start, end, paths, marks, observed };

@@ -5,22 +5,28 @@ export { foldCss } from './style.mjs';
 const content = '[data-conversation-content]';
 const toolRoot = '[data-program-call],[data-inspect-scope]';
 const marker = '[data-dshm-summary]';
-const blocked = '[hidden],[aria-hidden="true"],[data-turn-process-hidden]';
+const hiddenTree = '[hidden],[aria-hidden="true"]';
 let serial = 0;
 
 // Only direct seats in a chat flow count. A native process group separates its
 // neighbours and owns a separate flow with its own stable key space.
 function collect(native, body, focused) {
   const port = native.querySelector('[data-conversation-scroll]');
-  const column = Array.from(port?.querySelectorAll('[data-chat-flow]:not([data-step-process-content])') ?? [])
-    .find(el => el.closest(content) === body && !el.closest('[data-composer-seat],[data-chat-flow-kind]'));
+  let column;
+  for (const el of port?.querySelectorAll('[data-chat-flow]:not([data-step-process-content])') ?? []) {
+    if (el.closest(content) === body && !el.closest('[data-composer-seat],[data-chat-flow-kind]')) {
+      column = el;
+      break;
+    }
+  }
   if (!column) return [];
   const main = column.querySelector(':scope > [data-slot="conversation.chat.flow"]') ?? column;
 
   function scan(flow, scope) {
     return runs(Array.from(flow.children, el => {
       const { chatFlowKind: kind, chatTurn: turn, chatFlowKey, chatAnchorKey } = el.dataset;
-      if (!processKinds.includes(kind) || el.matches(blocked)) return null;
+      // Folded rows carry our own `inert`; only native hiding removes a row.
+      if (!processKinds.includes(kind) || el.matches('[data-turn-process-hidden]') || el.closest(hiddenTree)) return null;
       const slot = el.querySelector(':scope > [data-slot="conversation.chat.node"]') ?? el;
       if (!slot.firstChild || (slot.childNodes.length === 1 && slot.firstChild.matches?.(marker))) return null;
       if (slot.querySelector('[data-variant="think"],[data-conversation-content],[data-composer-seat]')) return null;
@@ -34,7 +40,9 @@ function collect(native, body, focused) {
   const groups = scan(main, null);
   for (const child of main.children) {
     if (!child.hasAttribute('data-chat-group-key')) continue;
-    const nested = child.querySelector(':scope > [data-step-process-body] > [data-step-process-content][data-chat-flow]');
+    const processBody = child.querySelector(':scope > [data-step-process-body]');
+    if (child.matches(hiddenTree) || processBody?.matches(hiddenTree)) continue;
+    const nested = processBody?.querySelector(':scope > [data-step-process-content][data-chat-flow]');
     if (nested) groups.push(...scan(nested, child.dataset.chatGroupKey));
   }
   return groups;
@@ -61,8 +69,8 @@ function writeSummary(button, rows, t) {
 // One lease per main session and language. Never reparent a React child or
 // own its disclosure state. Inert and ID restoration only cover our additions.
 export function connectFold({ root, native, sessionId, locale, t }) {
-  const body = root.closest(content), doc = root.ownerDocument;
-  const Observer = doc.defaultView?.MutationObserver;
+  const body = root.closest(content), doc = root.ownerDocument, win = doc.defaultView;
+  const Observer = win?.MutationObserver;
   const current = () => root.isConnected && root.contains(native) && root.hasAttribute('data-dh-chat') &&
     body?.dataset.conversationVariant === 'main' && body.dataset.conversationSession === sessionId;
   if (!Observer || !sessionId || !current()) return () => {};
@@ -74,7 +82,7 @@ export function connectFold({ root, native, sessionId, locale, t }) {
   }));
   const translate = key => labels[key];
   const owned = new Map(), inert = new Set();
-  let records = new Map();
+  let records = new Map(), frame = null, disposed = false;
 
   function render() {
     const members = new Set(), mask = new Set();
@@ -142,24 +150,41 @@ export function connectFold({ root, native, sessionId, locale, t }) {
   function toggle(event) {
     const button = event.target.closest?.(marker);
     const group = records.get(button);
-    if (!group || !current()) return;
+    if (disposed || !group || !current()) return;
     if (group.open) button.focus({ preventScroll: true });
     group.open = !group.open;
     render();
   }
 
+  function schedule() {
+    if (disposed || frame != null) return;
+    frame = win.requestAnimationFrame(() => {
+      frame = null;
+      if (disposed) return;
+      if (!current()) return dispose();
+      update();
+    });
+  }
   function relevant({ target, attributeName, addedNodes }) {
-    if (target.closest('[data-composer-seat],[data-dshm-summary]') || target.closest(content) !== body) return false;
+    if (target.closest('[data-composer-seat],[data-dshm-summary],[data-chat-aside],[data-text-interaction-surface]') ||
+        target.closest(content) !== body) return false;
+    if (attributeName !== 'hidden' && target.closest(hiddenTree)) return false;
     if (attributeName === 'data-state') return target.matches(toolRoot);
     if (addedNodes.length === 1 && records.has(addedNodes[0])) return false;
     const seat = target.closest('[data-chat-flow-kind]');
-    return !seat || seat === target || processKinds.includes(seat.dataset.chatFlowKind);
+    if (!seat) return attributeName === 'hidden' || !!target.closest('[data-chat-flow]');
+    return seat === target || processKinds.includes(seat.dataset.chatFlowKind);
   }
   const observer = new Observer(changes => {
+    if (disposed) return;
     if (!current()) return dispose();
-    if (changes.some(relevant)) update();
+    if (changes.some(relevant)) schedule();
   });
   function dispose() {
+    if (disposed) return;
+    disposed = true;
+    if (frame != null) win.cancelAnimationFrame(frame);
+    frame = null;
     observer.disconnect();
     native.removeEventListener('click', toggle);
     for (const button of records.keys()) button.remove();

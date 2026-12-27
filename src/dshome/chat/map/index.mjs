@@ -55,11 +55,26 @@ export function connect({ root, native, sessionId, rail, t }) {
     pending = Math.max(pending, kind);
     if (frame == null) frame = win.requestAnimationFrame(draw);
   }
-  const sizes = new win.ResizeObserver(() => queue(MEASURE));
+  const justObserved = new Set();
+  const sizes = new win.ResizeObserver(entries => {
+    let real = 0;
+    for (const entry of entries) {
+      // Newly observed boxes were just measured while building this page.
+      if (justObserved.has(entry.target)) justObserved.delete(entry.target);
+      else real++;
+    }
+    if (real) queue(MEASURE);
+  });
   function observe(nodes) {
     const next = new Set(nodes);
-    for (const el of observed) if (!next.has(el)) sizes.unobserve(el);
-    for (const el of next) if (!observed.has(el)) sizes.observe(el);
+    for (const el of observed) if (!next.has(el)) {
+      sizes.unobserve(el);
+      justObserved.delete(el);
+    }
+    for (const el of next) if (!observed.has(el)) {
+      sizes.observe(el);
+      justObserved.add(el);
+    }
     observed = next;
   }
   const changes = new win.MutationObserver(records => {
@@ -265,6 +280,8 @@ export function connect({ root, native, sessionId, rail, t }) {
     if (frame != null) win.cancelAnimationFrame(frame);
     changes.disconnect();
     sizes.disconnect();
+    observed.clear();
+    justObserved.clear();
     release();
     rail.removeAttribute('data-live');
   }

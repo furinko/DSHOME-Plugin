@@ -1,4 +1,5 @@
 import { createEngine } from '../engine/index.mjs';
+import { isLiveView, usePageVisible } from './visibility.mjs';
 
 let fallbackId = 0;
 function requestId() {
@@ -44,9 +45,104 @@ export function budgetText(t, budget) {
     : '';
   return `${t('OpsBudget')}: ${t('OpsBudgetCalls')} ${budget.used.calls}/${fmt(budget.limits.maxCallsPerHour)} · ${t('OpsBudgetRemaining')} ${fmt(budget.remaining.calls)} · ${t('OpsBudgetMakerSteps')} ${budget.used.makerSteps}/${fmt(budget.limits.maxMakerStepsPerHour)} · ${t('OpsBudgetTokensInclCache')} ${budget.used.tokens}/${fmt(budget.limits.maxTokensPerHour)} · ${t('OpsBudgetRemaining')} ${fmt(budget.remaining.tokens)} · ${t('OpsBudgetReserved')} ${reserved} · ${t('OpsBudgetActive')} ${budget.activeCalls ?? 0}${taskSteps}`;
 }
+function compactTokenValue(value) {
+  const num = Number(value) || 0;
+  if (Math.abs(num) >= 10000) return `${(num / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(num);
+}
+function compactBudgetText(t, budget, locale = 'zh') {
+  if (!budget?.limits || !budget?.used) return budgetText(t, budget);
+  const en = locale === 'en';
+  const maxCalls = budget.limits.maxCallsPerHour;
+  const callsPart = maxCalls !== null && maxCalls !== undefined
+    ? (en ? `Hourly ${budget.used.calls ?? 0}/${maxCalls} calls` : `本小时 ${budget.used.calls ?? 0}/${maxCalls} 次`)
+    : (en ? `Hourly ${budget.used.calls ?? 0} calls` : `本小时 ${budget.used.calls ?? 0} 次调用`);
+  const maxTokens = budget.limits.maxTokensPerHour;
+  const tokenUnit = en ? 'tokens' : 'token';
+  const tokensPart = maxTokens !== null && maxTokens !== undefined
+    ? `${compactTokenValue(budget.used.tokens ?? 0)}/${compactTokenValue(maxTokens)} ${tokenUnit}`
+    : `${compactTokenValue(budget.used.tokens ?? 0)} ${tokenUnit}`;
+  const parts = [callsPart, tokensPart];
+  const reserved = Number(budget.reserved?.tokens ?? 0) || 0;
+  const activeCalls = Number(budget.activeCalls ?? 0) || 0;
+  if (reserved > 0) parts.push(`${t('OpsBudgetReserved')} ${reserved}`);
+  if (activeCalls > 0) parts.push(`${t('OpsBudgetActive')} ${activeCalls}`);
+  return parts.join(' · ');
+}
+function compactUsageText(t, usage, locale = 'zh') {
+  if (usage?.available !== true) return usageText(t, usage);
+  const total = Number.isSafeInteger(usage.totalTokens)
+    ? usage.totalTokens
+    : (Number.isSafeInteger(usage.inputTokens) ? usage.inputTokens : 0) + (Number.isSafeInteger(usage.outputTokens) ? usage.outputTokens : 0);
+  const formatted = total.toLocaleString('en-US');
+  return locale === 'en' ? `Total ${formatted} tokens` : `共 ${formatted} tokens`;
+}
+function runRowLabel(board, operations, run) {
+  const op = operations.find(item => item.key === run.operation);
+  const tableKey = op?.table;
+  const tableDef = tableKey ? board.definition.tables.find(item => item.key === tableKey) : null;
+  const rows = tableKey && Array.isArray(board.data?.[tableKey]) ? board.data[tableKey] : [];
+  const row = rows.find(item => item && item._id === run.rowId);
+  if (row) {
+    const labelField = board.definition.views?.find(view => view?.table === tableKey && view.labelField)?.labelField;
+    const keys = [labelField, tableDef?.primary, 'title', 'name', 'code'].filter(Boolean);
+    for (const key of keys) {
+      const value = row[key];
+      if (value !== undefined && value !== null && String(value).trim() !== '') return String(value);
+    }
+  }
+  return String(run.rowId ?? '');
+}
+
+const opsCss = `
+.wsc-ops-panel{gap:10px;padding:12px 14px;border-radius:12px}
+.wsc-ops-head{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.wsc-ops-panel .wsc-ops-head .wsc-title{font-size:15px;font-weight:680;line-height:1.3}
+.wsc-ops-hint{font-size:11.5px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));cursor:help}
+.wsc-ops-panel .wsc-ops-budget{margin:0 0 0 auto;font-size:11.5px;color:var(--dsw-alias-label-secondary,var(--ws-muted));white-space:nowrap}
+.wsc-ops-panel .wsc-ops-head .wsc-btn{min-height:28px;padding:3px 9px;font-size:12px;border-radius:8px}
+.wsc-ops-runs{gap:8px}
+.wsc-ops-runs-total{font-size:11px;color:var(--dsw-alias-label-tertiary,var(--ws-muted))}
+.wsc-ops-group{display:flex;flex-direction:column;gap:6px}
+.wsc-ops-group+.wsc-ops-group{margin-top:4px}
+.wsc-ops-group-head{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.wsc-ops-group[data-ops-group=history] .wsc-ops-group-head{font-size:11.5px;font-weight:550;color:var(--dsw-alias-label-tertiary,var(--ws-muted))}
+.wsc-ops-run{gap:7px;padding:10px 12px;border-radius:10px}
+.wsc-ops-run.wsc-ops-history-run{padding:8px 12px;background:color-mix(in srgb,var(--ws-muted) 3%,var(--ws-paper))}
+.wsc-ops-run-head{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}
+.wsc-ops-run-title{font-size:13px;font-weight:650;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+.wsc-ops-run-op{font-size:11.5px;color:var(--dsw-alias-label-tertiary,var(--ws-muted))}
+.wsc-ops-status{font-size:11px;font-weight:550;padding:1px 8px;border-radius:999px;background:color-mix(in srgb,var(--ws-muted) 12%,transparent);color:var(--dsw-alias-label-secondary,var(--ws-muted));white-space:nowrap}
+.wsc-ops-status.s-proposed{background:var(--ws-tint);color:var(--dsw-alias-label-primary);border:1px solid color-mix(in srgb,var(--ws-accent) 28%,var(--ws-line));padding:0 7px}
+.wsc-ops-status.s-running,.wsc-ops-status.s-queued{background:color-mix(in srgb,var(--ws-accent) 12%,transparent);color:var(--ws-accent)}
+.wsc-ops-status.s-failed,.wsc-ops-status.s-expired{background:color-mix(in srgb,var(--ws-danger) 10%,transparent);color:var(--ws-danger)}
+.wsc-ops-trigger-tag{font-size:11px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));background:color-mix(in srgb,var(--ws-muted) 8%,transparent);padding:1px 6px;border-radius:6px;white-space:nowrap}
+.wsc-ops-spacer{flex:1 1 auto}
+.wsc-ops-model{font-size:11.5px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));white-space:nowrap}
+.wsc-ops-panel .wsc-ops-run .wsc-btn.wsc-ops-stop{min-height:26px;padding:2px 8px;font-size:11.5px}
+.wsc-ops-run .wsc-status{padding:5px 8px;border-radius:8px;font-size:12px}
+.wsc-ops-run .wsc-alert{padding:6px 9px;border-radius:8px;font-size:12px}
+.wsc-ops-run .wsc-note{font-size:12px}
+.wsc-diff{width:100%;border-collapse:separate;border-spacing:0;font-size:12px;border:1px solid var(--ws-line);border-radius:8px}
+.wsc-diff th,.wsc-diff td{padding:5px 9px;text-align:left;vertical-align:top;line-height:1.45}
+.wsc-diff thead th{width:40%;font-size:11px;font-weight:550;color:var(--dsw-alias-label-tertiary,var(--ws-muted));background:color-mix(in srgb,var(--ws-muted) 6%,var(--ws-paper));border-bottom:1px solid var(--ws-line)}
+.wsc-diff thead th:first-child{width:20%}
+.wsc-diff tbody th{width:20%;font-weight:550;color:var(--dsw-alias-label-primary);border-bottom:1px solid var(--ws-line)}
+.wsc-diff tbody td{width:40%;color:var(--dsw-alias-label-secondary,var(--ws-muted));border-bottom:1px solid var(--ws-line)}
+.wsc-diff tbody tr:last-child th,.wsc-diff tbody tr:last-child td{border-bottom:none}
+.wsc-diff td .wsc-text{font-size:12px}
+.wsc-diff-new{display:inline-block;max-width:100%;padding:1px 6px;border-radius:6px;background:var(--ws-tint);color:var(--dsw-alias-label-primary)}
+.wsc-ops-run-foot{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;padding-top:2px}
+.wsc-ops-run-foot .wsc-run-usage{font-size:11.5px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));margin:0}
+.wsc-ops-run-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
+.wsc-ops-panel .wsc-ops-run .wsc-ops-run-actions .wsc-btn{min-height:30px;padding:4px 12px;font-size:12px;border-radius:8px}
+.wsc-ops-panel [data-triggers="panel"]{gap:8px;padding:10px 12px;border-radius:10px}
+`;
+
 function mergeRun(runs, run) {
   if (!run || typeof run.runId !== 'string') return runs;
-  return [run, ...runs.filter(item => item.runId !== run.runId)].slice(0, 20);
+  if (runs.some(item => item.runId === run.runId)) return runs.map(item => item.runId === run.runId ? run : item);
+  return [run, ...runs].slice(0, 20);
 }
 // setTimeout treats delays above the 32-bit signed maximum as 1ms. Clamp long
 // waits (far-future nextAt/expiresAt or clock skew) so a timer can never turn
@@ -60,7 +156,9 @@ function clampDelay(delay) {
 function runSignature(run) {
   if (!run || typeof run.runId !== 'string') return '';
   return JSON.stringify([run.runId, run.status, run.error?.code ?? null, run.uncertain === true,
-    run.resultRevision ?? null, run.usage ?? null, Array.isArray(run.events) ? run.events.length : 0]);
+    run.resultRevision ?? null, run.usage ?? null, Array.isArray(run.events) ? run.events.length : 0,
+    run.operation ?? null, run.rowId ?? null, run.provider ?? null, run.model ?? null,
+    run.source ?? null, run.trigger ?? null, run.baseRevision ?? null, run.expiresAt ?? null, run.diff ?? null]);
 }
 // Read-only status read shared by the manual refresh button and automatic
 // reconciliation. operationList carries the Host budget; triggerStatus carries
@@ -86,10 +184,15 @@ async function fetchOperationStatus(api, id, withTriggers, signal) {
   };
 }
 
-export function createOperations(React, ui) {
+export function createOperations(React, ui, options = {}) {
   const { h, box, row, stack, note, btn, select, check, heading, progress, input } = ui;
+  const pollMs = Number.isFinite(options.pollMs) && options.pollMs > 0 ? options.pollMs : 700;
   return function OperationsPanel({ x, board, request, locked = false }) {
     const { t, api, tab, s, session, snap } = x;
+    const pageVisible = usePageVisible(React);
+    const liveView = isLiveView(x.active, pageVisible);
+    const liveRef = React.useRef(liveView);
+    liveRef.current = liveView;
     const [models, setModels] = React.useState(null);
     const [modelsIssue, setModelsIssue] = React.useState(null);
     const [selectedIndex, setSelectedIndex] = React.useState(null);
@@ -97,6 +200,10 @@ export function createOperations(React, ui) {
     const [busy, setBusy] = React.useState('');
     const [issue, setIssue] = React.useState(null);
     const [runs, setRuns] = React.useState([]);
+    const runsRef = React.useRef(runs);
+    runsRef.current = runs;
+    const runSeq = React.useRef(0);
+    const appliedSeq = React.useRef(new Map());
     const [armed, setArmed] = React.useState([]);
     const [triggerKnown, setTriggerKnown] = React.useState(false);
     const [budget, setBudget] = React.useState(null);
@@ -210,6 +317,22 @@ export function createOperations(React, ui) {
     const recordSignature = run => {
       if (run && typeof run.runId === 'string') runSignatures.current.set(run.runId, runSignature(run));
     };
+    const commitRuns = update => {
+      const current = runsRef.current;
+      const next = typeof update === 'function' ? update(current) : update;
+      if (Object.is(next, current)) return;
+      runsRef.current = next;
+      setRuns(next);
+    };
+    const markRunsApplied = list => {
+      if (!Array.isArray(list) || !list.length) return;
+      const stamp = ++runSeq.current;
+      for (const run of list) {
+        if (run && typeof run.runId === 'string') {
+          appliedSeq.current.set(run.runId, Math.max(appliedSeq.current.get(run.runId) ?? 0, stamp));
+        }
+      }
+    };
     const applyFetched = (fetched, flight) => {
       if (statusIssue.current) {
         const staleIssue = statusIssue.current;
@@ -217,7 +340,8 @@ export function createOperations(React, ui) {
         setIssue(current => current === staleIssue ? null : current);
       }
       if (Array.isArray(fetched.runs)) {
-        setRuns(fetched.runs);
+        markRunsApplied(fetched.runs);
+        commitRuns(fetched.runs);
         recordSignatures(fetched.runs);
       }
       if (fetched.budget) setBudget(fetched.budget);
@@ -250,7 +374,7 @@ export function createOperations(React, ui) {
     // this single flight: a newer read supersedes (aborts) an older one so a
     // late manual response can never overwrite fresher automatic results.
     const startStatus = ({ manual = false, followUp = false } = {}) => {
-      if (!mounted.current || linkLostRef.current) return;
+      if (!mounted.current || linkLostRef.current || !liveRef.current) return;
       const previous = statusFlight.current;
       if (previous) {
         previous.ctrl.abort();
@@ -285,7 +409,7 @@ export function createOperations(React, ui) {
       reconcileQueued.current = true;
       Promise.resolve().then(() => {
         reconcileQueued.current = false;
-        if (mounted.current && !linkLostRef.current) reconcile(options);
+        if (mounted.current && !linkLostRef.current && liveRef.current) reconcile(options);
       });
     };
     const refreshRuns = () => {
@@ -320,33 +444,47 @@ export function createOperations(React, ui) {
     // Any published Board revision can fire an edit trigger (or change the
     // declared trigger set), so re-read live status once for that revision.
     React.useEffect(() => {
-      if (!operations.length || linkLost) return undefined;
+      if (!operations.length || linkLost || !liveView) return undefined;
       scheduleReconcile();
       return undefined;
-    }, [board.id, board.revision, hasTriggers, triggerSignature, operations.length, linkLost]);
-    const activeKey = runs.filter(run => ['queued', 'running'].includes(run.status)).map(run => run.runId).join(',');
+    }, [board.id, board.revision, hasTriggers, triggerSignature, operations.length, linkLost, liveView]);
+    const activeKey = [...new Set(runs.filter(run => ['queued', 'running'].includes(run.status)).map(run => run.runId))].sort().join(',');
     React.useEffect(() => {
-      if (!activeKey || linkLost) return undefined;
+      if (!activeKey || linkLost || !liveView) return undefined;
       const ids = activeKey.split(',');
       const ctrl = new AbortController();
-      const timer = setInterval(() => {
-        for (const runId of ids) {
-          Promise.resolve().then(() => api.studio({ action: 'operationPoll', runId }, ctrl.signal)).then(run => {
-            if (!mounted.current || ctrl.signal.aborted || linkLostRef.current) return;
+      let cancelled = false, timer = null;
+      const tick = async () => {
+        if (cancelled || ctrl.signal.aborted || !mounted.current || linkLostRef.current || !liveRef.current) return;
+        await Promise.allSettled(ids.map(async runId => {
+          const issued = ++runSeq.current;
+          try {
+            const run = await api.studio({ action: 'operationPoll', runId }, ctrl.signal);
+            if (cancelled || ctrl.signal.aborted || !mounted.current || linkLostRef.current || !liveRef.current) return;
+            if (!run || run.runId !== runId || issued < (appliedSeq.current.get(run.runId) ?? 0)) return;
+            appliedSeq.current.set(runId, issued);
             const next = runSignature(run);
             const previous = runSignatures.current.get(runId);
             runSignatures.current.set(runId, next);
-            setRuns(current => mergeRun(current, run));
-            // Unchanged 700ms poll snapshots send no extra read; only a real
+            if (!runsRef.current.some(item => item.runId === runId) || previous !== next) {
+              commitRuns(current => mergeRun(current, run));
+            }
+            // Unchanged poll snapshots send no extra read; only a real
             // status/usage/error change reconciles budget and trigger counters.
             if (previous !== undefined && previous !== next) scheduleReconcile();
-          }).catch(error => {
-            if (mounted.current && !ctrl.signal.aborted && !linkLostRef.current) setIssue(issueOf(t, error));
-          });
+          } catch (error) {
+            if (!cancelled && !ctrl.signal.aborted && mounted.current && !linkLostRef.current && liveRef.current) {
+              setIssue(issueOf(t, error));
+            }
+          }
+        }));
+        if (!cancelled && !ctrl.signal.aborted && mounted.current && !linkLostRef.current && liveRef.current) {
+          timer = setTimeout(tick, pollMs);
         }
-      }, 700);
-      return () => { ctrl.abort(); clearInterval(timer); };
-    }, [activeKey, linkLost]);
+      };
+      timer = setTimeout(tick, pollMs);
+      return () => { cancelled = true; clearTimeout(timer); ctrl.abort(); };
+    }, [activeKey, linkLost, liveView, pollMs]);
     // Armed interval triggers fire on the Host's own tick. Their snapshots
     // expose `nextAt`, so schedule one read-only refresh just after the earliest
     // due tick, then re-arm from the returned nextAt. This is not a polling
@@ -360,7 +498,7 @@ export function createOperations(React, ui) {
       for (const key of [...nextAtTried.current.keys()]) if (!live.has(key)) nextAtTried.current.delete(key);
     }, [nextAtKey]);
     React.useEffect(() => {
-      if (linkLost || !nextAtKey) return undefined;
+      if (linkLost || !liveView || !nextAtKey) return undefined;
       const tries = nextAtTried.current;
       const entries = nextAtKey.split(',').map(key => ({
         key, at: Number(key.slice(key.lastIndexOf(':') + 1)), tries: tries.get(key) ?? 0,
@@ -373,7 +511,7 @@ export function createOperations(React, ui) {
       // one second apart, then wait for a real state change instead of looping.
       const delay = clampDelay(next.at > now ? next.at - now + 350 : 1000);
       const timer = setTimeout(() => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || !liveRef.current) return;
         const firedAt = Date.now();
         const due = firedAt >= next.at;
         if (due) for (const entry of entries) if (entry.at <= firedAt) tries.set(entry.key, (tries.get(entry.key) ?? 0) + 1);
@@ -381,7 +519,7 @@ export function createOperations(React, ui) {
         if (due) scheduleReconcile();
       }, delay);
       return () => clearTimeout(timer);
-    }, [nextAtKey, linkLost, board.id, scheduleTick]);
+    }, [nextAtKey, linkLost, board.id, scheduleTick, liveView]);
     // Pending proposals can expire on the Host's TTL monitor without any
     // polled active run. Schedule at most one read-only refresh per
     // runId:expiresAt just after the due time; UNCERTAIN proposals are excluded
@@ -395,7 +533,7 @@ export function createOperations(React, ui) {
       for (const key of [...expiryTried.current]) if (!live.has(key)) expiryTried.current.delete(key);
     }, [expiryKey]);
     React.useEffect(() => {
-      if (linkLost || !expiryKey) return undefined;
+      if (linkLost || !liveView || !expiryKey) return undefined;
       const tried = expiryTried.current;
       const entries = expiryKey.split(',').map(key => ({
         key, at: Number(key.slice(key.lastIndexOf(':') + 1)),
@@ -405,7 +543,7 @@ export function createOperations(React, ui) {
       const next = entries.reduce((a, b) => b.at < a.at ? b : a);
       const delay = clampDelay(next.at > now ? next.at - now + 350 : 1000);
       const timer = setTimeout(() => {
-        if (!mounted.current || linkLostRef.current) return;
+        if (!mounted.current || linkLostRef.current || !liveRef.current) return;
         const firedAt = Date.now();
         const due = firedAt >= next.at;
         // Each runId:expiresAt is checked at most once. UNCERTAIN proposals are
@@ -416,7 +554,7 @@ export function createOperations(React, ui) {
         if (due) scheduleReconcile();
       }, delay);
       return () => clearTimeout(timer);
-    }, [expiryKey, linkLost, scheduleTick]);
+    }, [expiryKey, linkLost, scheduleTick, liveView]);
     React.useEffect(() => {
       if (!operations.length || linkLost) return undefined;
       let live = true;
@@ -465,7 +603,8 @@ export function createOperations(React, ui) {
         provider: chosen.provider, model: chosen.model, consent: true,
       })).then(run => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
-        setRuns(current => mergeRun(current, run));
+        markRunsApplied([run]);
+        commitRuns(current => mergeRun(current, run));
         recordSignature(run);
         setSelectedIndex(null); setConsentFor(null);
         // A new run reserves Host budget immediately; reconcile the budget bar
@@ -507,7 +646,8 @@ export function createOperations(React, ui) {
           Number.isFinite(current.board.revision) && next.revision < current.board.revision;
         if (current.board?.id === board.id && !staleReceipt) tab.replaceBoard(next);
         const confirmedRun = { ...run, status: 'confirmed', error: null, uncertain: false, resultRevision: next.revision };
-        setRuns(current => current.map(item => item.runId === run.runId ? { ...item, ...confirmedRun } : item));
+        markRunsApplied([confirmedRun]);
+        commitRuns(current => current.map(item => item.runId === run.runId ? { ...item, ...confirmedRun } : item));
         recordSignature(confirmedRun);
         if (session?.reload) void session.reload();
         if (staleReceipt) {
@@ -535,7 +675,8 @@ export function createOperations(React, ui) {
       const flight = beginAction(`${action}:${run.runId}`);
       Promise.resolve().then(() => api.studio({ action, runId: run.runId })).then(updated => {
         if (!mounted.current || linkLostRef.current || epoch !== linkEpoch.current) return;
-        setRuns(current => mergeRun(current, updated));
+        markRunsApplied([updated]);
+        commitRuns(current => mergeRun(current, updated));
         recordSignature(updated);
         // Stopping/discarding releases budget reservations and removes a
         // pending proposal; refresh the Host counters and run list together.
@@ -610,14 +751,53 @@ export function createOperations(React, ui) {
         h('tbody', null, run.diff.map((item, index) => h('tr', { key: `${item.table}.${item.id}.${item.field}.${index}` },
           h('th', { scope: 'row' }, fieldLabel(item.table, item.field)),
           h('td', null, h('span', { className: 'wsc-text' }, displayValue(item.old))),
-          h('td', null, h('span', { className: 'wsc-text' }, displayValue(item.new)))))));
+          h('td', { className: 'wsc-diff-new-cell' },
+            h('span', { className: 'wsc-diff-new' }, h('span', { className: 'wsc-text' }, displayValue(item.new))))))));
     };
-    return h('div', { className: 'wsc-card', 'data-operations': 'panel', 'aria-label': t('OpsTitle') },
-      row(heading(t('OpsTitle')), box('grow'), btn(t('OpsRefresh'), refreshRuns, frozen, 'plain')),
-      note(t('OpsHint')),
+    const locale = x.locale === 'en' ? 'en' : 'zh';
+    const t2 = (zh, en) => (locale === 'en' ? en : zh);
+    const statusText = run => t('OpsStatus_' + run.status) || run.status;
+    const renderRun = run => {
+      const active = ['queued', 'running', 'proposed'].includes(run.status);
+      const proposed = run.status === 'proposed';
+      const history = !proposed && !['queued', 'running'].includes(run.status);
+      const stale = proposed && run.baseRevision !== board.revision;
+      return h('div', { className: 'wsc-card wsc-ops-run' + (history ? ' wsc-ops-history-run' : ''), key: run.runId,
+        'data-run': run.runId, 'data-run-status': run.status },
+        h('div', { className: 'wsc-ops-run-head' },
+          h('strong', { className: 'wsc-ops-run-title', title: run.rowId }, runRowLabel(board, operations, run)),
+          h('span', { className: 'wsc-ops-run-op' }, opLabel(run.operation)),
+          h('span', { className: 'wsc-ops-status s-' + run.status }, statusText(run)),
+          run.source === 'trigger' && h('span', { className: 'wsc-ops-trigger-tag' }, `${t('OpsTriggered')} · ${run.trigger || ''}`),
+          h('span', { className: 'wsc-ops-spacer' }),
+          h('span', { className: 'wsc-ops-model', title: `${run.provider} / ${run.model}` }, run.model),
+          active && btn(t('OpsStop'), () => runAction(run, 'operationStop'), frozen, 'plain', { className: 'wsc-btn plain wsc-ops-stop' })),
+        ['queued', 'running'].includes(run.status) && h('div', { role: 'status', className: 'wsc-status' }, progress(t('OpsWorking')), t('OpsWorking')),
+        run.error && h('div', { role: 'alert', className: 'wsc-alert' }, `${codeText(t, run.error.code)} [${run.error.code}]`),
+        run.uncertain && note(t('OpsUncertain')),
+        stale && h('div', { role: 'status', className: 'wsc-status' }, t('OpsStaleProposal')),
+        diffTable(run),
+        run.status === 'confirmed' && note(t('OpsConfirmed')),
+        h('div', { className: 'wsc-ops-run-foot' },
+          h('p', { className: 'wsc-note wsc-run-usage', 'data-run-usage': run.runId, title: usageText(t, run.usage) },
+            compactUsageText(t, run.usage, locale)),
+          proposed && h('div', { className: 'wsc-ops-run-actions' },
+            btn(t('OpsDiscard'), () => runAction(run, 'operationDiscard'), frozen, 'plain'),
+            btn(t('OpsConfirm'), () => confirmRun(run), frozen || locked, 'wsc-cta'))));
+    };
+    const proposedRuns = runs.filter(run => run.status === 'proposed');
+    const activeRuns = runs.filter(run => run.status === 'queued' || run.status === 'running');
+    const historyRuns = runs.filter(run => !['proposed', 'queued', 'running'].includes(run.status));
+    return h('div', { className: 'wsc-card wsc-ops-panel', 'data-operations': 'panel', 'aria-label': t('OpsTitle') },
+      h('style', null, opsCss),
+      h('div', { className: 'wsc-ops-head' },
+        heading(t('OpsTitle')),
+        h('span', { className: 'wsc-ops-hint', title: t('OpsHint') }, t2('仅生成提案 · 确认后写回', 'Proposal only · confirm to apply')),
+        budget && h('p', { className: 'wsc-note wsc-ops-budget', 'data-ops-budget': 'true', title: budgetText(t, budget) },
+          compactBudgetText(t, budget, locale)),
+        btn(t('OpsRefresh'), refreshRuns, frozen, 'plain')),
       busy && h('div', { role: 'status', className: 'wsc-status' }, progress(t('OpsWorking')), t('OpsWorking')),
       issue && h('div', { role: 'alert', className: 'wsc-alert' }, `${issue.message} [${issue.code}]`),
-      budget && h('p', { className: 'wsc-note', 'data-ops-budget': 'true' }, budgetText(t, budget)),
       request && operation && table && rawRow && stack(
         h('strong', null, `${operation.label} · ${table.label} · ${request.rowId}`),
         note(t('OpsSendFields')),
@@ -708,29 +888,15 @@ export function createOperations(React, ui) {
         })),
       runs.length === 0
         ? note(t('OpsNoRuns'))
-        : h('div', { className: 'wsc-stack', 'data-operations-runs': 'true' },
-          note(`${t('OpsRuns')} · ${runs.length}`),
-          runs.map(run => {
-            const active = ['queued', 'running', 'proposed'].includes(run.status);
-            const proposed = run.status === 'proposed';
-            const stale = proposed && run.baseRevision !== board.revision;
-            return h('div', { className: 'wsc-card', key: run.runId, 'data-run': run.runId },
-              row(h('strong', null, `${opLabel(run.operation)} · ${run.rowId}`),
-                note(`${t('OpsStatus')} ${t('OpsStatus_' + run.status) || run.status} · ${run.provider} / ${run.model}`),
-                run.source === 'trigger' && note(`${t('OpsTriggered')} · ${run.trigger || ''}`),
-                box('grow'),
-                active && btn(t('OpsStop'), () => runAction(run, 'operationStop'), frozen, 'danger')),
-              ['queued', 'running'].includes(run.status) && h('div', { role: 'status', className: 'wsc-status' }, progress(t('OpsWorking')), t('OpsWorking')),
-              run.error && h('div', { role: 'alert', className: 'wsc-alert' }, `${codeText(t, run.error.code)} [${run.error.code}]`),
-              h('p', { className: 'wsc-note', 'data-run-usage': run.runId }, usageText(t, run.usage)),
-              run.uncertain && note(t('OpsUncertain')),
-              stale && h('div', { role: 'status', className: 'wsc-status' }, t('OpsStaleProposal')),
-              diffTable(run),
-              run.status === 'confirmed' && note(t('OpsConfirmed')),
-              proposed && row(
-                btn(t('OpsConfirm'), () => confirmRun(run), frozen || locked, 'primary'),
-                btn(t('OpsDiscard'), () => runAction(run, 'operationDiscard'), frozen),
-              ));
-          })));
+        : h('div', { className: 'wsc-stack wsc-ops-runs', 'data-operations-runs': 'true' },
+          h('div', { className: 'wsc-ops-runs-total' }, `${t('OpsRuns')} · ${runs.length}`),
+          ...[
+            { key: 'proposed', list: proposedRuns, title: `${t2('待确认提案', 'Proposals to confirm')} · ${proposedRuns.length}` },
+            { key: 'active', list: activeRuns, title: `${t2('进行中', 'In progress')} · ${activeRuns.length}` },
+            { key: 'history', list: historyRuns, title: `${t2('历史记录', 'History')} · ${historyRuns.length}` },
+          ].filter(group => group.list.length > 0).map(group =>
+            h('div', { className: 'wsc-ops-group', key: group.key, 'data-ops-group': group.key },
+              h('div', { className: 'wsc-ops-group-head' }, group.title),
+              ...group.list.map(renderRun)))));
   };
 }

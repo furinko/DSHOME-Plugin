@@ -248,9 +248,11 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
   function makeTab(key, page, fields, requestedId) {
     let s = { ...idle(), page, instance: 0, form: { ...blank(), ...fields } };
     let flight, watcher, timer, lease, heartbeat, closed = false;
+    let refreshCtrl, refreshTask, refreshAgain = false, refreshEpoch = 0, localEpoch = 0;
     const subscribe = new Set();
     function set(patch) {
       if (closed || disposed) return;
+      if (['data', 'board', 'changes', 'pending', 'busy', 'instance', 'page', 'opConfirm'].some(key => key in patch)) localEpoch += 1;
       const before = tabStatus(s);
       if ('checking' in patch && patch.checking !== s.checking) {
         if (s.busy === 'preflight') { flight?.abort(); flight = null; patch = { busy: '', ...patch }; }
@@ -432,8 +434,48 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       set({ stale: true, stalled: true, stopFailed: true, stopToDesk: toDesk });
       return call({ action: 'stop', jobId: job.jobId }, done);
     }
+    function stopRefresh() {
+      refreshAgain = false;
+      refreshEpoch += 1;
+      refreshCtrl?.abort();
+      refreshCtrl = undefined;
+      refreshTask = undefined;
+    }
+    function reloadSaved() {
+      if (closed || disposed || s.page !== 'desk' || !s.board || isDirty(s)) return;
+      refreshAgain = true;
+      if (refreshTask) return refreshTask;
+      const ctrl = refreshCtrl = new AbortController();
+      const task = (async () => {
+        try {
+          while (refreshAgain && !ctrl.signal.aborted && !closed && !disposed) {
+            refreshAgain = false;
+            const id = s.board.id, dataRef = s.data, boardRef = s.board, epoch = ++refreshEpoch, local = localEpoch;
+            let board;
+            try { board = await api.studio({ action: 'get', id }, ctrl.signal); }
+            catch { break; }
+            if (ctrl.signal.aborted || closed || disposed || epoch !== refreshEpoch) break;
+            if (localEpoch === local && s.page === 'desk' && requestedId === id && s.board?.id === id &&
+                s.board === boardRef && s.data === dataRef &&
+                board?.id === id && Number.isFinite(board.revision) && board.revision > s.board.revision &&
+                s.valid && !s.changes.length && !isDirty(s) && !scenarioBusy(s) && !s.opConfirm && !s.pending) {
+              set({ ...saved(board), ui: s.ui });
+            }
+          }
+        } finally {
+          if (refreshTask === task) {
+            refreshTask = undefined;
+            refreshCtrl = undefined;
+            refreshAgain = false;
+          }
+        }
+      })();
+      refreshTask = task;
+      return task;
+    }
     function interrupt() {
       clearPoll(); clearLease(); release(s.job);
+      stopRefresh();
       flight?.abort(); flight = null;
       if (s.job?.status === 'ready' && !s.pending) {
         set({ busy: '', expired: true, stale: true, issue: { code: 'Expired' } });
@@ -497,13 +539,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
         fresh({ ...idle(), ui: s.ui, page: next, form: { ...blank(), ...form } });
       },
       load: () => !s.opConfirm && !scenarioBusy(s) && call({ action: 'get', id: requestedId }, board => showBoard(board)),
-      reloadSaved() {
-        if (s.page !== 'desk' || !s.board || isDirty(s)) return;
-        return call({ action: 'get', id: requestedId }, board => {
-          if (s.page === 'desk' && s.valid && !s.changes.length && !scenarioBusy(s) && !s.opConfirm
-            && board.revision > s.board.revision) showBoard(board, '', true);
-        });
-      },
+      reloadSaved,
       editDraft() {
         if (s.stale || s.busy || s.pending || !s.valid || s.trial || s.job?.status !== 'ready' || s.job.refresh || s.form.reply.trim()) return;
         fresh({ amendment: s.job.draft.definition });
@@ -619,6 +655,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
       },
       dispose() {
         closed = true;
+        stopRefresh();
         clearPoll(); clearLease(); flight?.abort();
         if (!s.pending) release(s.job);
         subscribe.clear();

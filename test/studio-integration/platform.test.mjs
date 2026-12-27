@@ -176,7 +176,8 @@ test('same-name Studio boards remain searchable and operable through a legacy lo
   assert.equal(session.read().blocked, true); assert.equal(session.read().state, null);
   session.onCatalog((await api.studio({ action: 'list' })).boards);
   publish(); assert.equal(rail.getSnapshot().ready, true);
-  assert.deepEqual(rail.getSnapshot().items.map(row => row.name), ['成本 · 海岛 · v2', '成本 · Forest · v3']);
+  assert.deepEqual(rail.getSnapshot().items.map(row => row.name), ['成本', '成本']);
+  assert.deepEqual(rail.getSnapshot().items.map(row => row.subtitle), ['海岛 · v2', 'Forest · v3']);
   assert.deepEqual(findStudioBoards(session.view().studioBoards, 'forest 成本 V3').map(b => b.id), ['b']);
   assert.ok(rail.create()); publish(); assert.ok(rail.home()); publish();
   assert.ok(await rail.open('studio:b')); assert.equal(session.view().studioRoute.initialBoardId, 'b');

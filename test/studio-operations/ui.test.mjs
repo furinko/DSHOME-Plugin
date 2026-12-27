@@ -99,6 +99,7 @@ function createRuntime() {
     change(node, checked) { node.props.onChange({ target: { checked } }); },
     choose(node, value) { node.props.onChange({ target: { value } }); },
     text: () => textOf(rendered),
+    textOf,
     deskTitle: () => textOf(elements().find(node => node.props.className === 'wsc-desk-titlebar')),
   };
 }
@@ -229,7 +230,7 @@ test('declared view operation exposes disclosure, model choice, consent, status,
   assert.equal('secret' in startCall, false);
 
   text = runtime.text();
-  assert.match(text, /字段差异提案/);
+  assert.ok(runtime.find(node => node.type === 'table' && node.props.className === 'wsc-diff' && node.props['aria-label'] === '字段差异提案'), 'diff proposal table rendered');
   assert.match(text, /回复草稿/);
   assert.match(text, /other/);
   assert.match(text, /account/);
@@ -369,7 +370,7 @@ test('UNCERTAIN confirmation retries with the original requestId and resolves th
   assert.match(runtime.text(), /UNCERTAIN/);
   assert.equal(calls.filter(call => call.action === 'operationConfirm').length, 1);
   // Still proposed and reviewable: the retry is the receipt check for the same write.
-  assert.match(runtime.text(), /字段差异提案/);
+  assert.ok(runtime.find(node => node.type === 'table' && node.props.className === 'wsc-diff' && node.props['aria-label'] === '字段差异提案'), 'diff proposal table rendered');
   assert.equal(runtime.button('确认写回').props.disabled, false);
   assert.equal(runtime.click(runtime.button('确认写回')), true);
   await tick(); runtime.refresh();
@@ -671,11 +672,18 @@ test('Operations UI shows budget, usage/unavailable/OVER_BUDGET, and explicit tr
   assert.equal(runtime.click(runtime.button('刷新运行')), true);
   await tick(); runtime.refresh();
   text = runtime.text();
-  assert.match(text, /模型调用预算/);
-  assert.match(text, /调用 1\/5/);
-  assert.match(text, /剩余 4/);
-  assert.match(text, /token\(含缓存读\) 12\/1000/);
-  assert.match(text, /输入 10 · 输出 5 · 合计 15/);
+  const budgetEl = runtime.find(node => node.props && node.props['data-ops-budget'] === 'true');
+  assert.ok(budgetEl, 'budget summary element rendered');
+  assert.match(runtime.textOf(budgetEl), /1\/5 次/);
+  assert.match(runtime.textOf(budgetEl), /12\/1000/);
+  assert.match(budgetEl.props.title, /模型调用预算/);
+  assert.match(budgetEl.props.title, /调用 1\/5/);
+  assert.match(budgetEl.props.title, /剩余 4/);
+  assert.match(budgetEl.props.title, /token\(含缓存读\) 12\/1000/);
+  const runUsageEl = runtime.find(node => node.props && node.props['data-run-usage'] === 'run-trigger');
+  assert.ok(runUsageEl, 'run usage summary element rendered');
+  assert.match(runtime.textOf(runUsageEl), /共 15 tokens/);
+  assert.match(runUsageEl.props.title, /输入 10 · 输出 5 · 合计 15/);
   assert.match(text, /用量不可用（provider 未返回）/);
   assert.match(text, /达到.*预算上限/);
   assert.match(text, /OVER_BUDGET/);

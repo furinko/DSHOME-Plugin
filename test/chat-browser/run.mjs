@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { assemble } from '../../scripts/build-dshome.mjs';
 import { mount } from './shell.mjs';
+import { runFoldGroupScenarios, runMapObserverScenario } from './scenarios.mjs';
 
 const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_TEST_BROWSER } = process.env;
 assert.ok(DSH_INSTALL_DIR && DSH_NODE_EXECUTABLE, 'Set DSH_INSTALL_DIR (ASAR install: .../resources/app.asar/dsh) and DSH_NODE_EXECUTABLE to the 0.4.0-rc.1 SDK and its runtime.');
@@ -137,6 +138,8 @@ try {
   assert.equal(await input.inputValue(), 'draft');
   assert.ok(await input.evaluate(el => el === window.original));
   console.log('PASS panel switches, embeds, hero and composer identity');
+  await runFoldGroupScenarios(page);
+  await runMapObserverScenario(page);
   await page.evaluate(() => fixture.close());
   assert.deepEqual(errors, []);
 } finally {

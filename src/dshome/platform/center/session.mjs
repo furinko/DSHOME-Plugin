@@ -24,6 +24,14 @@ export async function lifecycleAction({ session, update, command, ids, notice, g
   return next;
 }
 
+function sameStudioRows(a, b) {
+  return a.length === b.length && a.every((row, i) => {
+    const next = b[i];
+    return !!next && row.id === next.id && row.name === next.name && row.project === next.project &&
+      row.revision === next.revision && row.open === next.open;
+  });
+}
+
 export function createSession(api) {
   const listeners = new Set();
   const flushers = new Map();
@@ -168,6 +176,7 @@ export function createSession(api) {
       // includes the flag.
       const studioBoards = boards.filter(board => !board.archived)
         .map(({ id, name, project, revision }) => ({ id, name, project, revision, open: opened.has(id) }));
+      if (local.ui.studioCurrent === currentId && sameStudioRows(local.ui.studioBoards, studioBoards)) return;
       update({ studioBoards, studioCurrent: currentId });
     },
     attempt, run, update, view: () => local.ui,
@@ -229,9 +238,11 @@ export function navigationState(session) {
   const openStudio = id => !disabled() && session.view().studioBoards.some(board => board.id === id) && enter('open', { initialBoardId: id });
   return {
     state: blocked ? null : state, home, studio, hasStudio: session.hasStudio, disabled: disabled(), openStudio,
-    studioRows: view.studioBoards.map(({ id, name, project, revision, open }) => ({ id: studioPrefix + id,
-      name: [name, project, revision && `v${revision}`].filter(Boolean).join(' · '),
-      current: studio && view.studioCurrent === id, open, space: false, favorite: false })),
+    studioRows: view.studioBoards.map(({ id, name, project, revision, open }) => {
+      const subtitle = [project, revision && `v${revision}`].filter(Boolean).join(' · ');
+      return { id: studioPrefix + id, name, ...(subtitle ? { subtitle } : {}),
+        current: studio && view.studioCurrent === id, open, space: false, favorite: false };
+    }),
     onHome() {
       if (disabled()) return false;
       session.update({ home: true, group: 'Home', query: '', sheet: null });

@@ -20,8 +20,9 @@ function project(state, home) {
 function sameRows(a, b) {
   return a.length === b.length && a.every((row, i) => {
     const next = b[i];
-    return row.id === next.id && row.name === next.name && row.space === next.space &&
-      row.favorite === next.favorite && row.open === next.open && row.current === next.current;
+    return row.id === next.id && row.name === next.name && row.subtitle === next.subtitle &&
+      row.space === next.space && row.favorite === next.favorite &&
+      row.open === next.open && row.current === next.current;
   });
 }
 

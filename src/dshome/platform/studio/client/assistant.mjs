@@ -93,14 +93,44 @@ export function sortDrawerCards(cards) {
 const style = `
 .wsc-asst{position:relative;width:min(460px,44cqw);min-width:300px;flex:none;align-self:stretch;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,var(--ws-paper));border-left:1px solid var(--ws-line);overflow:hidden}
 .wsc-asst[hidden]{display:none!important}
-.wsc-asst-head{display:flex;align-items:center;gap:4px;padding:5px 8px;border-bottom:1px solid var(--ws-line);flex:none;flex-wrap:nowrap}
-.wsc-asst-ctx{position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
+.wsc-asst .wsc-btn{appearance:none}
+.wsc-asst-head{display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid var(--ws-line);flex:none;flex-wrap:nowrap;background:var(--dsw-alias-bg-layer-1,var(--ws-paper));min-width:0}
+.wsc-asst-head-title{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wsc-asst-ctx{display:block;flex:none;margin:6px 12px 0;padding:5px 10px 5px 12px;border-radius:8px;background:var(--dsw-alias-bg-base,var(--ws-paper));border:1px solid var(--ws-line);box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,var(--ws-accent));font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
 .wsc-asst-cardsbox{flex:none;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);display:flex;flex-direction:column}
-.wsc-asst-todobox{flex:none;max-height:28%;display:flex;flex-direction:column;overflow:hidden;border-bottom:1px solid var(--ws-line);background:var(--ws-paper)}
-.wsc-asst-todobody{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-top:4px}
-.wsc-asst-cardsbar{display:flex;align-items:center;gap:6px;padding:4px 8px;font-size:12px;font-weight:650;flex:none;flex-wrap:wrap;white-space:nowrap}
-.wsc-asst-apprbar{flex:none;display:flex;align-items:center;gap:4px;padding:4px 8px;border-bottom:1px solid var(--ws-line);font-size:11px;flex-wrap:nowrap;background:var(--ws-paper);white-space:nowrap}
-.wsc-asst-tasksbox{padding:0 8px;display:flex;flex-direction:column;gap:6px}.wsc-asst-taskitem{border:1px solid var(--ws-line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:5px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
+.wsc-asst-todobox{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;border-bottom:1px solid var(--ws-line);background:var(--dsw-alias-bg-layer-1,var(--ws-paper))}
+.wsc-asst-todobody{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding:2px 10px 6px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dsw-alias-label-tertiary) 45%,transparent) transparent}
+.wsc-asst-group{margin:0;padding:0;border:0;background:transparent}
+.wsc-asst-group>.wsc-asst-group-label{list-style:none;cursor:pointer;user-select:none;box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:4px 2px;font-size:11px;font-weight:600;line-height:1.4;color:var(--dsw-alias-label-secondary,var(--ws-muted))}
+.wsc-asst-group>.wsc-asst-group-label::-webkit-details-marker{display:none}
+.wsc-asst-group>.wsc-asst-group-label::after{content:"";margin-left:auto;width:6px;height:6px;border-right:1.5px solid var(--ws-muted);border-bottom:1.5px solid var(--ws-muted);transform:rotate(-45deg);transition:transform .12s}
+.wsc-asst-group[open]>.wsc-asst-group-label::after{transform:rotate(45deg)}
+.wsc-asst-group-body{display:flex;flex-direction:column;gap:6px;padding:2px 0 4px}
+.wsc-asst-cardsgroup .wsc-asst-group-body{max-height:min(22vh,185px);overflow-y:auto;padding-right:4px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dsw-alias-label-tertiary) 45%,transparent) transparent}
+.wsc-asst-tasksbox .wsc-asst-group-body{max-height:min(17vh,145px);overflow-y:auto;padding-right:4px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--dsw-alias-label-tertiary) 45%,transparent) transparent}
+.wsc-asst-tasksbox .wsc-asst-group-body>[data-assistant-batch-preview]{font-size:10.5px;line-height:1.3;margin:0}
+.wsc-asst-cardsgroup .wsc-asst-card{padding:9px 10px}
+.wsc-asst-group-label::before{content:"";width:3px;height:10px;border-radius:2px;background:var(--dsw-alias-brand-primary,var(--ws-accent));opacity:.75}
+.wsc-asst-cardsgroup{padding:0;display:flex;flex-direction:column;gap:8px}
+.wsc-asst-cardsbar{display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:12px;font-weight:650;flex:none;flex-wrap:wrap;white-space:nowrap;color:var(--dsw-alias-label-primary)}
+.wsc-asst-apprbar{flex:none;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px 12px;border-bottom:1px solid var(--ws-line);font-size:11.5px;background:var(--dsw-alias-bg-layer-1,var(--ws-paper))}
+.wsc-asst-apprtop{display:flex;align-items:center;gap:8px;width:100%;min-width:0}
+.wsc-asst-scope{flex:none;font-size:11.5px;color:var(--dsw-alias-label-secondary,var(--ws-muted))}
+.wsc-asst-scope::before{content:attr(data-label)}
+.wsc-asst-seg{flex:1;min-width:0;display:flex;align-items:center;gap:2px;padding:2px;border-radius:9px;background:var(--dsw-alias-bg-base,var(--ws-paper));border:1px solid var(--ws-line)}
+.wsc-asst-seg .wsc-btn{border-color:transparent}
+.wsc-asst-seg .wsc-btn[aria-pressed=true]{background:var(--ws-tint);color:var(--dsw-alias-brand-primary,var(--ws-accent));border-color:color-mix(in srgb,var(--ws-accent) 28%,transparent);font-weight:650}
+.wsc-asst-seg .wsc-btn:not([aria-pressed=true]):hover{background:transparent;color:var(--dsw-alias-label-primary)}
+.wsc-asst-apprhint{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;min-width:0}
+.wsc-asst-hint-text{flex:1;min-width:0;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,var(--ws-muted));white-space:normal;overflow-wrap:anywhere}
+.wsc-asst-info{flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin-top:1px;color:var(--dsw-alias-label-secondary,var(--ws-muted));cursor:help}
+.wsc-asst-tasksbox{padding:0;display:flex;flex-direction:column;gap:6px}
+.wsc-asst-taskitem{border:1px solid var(--ws-line);border-radius:9px;padding:6px 8px;display:flex;flex-direction:column;gap:3px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
+.wsc-asst-taskitem .wsc-asst-card{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:2px}
+.wsc-asst-prop-sum{grid-column:1;grid-row:1;line-height:1.4}
+.wsc-asst-prop-meta{grid-column:1;grid-row:2;line-height:1.35}
+.wsc-asst-prop-previews{grid-column:1;grid-row:3;line-height:1.35}
+.wsc-asst-prop-actions{grid-column:2;grid-row:1 / span 3;flex-direction:column;justify-content:center;align-self:center;flex-wrap:nowrap!important}
 .wsc-asst-cardslist{padding:0 10px 10px;display:flex;flex-direction:column;gap:8px}
 .wsc-asst-conv{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base,var(--ws-paper))}
 .wsc-asst-conv [data-conversation-content]{flex:1;min-height:0}
@@ -108,21 +138,34 @@ const style = `
 .wsc-asst-notice{font-size:12px;color:var(--ws-muted);padding:2px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .wsc-asst-error{font-size:12px;color:var(--ws-danger)}
 .wsc-asst-sessbar{flex:none;display:flex;align-items:center;gap:6px;padding:4px 10px;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);font-size:12px}
-.wsc-asst-sesslist{position:absolute;top:38px;left:8px;right:8px;z-index:30;max-height:38%;overflow:auto;box-shadow:0 10px 28px rgba(0,0,0,.16);border:1px solid var(--ws-line);border-radius:10px;border-bottom:1px solid var(--ws-line);background:var(--ws-paper);padding:6px;display:flex;flex-direction:column;gap:4px}
+.wsc-asst-sesslist{position:absolute;top:38px;left:8px;right:8px;z-index:30;max-height:38%;overflow:auto;box-shadow:0 10px 28px rgba(0,0,0,.16);border:1px solid var(--ws-line);border-radius:10px;background:var(--ws-paper);padding:6px;display:flex;flex-direction:column;gap:4px}
 .wsc-asst-sessitem{display:flex;align-items:center;gap:6px;width:100%;text-align:left;font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid transparent;background:none;cursor:pointer;color:inherit}
 .wsc-asst-sessitem[aria-pressed=true]{background:var(--ws-tint);border-color:color-mix(in srgb,var(--ws-accent) 25%,var(--ws-line))}
 .wsc-asst-warn{font-size:12px;color:var(--ws-warning,#b45309);background:rgba(245,158,11,0.09);padding:6px 10px;border-bottom:1px solid var(--ws-line);flex:none;white-space:pre-wrap}
-.wsc-asst-card{border:1px solid var(--ws-line);border-radius:12px;padding:10px;background:var(--ws-paper);display:flex;flex-direction:column;gap:6px;font-size:13px}
+.wsc-asst-card{border:1px solid var(--ws-line);border-radius:10px;padding:10px;background:var(--ws-paper);display:flex;flex-direction:column;gap:6px;font-size:12.5px;line-height:1.45}
 .wsc-asst-card .wsc-card{padding:10px}
+.wsc-asst-card strong{font-weight:650;font-size:12.5px;color:var(--dsw-alias-label-primary)}
+.wsc-asst-card .wsc-note{margin:0;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,var(--ws-muted))}
+.wsc-asst-inline-ops{border:1px solid var(--ws-line);border-radius:8px;background:var(--dsw-alias-bg-base,var(--ws-paper));padding:6px 8px;display:flex;flex-direction:column;gap:4px;font-size:11.5px;line-height:1.45}
+.wsc-asst-inline-item{display:block;line-height:1.6;overflow-wrap:anywhere}
+.wsc-asst-inline-row{color:var(--dsw-alias-label-secondary,var(--ws-muted));font-weight:550}
+.wsc-asst-inline-field{color:var(--dsw-alias-label-secondary,var(--ws-muted))}
+.wsc-asst-inline-before{color:var(--dsw-alias-label-secondary,var(--ws-muted));padding:0 2px}
+.wsc-asst-inline-after{background:var(--ws-tint);color:var(--dsw-alias-brand-primary,var(--ws-accent));font-weight:650;border-radius:4px;padding:1px 6px}
+.wsc-asst-inline-arrow{color:var(--ws-muted);padding:0 3px}
+.wsc-asst-inline-more{font-size:11px;color:var(--dsw-alias-label-secondary,var(--ws-muted))}
 .wsc-asst-execbox{border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper));overflow:hidden}
 .wsc-asst-execbar{display:flex;align-items:center;gap:6px;padding:5px 8px;flex-wrap:nowrap}
 .wsc-asst-exectitle{font-size:12px;font-weight:650;flex:1;min-width:0;overflow-wrap:anywhere}
 .wsc-asst-exectag{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--ws-tint);color:var(--ws-accent);flex:none;white-space:nowrap}
 .wsc-asst-execbar .wsc-btn.plain{padding:2px 6px;min-height:26px;font-size:12px}
 .wsc-asst-execdetail{border-top:1px solid var(--ws-line);padding:8px}
-.wsc-asst-foot{flex:none;border-top:1px solid var(--ws-line);padding:5px 10px;background:var(--ws-paper)}
+.wsc-asst-foot{flex:none;border-top:1px solid var(--ws-line);padding:5px 12px;background:var(--dsw-alias-bg-layer-1,var(--ws-paper))}
+.wsc-asst-foot .wsc-asst-notice{white-space:normal;overflow:visible;text-overflow:clip;font-size:10.5px;line-height:1.35;color:var(--dsw-alias-label-secondary,var(--ws-muted))}
 .wsc-asst-fulltext{max-height:240px;overflow:auto;white-space:pre-wrap;background:var(--dsw-alias-bg-base);padding:6px;border-radius:6px;font-size:12px;overflow-wrap:anywhere}
 .wsc-asst-op{font-size:12px;padding:5px 6px;border-radius:6px;background:var(--dsw-alias-bg-base)}
+.wsc-asst .wsc-btn[data-confirm-card-btn],.wsc-asst .wsc-btn[data-check-card-receipt],.wsc-asst .wsc-btn[data-task-proposal-approve]{background:var(--dsw-alias-button-primary-fill,var(--ws-accent));color:#fff;border-color:transparent;font-weight:600}
+.wsc-asst .wsc-btn[data-confirm-card-btn]:not(:disabled):hover,.wsc-asst .wsc-btn[data-check-card-receipt]:not(:disabled):hover,.wsc-asst .wsc-btn[data-task-proposal-approve]:not(:disabled):hover{background:var(--dsw-alias-button-primary-hover,var(--ws-accent));color:#fff;border-color:transparent}
 @container studio (max-width:980px){.wsc-mainrow{flex-direction:column;overflow:auto}.wsc-asst{width:100%;min-width:0;max-height:52%;border-left:none;border-top:1px solid var(--ws-line)}}
 `;
 
@@ -134,19 +177,38 @@ export function createAssistantDrawer(React, ui, options = {}) {
   const { h, note, btn } = ui;
   const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 50 ? options.pollMs : 1200;
 
-  function OpSummary({ op, t }) {
-    if (op.op === 'add') {
-      return h('div', { className: 'wsc-asst-op' },
-        h('strong', null, `${t('AddRow')} · ${op.tableLabel} · ${op.rowLabel}`),
-        (op.fields ?? []).slice(0, 8).map(f => note(`${f.label}: ${f.afterPreview || '—'}${f.afterChars > 40 ? `（${format(t('LongTextChars'), { n: f.afterChars })}）` : ''}`)));
+  function InlineOps({ card, t }) {
+    const allOps = Array.isArray(card.ops) ? card.ops : [];
+    const ops = allOps.slice(0, 2);
+    const entries = [];
+    for (const op of ops) {
+      if (op.op === 'remove') { entries.push({ op, kind: 'remove' }); continue; }
+      const list = op.op === 'add' ? (op.fields ?? []) : (op.changes ?? []);
+      for (const f of list) entries.push({ op, kind: op.op === 'add' ? 'add' : 'edit', f });
     }
-    if (op.op === 'remove') {
-      return h('div', { className: 'wsc-asst-op' },
-        h('strong', { className: 'wsc-flag' }, `${t('RemoveRow')} · ${op.tableLabel} · ${op.rowLabel}`));
-    }
-    return h('div', { className: 'wsc-asst-op' },
-      h('strong', null, `${t('EditRow')} · ${op.tableLabel} · ${op.rowLabel}`),
-      (op.changes ?? []).map(c => note(`${c.fieldLabel}: ${c.beforePreview || '—'} → ${c.afterPreview || '—'}${c.afterChars > 40 ? `（${format(t('LongTextChars'), { n: c.afterChars })}）` : ''}`)));
+    const shown = entries.slice(0, 3);
+    const totalOps = Number.isSafeInteger(card.opsCount) && card.opsCount > 0 ? card.opsCount : allOps.length;
+    const moreCount = Math.max(totalOps - ops.length, 0) + Math.max(entries.length - shown.length, 0);
+    return h('div', { className: 'wsc-asst-inline-ops', 'data-inline-ops': 'true' },
+      ...shown.map(({ op, kind, f }, i) => {
+        if (kind === 'remove') {
+          return h('div', { key: i, className: 'wsc-asst-inline-item wsc-flag' }, `${t('RemoveRow')} · ${op.tableLabel} · ${op.rowLabel}`);
+        }
+        const rowPrefix = op.rowLabel ? h('span', { className: 'wsc-asst-inline-row' }, op.rowLabel + ' · ') : null;
+        if (kind === 'add') {
+          return h('div', { key: i, className: 'wsc-asst-inline-item' },
+            rowPrefix,
+            h('span', { className: 'wsc-asst-inline-field' }, `${f.label}: `),
+            h('span', { className: 'wsc-asst-inline-after' }, f.afterPreview || '—'));
+        }
+        return h('div', { key: i, className: 'wsc-asst-inline-item' },
+          rowPrefix,
+          h('span', { className: 'wsc-asst-inline-field' }, `${f.fieldLabel}: `),
+          h('span', { className: 'wsc-asst-inline-before' }, f.beforePreview || '—'),
+          h('span', { className: 'wsc-asst-inline-arrow' }, ' → '),
+          h('span', { className: 'wsc-asst-inline-after' }, f.afterPreview || '—'));
+      }),
+      moreCount > 0 ? h('div', { className: 'wsc-asst-inline-more' }, format(t('InlineOpsMore'), { n: moreCount })) : null);
   }
 
   function DetailBlock({ detail, locale }) {
@@ -179,13 +241,11 @@ export function createAssistantDrawer(React, ui, options = {}) {
         h('strong', { style: { flex: '1', minWidth: '0', overflowWrap: 'anywhere' } }, card.title),
         h('span', { className: 'wsc-flag', style: { flex: 'none', whiteSpace: 'nowrap' } }, statusLabel)),
       card.summary ? note(card.summary) : null,
+      !isDesign && Array.isArray(card.ops) && card.ops.length > 0 ? h(InlineOps, { card, t }) : null,
       isDesign && card.diff?.length
         ? h('div', { className: 'wsc-stack', style: { gap: '2px' } }, ...card.diff.slice(0, 12).map((line, i) => note(`• ${line}`)))
         : null,
-      !isDesign && card.hasRemove && card.status === 'pending' ? h('div', { className: 'wsc-flag', role: 'note' }, t('HasRemoveWarn')) : null,
-      !isDesign && Array.isArray(card.ops)
-        ? h('div', { className: 'wsc-stack', style: { gap: '4px' } }, ...card.ops.slice(0, 12).map((op, i) => h(OpSummary, { key: `${card.cardId}-${i}`, op, t })))
-        : null,
+      !isDesign && card.hasRemove && card.status === 'pending' ? h('div', { className: 'wsc-flag', role: 'note', style: { fontSize: '11.5px' } }, t('HasRemoveWarn')) : null,
       isDesign && card.executionSummary
         ? h('div', { className: 'wsc-asst-execbox' },
             h('div', { className: 'wsc-asst-execbar' },
@@ -198,11 +258,11 @@ export function createAssistantDrawer(React, ui, options = {}) {
         : null,
       card.message && card.status !== 'committed' ? note(card.message) : null,
       card.status === 'committed' ? h('div', { className: 'wsc-status' }, format(t('AppliedRevision'), { v: card.resultRevision })) : null,
-      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } },
-        card.status === 'pending' ? btn(isDesign ? t('ConfirmDesign') : t('ConfirmData'), () => onConfirm(card), !!confirming, 'primary', { 'data-confirm-card-btn': card.cardId, style: { whiteSpace: 'nowrap', flex: 'none' } }) : null,
-        card.status === 'pending' ? btn(t('Dismiss'), () => onDismiss(card), !!confirming, '', { style: { whiteSpace: 'nowrap', flex: 'none' } }) : null,
-        card.status === 'uncertain' ? btn(t('CheckReceipt'), () => onConfirm(card), !!confirming, 'primary', { 'data-check-card-receipt': card.cardId }) : null,
-        btn(openDetail ? t('HideDetails') : t('Details'), toggleDetail, false, 'plain', { 'aria-expanded': openDetail, style: { whiteSpace: 'nowrap' } })),
+      h('div', { className: 'wsc-asst-card-actions', style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', justifyContent: 'flex-end' } },
+        btn(openDetail ? t('HideDetails') : t('Details'), toggleDetail, false, 'plain', { 'aria-expanded': openDetail, style: { whiteSpace: 'nowrap', fontSize: '11.5px', minHeight: '26px', padding: '2px 6px', marginRight: card.status === 'pending' ? 'auto' : undefined, borderRadius: '7px' } }),
+        card.status === 'pending' ? btn(t('Dismiss'), () => onDismiss(card), !!confirming, '', { style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '11.5px', minHeight: '26px', padding: '2px 10px', borderRadius: '7px' } }) : null,
+        card.status === 'pending' ? btn(isDesign ? t('ConfirmDesign') : t('ConfirmData'), () => onConfirm(card), !!confirming, 'primary', { 'data-confirm-card-btn': card.cardId, style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '11.5px', minHeight: '26px', padding: '2px 11px', borderRadius: '7px' } }) : null,
+        card.status === 'uncertain' ? btn(t('CheckReceipt'), () => onConfirm(card), !!confirming, 'primary', { 'data-check-card-receipt': card.cardId, style: { whiteSpace: 'nowrap', minHeight: '26px', padding: '2px 11px', fontSize: '11.5px', borderRadius: '7px' } }) : null),
       openDetail ? (detailState === 'loading' ? note(t('LoadingDetail')) : detailState ? h(DetailBlock, { detail: detailState, locale: t('Title') }) : null) : null);
   }
 
@@ -224,6 +284,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const [issue, setIssue] = React.useState('');
     const [details, setDetails] = React.useState({});
     const [todoOpen, setTodoOpen] = React.useState(true);
+    const [cardsGroupOpen, setCardsGroupOpen] = React.useState(true);
+    const [tasksGroupOpen, setTasksGroupOpen] = React.useState(true);
     const [switcherOpen, setSwitcherOpen] = React.useState(false);
     const [, setSessListTick] = React.useState(0);
     const [taskBusy, setTaskBusy] = React.useState('');
@@ -498,16 +560,16 @@ export function createAssistantDrawer(React, ui, options = {}) {
     }
 
     function renderProposalItem(p) {
-      return h('div', { key: p.proposalId, className: 'wsc-asst-card', 'data-task-proposal-id': p.proposalId, style: { padding: '8px', gap: '4px' } },
-        h('div', { style: { fontSize: '12px' } }, p.summary || p.proposalId),
-        h('div', { style: { fontSize: '11px', color: 'var(--ws-muted)' } },
+      return h('div', { key: p.proposalId, className: 'wsc-asst-card', 'data-task-proposal-id': p.proposalId, style: { padding: '6px 8px', gap: '2px' } },
+        h('div', { className: 'wsc-asst-prop-sum', style: { fontSize: '12px' } }, p.summary || p.proposalId),
+        h('div', { className: 'wsc-asst-prop-meta', style: { fontSize: '11px', color: 'var(--ws-muted)' } },
           format(t('TaskCreateCount'), { n: p.creates ?? 0 }) + ' · ' + format(t('TaskUpdateCount'), { n: p.updates ?? 0 }) + ((p.tables ?? []).length ? ' · ' + p.tables.join(', ') : '')),
         (p.previews ?? []).length > 0
-          ? h('div', { style: { fontSize: '11px', color: 'var(--ws-muted)' } }, (p.previews ?? []).map(pv => pv.field + ': ' + pv.text).join(' / '))
+          ? h('div', { className: 'wsc-asst-prop-previews', style: { fontSize: '11px', color: 'var(--ws-muted)' } }, (p.previews ?? []).map(pv => pv.field + ': ' + pv.text).join(' / '))
           : null,
-        h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
-          btn(t(p.baseRevision < expectedRevision ? 'CloseStale' : 'ApproveOne'), () => { void decideTaskProposal('approve', { proposalId: p.proposalId }); }, Boolean(taskBusy), 'primary', { 'data-task-proposal-approve': p.proposalId, style: { fontSize: '12px', whiteSpace: 'nowrap' } }),
-          btn(t('RejectOne'), () => { void decideTaskProposal('reject', { proposalId: p.proposalId }); }, Boolean(taskBusy), '', { 'data-task-proposal-reject': p.proposalId, style: { fontSize: '12px', whiteSpace: 'nowrap' } })));
+        h('div', { className: 'wsc-asst-prop-actions', style: { display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' } },
+          btn(t(p.baseRevision < expectedRevision ? 'CloseStale' : 'ApproveOne'), () => { void decideTaskProposal('approve', { proposalId: p.proposalId }); }, Boolean(taskBusy), 'primary', { 'data-task-proposal-approve': p.proposalId, style: { fontSize: '11.5px', minHeight: '24px', padding: '2px 10px', borderRadius: '7px', whiteSpace: 'nowrap' } }),
+          btn(t('RejectOne'), () => { void decideTaskProposal('reject', { proposalId: p.proposalId }); }, Boolean(taskBusy), '', { 'data-task-proposal-reject': p.proposalId, style: { fontSize: '11.5px', minHeight: '24px', padding: '2px 10px', borderRadius: '7px', whiteSpace: 'nowrap' } })));
     }
 
     function renderTrackedTask(w) {
@@ -555,12 +617,19 @@ export function createAssistantDrawer(React, ui, options = {}) {
       const rawMode = snap?.approvalMode ?? 'manual';
       const mode = ['manual', 'data', 'all'].includes(rawMode) ? rawMode : 'manual';
       return h('div', { className: 'wsc-asst-apprbar', 'data-assistant-approval-bar': 'true', role: 'group', 'aria-label': t('ApprovalLabel') },
-        ...['manual', 'data', 'all'].map(m => btn(t('Approval_' + m), () => { void setApprovalMode(m); }, Boolean(taskBusy), mode === m ? 'primary' : 'plain', {
-          'aria-pressed': mode === m, 'data-assistant-approval-mode': m,
-          title: t('ApprovalHint_' + m),
-          style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', whiteSpace: 'nowrap', flex: 'none' },
-        })),
-        h('span', { style: { flex: '1', minWidth: '0', fontSize: '11px', color: 'var(--ws-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t('ApprovalHint_' + mode) }, t('ApprovalHint_' + mode)));
+        h('div', { className: 'wsc-asst-apprtop' },
+          h('span', { className: 'wsc-asst-scope', 'data-label': t('ApprovalScopeShort') }),
+          h('div', { className: 'wsc-asst-seg' },
+            ...['manual', 'data', 'all'].map(m => btn(t('Approval_' + m), () => { void setApprovalMode(m); }, Boolean(taskBusy), mode === m ? 'primary' : 'plain', {
+              'aria-pressed': mode === m, 'data-assistant-approval-mode': m,
+              title: t('ApprovalHint_' + m),
+              style: { fontSize: '11.5px', padding: '3px 6px', minHeight: '26px', whiteSpace: 'nowrap', flex: '1', borderRadius: '7px' },
+            })))),
+        h('div', { className: 'wsc-asst-apprhint' },
+          h('span', { className: 'wsc-asst-hint-text', title: t('ApprovalHint_' + mode) }, t('ApprovalHint_' + mode)),
+          h('span', { className: 'wsc-asst-info', title: t('ApprovalFootnote'), 'aria-label': t('ApprovalFootnote'), role: 'img' },
+            h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': true },
+              h('circle', { cx: 12, cy: 12, r: 9 }), h('path', { d: 'M12 11v5' }), h('circle', { cx: 12, cy: 7.8, r: 0.6, fill: 'currentColor' })))));
     }
 
     function renderCard(card) {
@@ -579,28 +648,34 @@ export function createAssistantDrawer(React, ui, options = {}) {
         : currentCount > 1 ? format(t('BatchChoice'), { rev: expectedRevision, n: currentCount })
           : format(t('BatchPreview'), { rev: expectedRevision, apply: currentCount, stale: pendingItems.length - currentCount });
       const taskSection = trackedTasks.length > 0
-        ? h('div', { className: 'wsc-asst-tasksbox', 'data-assistant-tasks': 'true' },
-            pendingPropsTotal > 0 ? h('div', { role: 'status', className: 'wsc-note', 'data-assistant-batch-preview': 'true' }, preview) : null,
-            ...trackedTasks.map(renderTrackedTask))
+        ? h('details', { className: 'wsc-asst-group wsc-asst-tasksbox', open: tasksGroupOpen,
+            'data-assistant-tasks': 'true', onToggle: e => { const next = !!e.currentTarget.open; setTasksGroupOpen(prev => prev === next ? prev : next); } },
+            h('summary', { className: 'wsc-asst-group-label' }, `${t('GroupTasks')} · ${pendingPropsTotal}`),
+            h('div', { className: 'wsc-asst-group-body' },
+              pendingPropsTotal > 0 ? h('div', { role: 'status', className: 'wsc-note', 'data-assistant-batch-preview': 'true' }, preview) : null,
+              ...trackedTasks.map(renderTrackedTask)))
         : null;
       const cardSection = allCards.length > 0
-        ? h('div', { 'data-assistant-cards': 'true', style: { padding: '0 8px 8px', display: 'flex', flexDirection: 'column', gap: '8px' } },
-            ...pendingCards.map(renderCard),
-            handledCards.length > 0
-              ? h('details', { className: 'wsc-details' },
-                  h('summary', null, `${t('RecentHandledCards')} · ${handledCards.length}`),
-                  h('div', { className: 'wsc-stack', style: { gap: '6px', marginTop: '6px' } },
-                    ...handledCards.slice(0, 10).map(renderCard)))
-              : null)
+        ? h('details', { className: 'wsc-asst-group wsc-asst-cardsgroup', 'data-assistant-cards': 'true', open: cardsGroupOpen,
+            onToggle: e => { const next = !!e.currentTarget.open; setCardsGroupOpen(prev => prev === next ? prev : next); } },
+            h('summary', { className: 'wsc-asst-group-label' }, `${t('GroupCards')} · ${pendingCards.length}`),
+            h('div', { className: 'wsc-asst-group-body' },
+              ...pendingCards.map(renderCard),
+              handledCards.length > 0
+                ? h('details', { className: 'wsc-details' },
+                    h('summary', null, `${t('RecentHandledCards')} · ${handledCards.length}`),
+                    h('div', { className: 'wsc-stack', style: { gap: '6px', marginTop: '6px' } },
+                      ...handledCards.slice(0, 10).map(renderCard)))
+                : null))
         : null;
       return h('div', { className: 'wsc-asst-todobox', 'data-assistant-todo-panel': 'true' },
         h('div', { className: 'wsc-asst-cardsbar' },
-          btn(todoOpen ? '▾' : '▸', () => setTodoOpen(v => !v), false, 'plain', { 'aria-expanded': todoOpen, 'aria-label': t('TodoTitle'), 'data-todo-box-toggle': 'true', 'data-task-box-toggle': 'true', style: { padding: '2px 4px', minHeight: '24px' } }),
+          btn(todoOpen ? '▾' : '▸', () => setTodoOpen(v => !v), false, 'plain', { 'aria-expanded': todoOpen, 'aria-label': t('TodoTitle'), 'data-todo-box-toggle': 'true', 'data-task-box-toggle': 'true', style: { padding: '1px 4px', minHeight: '24px', height: '24px', width: '24px' } }),
           h('span', null, t('TodoTitle') + (badge ? ` · ${badge}` : '')),
           h('div', { style: { flex: '1' } }),
-          trackedTasks.length > 0 ? btn(batchLabel, approveShown, Boolean(taskBusy) || !canApproveShown, 'plain', { 'data-assistant-approve-all': 'true', title: preview, style: { fontSize: '11px', padding: '2px 6px', minHeight: '24px', whiteSpace: 'nowrap' } }) : null,
-          snap.canStopTasks ? btn(t('StopMyTasks'), () => { void stopMyTasks(); }, Boolean(taskBusy), 'plain', { 'data-assistant-stop-tasks': 'true', title: t('StopMyTasks'), style: { fontSize: '11px', padding: '2px 6px', minHeight: '24px', whiteSpace: 'nowrap' } }) : null),
-        todoOpen ? h('div', { className: 'wsc-asst-todobody' }, taskSection, cardSection) : null);
+          trackedTasks.length > 0 ? btn(batchLabel, approveShown, Boolean(taskBusy) || !canApproveShown, 'plain', { 'data-assistant-approve-all': 'true', title: preview, style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', height: '24px', borderRadius: '7px', whiteSpace: 'nowrap' } }) : null,
+          snap.canStopTasks ? btn(t('StopMyTasks'), () => { void stopMyTasks(); }, Boolean(taskBusy), 'plain', { 'data-assistant-stop-tasks': 'true', title: t('StopMyTasks'), style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', height: '24px', borderRadius: '7px', whiteSpace: 'nowrap' } }) : null),
+        todoOpen ? h('div', { className: 'wsc-asst-todobody' }, cardSection, taskSection) : null);
     }
 
     if (!open) return null;
@@ -612,20 +687,20 @@ export function createAssistantDrawer(React, ui, options = {}) {
       'data-host-session-id': sessionId ?? '',
     },
       h('style', null, style),
-      h('span', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true' }, contextText),
       h('div', { className: 'wsc-asst-head' },
         projectId || waiting
           ? h('strong', { className: 'wsc-project-name', title: project?.goal }, project?.roots[0].label ?? tStudio('ProjectHub'))
-          : btn(headShortTitle + (switcherOpen ? ' ▴' : ' ▾'), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
+          : btn(h('span', { className: 'wsc-asst-head-title' }, headShortTitle + (switcherOpen ? ' ▴' : ' ▾')), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
           'aria-expanded': switcherOpen, 'data-assistant-session-switcher-toggle': 'true', title: contextText,
-          style: { flex: '1', minWidth: '0', maxWidth: '100%', justifyContent: 'flex-start', fontSize: '12px', padding: '3px 6px', minHeight: '26px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+          style: { flex: '1', minWidth: '0', maxWidth: '100%', justifyContent: 'flex-start', fontSize: '12.5px', fontWeight: '600', padding: '3px 6px', minHeight: '26px', borderRadius: '7px', overflow: 'hidden' },
         }),
         sessionId && typeof hostBridge?.openSession === 'function'
-          ? btn(t('OpenInHostChat'), () => { const err = hostBridge.openSession(sessionId); if (err) setIssue(String(err)); }, false, 'plain', { 'data-assistant-open-host': 'true', title: t('OpenInHostChat'), style: { whiteSpace: 'nowrap', fontSize: '11px', padding: '3px 6px', minHeight: '26px', flex: 'none' } })
+          ? btn(t('OpenInHostChat'), () => { const err = hostBridge.openSession(sessionId); if (err) setIssue(String(err)); }, false, 'plain', { 'data-assistant-open-host': 'true', title: t('OpenInHostChat'), style: { whiteSpace: 'nowrap', fontSize: '11px', padding: '2px 6px', minHeight: '26px', height: '26px', borderRadius: '7px', flex: 'none' } })
           : null,
-        !projectId && !waiting && btn(t('NewChat'), () => { void openForBoard('new'); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), title: t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '12px', padding: '3px 8px', minHeight: '26px' } }),
-        switchLabel && btn(switchLabel, onSwitch, false, 'plain', { 'data-assistant-switch-mode': 'true' }),
-        btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), style: { flex: 'none', padding: '2px 6px', minHeight: '26px' } })),
+        !projectId && !waiting && btn(t('NewChat'), () => { void openForBoard('new'); }, !!uiBusy, 'plain', { 'aria-label': t('NewChat'), title: t('NewChat'), 'data-assistant-new-chat': 'true', style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '11.5px', padding: '2px 7px', minHeight: '26px', height: '26px', borderRadius: '7px' } }),
+        switchLabel && btn(switchLabel, onSwitch, false, 'plain', { 'data-assistant-switch-mode': 'true', style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '11.5px', padding: '2px 7px', minHeight: '26px', height: '26px', borderRadius: '7px' } }),
+        btn('×', () => onOpenChange(false), false, 'plain', { 'aria-label': t('CloseLabel'), title: t('CloseLabel'), style: { flex: 'none', padding: '1px 6px', minHeight: '26px', height: '26px', fontSize: '14px', borderRadius: '7px' } })),
+      h('span', { className: 'wsc-asst-ctx', 'data-assistant-context': 'true' }, contextText),
       !projectId && renderSessionDropdown(),
       renderApprovalBar(),
       issue ? h('div', { className: 'wsc-asst-notice wsc-asst-error', role: 'alert', 'data-assistant-error': 'true' }, issue) : null,
@@ -639,7 +714,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
           : h('div', { className: 'wsc-asst-fallback' },
               note(projectHint || (!canEmbed || issue ? t('HostBridgeUnavailable') : t('LoadingHostSession'))),
               !waiting && !uiBusy && btn(t('Retry'), () => { void openForBoard(); }, false, '', { 'data-assistant-retry-open': 'true' }))),
-      h('div', { className: 'wsc-asst-foot', style: { padding: '4px 10px' } },
-        h('div', { className: 'wsc-asst-notice', title: t('MemNote'), style: { padding: 0, fontSize: '11px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('MemNote'))));
+      h('div', { className: 'wsc-asst-foot' },
+        h('div', { className: 'wsc-asst-notice', title: t('MemNote'), style: { padding: 0, fontSize: '10.5px', lineHeight: '1.35', whiteSpace: 'normal', overflow: 'visible', overflowWrap: 'anywhere' } }, t('MemNote'))));
   };
 }

@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+
+async function frames(page, count = 2) {
+  await page.evaluate(async n => {
+    await Promise.resolve();
+    for (let i = 0; i < n; i++) await new Promise(r => requestAnimationFrame(r));
+  }, count);
+}
+
+const groupState = page => page.evaluate(() => {
+  const group = document.querySelector('[data-chat-group-key="g1"]');
+  const body = group.querySelector(':scope > [data-step-process-body]');
+  return {
+    hiddenValue: body.getAttribute('hidden'),
+    rootHidden: group.getAttribute('hidden'),
+    summaries: group.querySelectorAll('[data-dshm-summary]').length,
+    members: group.querySelectorAll('[data-dshm-member]').length,
+    memberFlags: group.querySelectorAll('[data-dshm-head],[data-dshm-tail],[data-dshm-collapsed]').length,
+    inert: group.querySelectorAll('[inert]').length,
+    assignedIds: group.querySelectorAll('[id^="dshm-"]').length,
+    totalSummaries: document.querySelectorAll('[data-dshm-summary]').length,
+  };
+});
+
+function assertGroupClean(state) {
+  assert.equal(state.summaries, 0);
+  assert.equal(state.members, 0);
+  assert.equal(state.memberFlags, 0);
+  assert.equal(state.inert, 0);
+  assert.equal(state.assignedIds, 0);
+}
+
+export async function runFoldGroupScenarios(page) {
+  await page.evaluate(() => {
+    fixture.language.set('zh');
+    fixture.change({ variant: 'main', phase: 'active', nativeGroup: true });
+  });
+  await page.locator('[data-dshm-summary]').first().waitFor();
+  await page.locator('[data-chat-group-key="g1"] [data-step-process-body]').waitFor({ state: 'attached' });
+  await frames(page, 2);
+
+  const initial = await groupState(page);
+  assert.equal(initial.hiddenValue, 'until-found');
+  assertGroupClean(initial);
+  assert.equal(initial.totalSummaries, 1);
+
+  // Streaming childList appends inside a closed native group must not fold anything.
+  await page.evaluate(async () => {
+    window.__mkRow = (key, kind, turn = 2) => {
+      const row = document.createElement('div');
+      row.dataset.chatFlowKey = key;
+      row.dataset.chatAnchorKey = key;
+      row.dataset.chatFlowKind = kind;
+      row.dataset.chatTurn = String(turn);
+      const slot = document.createElement('div');
+      slot.dataset.slot = 'conversation.chat.node';
+      const btn = document.createElement('button');
+      btn.setAttribute('data-program-call', '');
+      btn.dataset.state = 'ok';
+      btn.textContent = key;
+      slot.append(btn);
+      row.append(slot);
+      return row;
+    };
+    const content = document.querySelector('[data-chat-group-key="g1"] [data-step-process-content]');
+    content.append(window.__mkRow('g1-s1', 'tool-call'));
+    await Promise.resolve();
+    content.append(window.__mkRow('g1-s2', 'command'));
+    await new Promise(r => setTimeout(r, 0));
+    content.append(window.__mkRow('g1-s3', 'context'));
+  });
+  await frames(page, 2);
+  const afterClosedStream = await groupState(page);
+  assertGroupClean(afterClosedStream);
+  assert.equal(afterClosedStream.totalSummaries, 1);
+  console.log('PASS closed native group rows and streaming appends stay unfurled');
+
+  // Expanding the native group (removing hidden="until-found") folds its visible members.
+  await page.locator('[data-chat-group-key="g1"]').evaluate(group => {
+    group.querySelector(':scope > [data-step-process-body]').removeAttribute('hidden');
+    group.removeAttribute('data-chat-paging-anchor');
+    group.querySelector('[data-group-header] button').setAttribute('aria-expanded', 'true');
+  });
+  const groupButton = page.locator('[data-chat-group-key="g1"] [data-dshm-summary]');
+  await groupButton.waitFor();
+  await frames(page, 2);
+  const opened = await groupState(page);
+  assert.equal(opened.summaries, 1);
+  assert.equal(opened.members, 6);
+  assert.equal(opened.memberFlags, 6);
+  assert.ok(opened.inert >= 5);
+  assert.equal(await page.locator('[data-chat-group-key="g1"] [data-chat-flow-key="g1-a"]').evaluate(el =>
+    el === el.querySelector(':scope > [data-dshm-summary]')?.parentElement && !el.hasAttribute('inert')), true);
+
+  // Fold's own `inert` on collapsed non-head rows must never split the group on later updates.
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-chat-group-key="g1"] [data-program-call]');
+    btn.dataset.state = 'error';
+  });
+  await frames(page, 3);
+  assert.equal(await groupButton.getAttribute('aria-expanded'), 'false');
+  assert.match(await groupButton.innerText(), /6 项/);
+  assert.match(await groupButton.innerText(), /失败 ×1/);
+  assert.equal((await groupState(page)).members, 6);
+
+  // Clicking a summary toggles synchronously without waiting for an animation frame.
+  const syncToggle = await groupButton.evaluate(button => {
+    button.click();
+    const expanded = button.getAttribute('aria-expanded');
+    const inertWhileOpen = document.querySelectorAll('[data-chat-group-key="g1"] [inert]').length;
+    button.click();
+    return {
+      expanded,
+      inertWhileOpen,
+      closedAgain: button.getAttribute('aria-expanded'),
+    };
+  });
+  assert.equal(syncToggle.expanded, 'true');
+  assert.equal(syncToggle.inertWhileOpen, 0);
+  assert.equal(syncToggle.closedAgain, 'false');
+  console.log('PASS expanding native group folds members and click toggles synchronously');
+
+  // Re-hiding the group body removes every fold button, attribute, inert and generated id.
+  await page.locator('[data-chat-group-key="g1"]').evaluate(group => {
+    group.querySelector(':scope > [data-step-process-body]').setAttribute('hidden', 'until-found');
+  });
+  await groupButton.waitFor({ state: 'detached' });
+  await frames(page, 2);
+  const rehidden = await groupState(page);
+  assert.equal(rehidden.hiddenValue, 'until-found');
+  assertGroupClean(rehidden);
+
+  // Group root `hidden` is respected the same way.
+  await page.locator('[data-chat-group-key="g1"]').evaluate(group => {
+    group.querySelector(':scope > [data-step-process-body]').removeAttribute('hidden');
+  });
+  await groupButton.waitFor();
+  await page.locator('[data-chat-group-key="g1"]').evaluate(group => {
+    group.setAttribute('hidden', 'until-found');
+  });
+  await groupButton.waitFor({ state: 'detached' });
+  await frames(page, 2);
+  assertGroupClean(await groupState(page));
+  await page.locator('[data-chat-group-key="g1"]').evaluate(group => {
+    group.removeAttribute('hidden');
+    group.querySelector(':scope > [data-step-process-body]').setAttribute('hidden', 'until-found');
+  });
+  await frames(page, 2);
+  console.log('PASS hiding native group body or root cleans fold buttons, attributes and inert');
+
+  // Microtask-separated childList mutations on visible rows coalesce into one coherent fold.
+  const visible = await page.evaluate(async () => {
+    const main = document.querySelector('[data-chat-group-key="g1"]').parentElement;
+    main.append(window.__mkRow('v-a', 'tool-call', 9), window.__mkRow('v-b', 'command', 9));
+    await Promise.resolve();
+    main.append(window.__mkRow('v-c', 'tool-call', 9));
+    await new Promise(r => setTimeout(r, 0));
+    const innerSpan = document.createElement('span');
+    innerSpan.textContent = '流式增量';
+    main.querySelector('[data-chat-flow-key="v-a"] [data-slot="conversation.chat.node"]').append(innerSpan);
+    await Promise.resolve();
+    main.append(window.__mkRow('v-d', 'context', 9));
+    return true;
+  });
+  assert.ok(visible);
+  await frames(page, 3);
+
+  const coherence = await page.evaluate(() => {
+    const summaries = [...document.querySelectorAll('[data-dshm-summary]')];
+    const heads = [...document.querySelectorAll('[data-dshm-head]')];
+    const keys = ['v-a', 'v-b', 'v-c', 'v-d'];
+    const rows = keys.map(key => document.querySelector(`[data-chat-flow-key="${key}"]`));
+    const firstButton = rows[0].querySelector(':scope > [data-dshm-summary]');
+    return {
+      allMembers: rows.every(el => el?.hasAttribute('data-dshm-member')),
+      memberTotal: keys.filter(key =>
+        document.querySelector(`[data-chat-flow-key="${key}"]`)?.hasAttribute('data-dshm-member')).length,
+      buttonOnFirst: !!firstButton && rows.slice(1).every(el => !el.querySelector('[data-dshm-summary]')),
+      ariaExpanded: firstButton?.getAttribute('aria-expanded'),
+      collapsedCount: rows.filter(el => el.hasAttribute('data-dshm-collapsed')).length,
+      noOrphanButtons: summaries.length === heads.length &&
+        summaries.every(b => b.parentElement.matches('[data-dshm-head]') && b.parentElement.firstChild === b),
+    };
+  });
+  assert.deepEqual(coherence, {
+    allMembers: true, memberTotal: 4, buttonOnFirst: true, ariaExpanded: 'false', collapsedCount: 4, noOrphanButtons: true,
+  });
+
+  const visibleSync = await page.locator('[data-chat-flow-key="v-a"] > [data-dshm-summary]').evaluate(button => {
+    button.click();
+    const open = button.getAttribute('aria-expanded');
+    button.click();
+    return { open, closed: button.getAttribute('aria-expanded') };
+  });
+  assert.deepEqual(visibleSync, { open: 'true', closed: 'false' });
+
+  await page.evaluate(() => { delete window.__mkRow; fixture.change({ nativeGroup: false }); });
+  await page.locator('[data-chat-group-key="g1"]').waitFor({ state: 'detached' });
+  await frames(page, 3);
+  assert.equal(await page.evaluate(() => {
+    const summaries = [...document.querySelectorAll('[data-dshm-summary]')];
+    return summaries.length === document.querySelectorAll('[data-dshm-head]').length &&
+      summaries.every(b => b.parentElement.firstChild === b);
+  }), true);
+  console.log('PASS rAF-batched visible streaming keeps fold state coherent and clicks synchronous');
+}
+
+export async function runMapObserverScenario(page) {
+  await page.locator('.dh-turn-map[data-live]').waitFor();
+  await frames(page, 2);
+  const result = await page.evaluate(async () => {
+    // Resolves after the frame's rAF and ResizeObserver steps, before the next frame's rAF.
+    const afterFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+    const port = document.querySelector('[data-conversation-scroll]');
+    const main = port.querySelector('[data-slot="conversation.chat.flow"]');
+    const footer = port.querySelector(':scope > [data-composer-seat]');
+    const nativeObserve = ResizeObserver.prototype.observe;
+    const nativeRaf = window.requestAnimationFrame.bind(window);
+    const scheduled = [], ranSources = [];
+    window.requestAnimationFrame = cb => {
+      if (cb.name === 'draw') scheduled.push(new Error().stack ?? '');
+      return nativeRaf(ts => {
+        if (cb.name === 'draw') ranSources.push(scheduled.shift() ?? '');
+        cb(ts);
+      });
+    };
+    const newlyObserved = new Set();
+    let track = false, mark = 0;
+    ResizeObserver.prototype.observe = function (el) {
+      if (track) newlyObserved.add(el);
+      return nativeObserve.call(this, el);
+    };
+    const oldMinHeight = footer.style.minHeight;
+    const oldMainPosition = main.style.position;
+    try {
+      port.scrollTo({ top: 0, behavior: 'instant' });
+      await afterFrame();
+      await afterFrame();
+      await afterFrame();
+
+      track = true;
+      // Absolutely positioned non-process rows add no container height and leave fold runs untouched,
+      // so the only ResizeObserver entries afterwards are initial deliveries for the new seats.
+      main.style.position = 'relative';
+      const anchor = main.querySelector('[data-chat-flow-key="step0"]');
+      const relTop = anchor.getBoundingClientRect().top - main.getBoundingClientRect().top;
+      for (let i = 0; i < 3; i++) {
+        const row = document.createElement('div');
+        row.dataset.chatFlowKey = 'ro-probe-' + i;
+        row.dataset.chatFlowKind = 'user';
+        row.dataset.chatTurn = '40';
+        row.style.position = 'absolute';
+        row.style.left = '0';
+        row.style.width = '120px';
+        row.style.height = '36px';
+        row.style.top = `${relTop + i * 6}px`;
+        row.textContent = '观测探针 ' + i;
+        main.insertBefore(row, anchor);
+      }
+      await afterFrame();
+      mark = ranSources.length; // frames completed and initial RO deliveries consumed up to here
+      await afterFrame();
+      await afterFrame();
+      const initialWindowSources = ranSources.slice(mark);
+      const initialRoDraws = initialWindowSources.filter(source => source.includes('ResizeObserver')).length;
+      track = false;
+
+      // A genuine size change on an already-observed element still schedules MEASURE from ResizeObserver.
+      const beforeResize = ranSources.length;
+      footer.style.minHeight = '160px';
+      await afterFrame();
+      await afterFrame();
+      const resizeSources = ranSources.slice(beforeResize);
+      const resizeRoDraws = resizeSources.filter(source => source.includes('ResizeObserver')).length;
+      return {
+        newCount: newlyObserved.size, initialDraws: initialWindowSources.length, initialRoDraws,
+        resizeDraws: resizeSources.length, resizeRoDraws,
+      };
+    } finally {
+      ResizeObserver.prototype.observe = nativeObserve;
+      window.requestAnimationFrame = nativeRaf;
+      footer.style.minHeight = oldMinHeight;
+      for (const el of main.querySelectorAll('[data-chat-flow-key^="ro-probe-"]')) el.remove();
+      main.style.position = oldMainPosition;
+    }
+  });
+  await frames(page, 2);
+  assert.ok(result.newCount > 0, 'fixture must cause ResizeObserver to observe new row elements: ' + JSON.stringify(result));
+  assert.equal(result.initialRoDraws, 0,
+    'initial RO notifications must not schedule MEASURE after the page draw: ' + JSON.stringify(result));
+  assert.ok(result.resizeRoDraws > 0,
+    'real resize after initial delivery still schedules MEASURE from ResizeObserver: ' + JSON.stringify(result));
+  console.log('PASS ResizeObserver initial deliveries deduped across page observations, real resizes still measure');
+}

@@ -1,4 +1,5 @@
 import { normalizeSelected as normalizeStageSelected } from './selection.mjs';
+import { isLiveView, usePageVisible } from './visibility.mjs';
 
 const uid = () => `pb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
@@ -66,44 +67,56 @@ function buildPanelContextText(data, focusStage, locale = 'zh') {
 }
 
 const css = `
-.wsc-pb{display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:var(--ws-paper);border:1px solid var(--ws-line);border-radius:14px}
+.wsc-pb{display:flex;flex-direction:column;gap:7px;padding:9px 12px;background:var(--ws-paper);border:1px solid var(--ws-line);border-radius:12px}
 .wsc-pb-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.wsc-pb-title{font-size:13px;font-weight:680}
-.wsc-pb-tag{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--ws-tint);color:var(--ws-accent);white-space:nowrap}
-.wsc-pb-mode{font-size:11px;color:var(--ws-muted);white-space:nowrap}
-.wsc-pb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:6px}
-.wsc-pb-cell{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper));cursor:pointer;text-align:left;color:inherit;font:inherit;min-width:0;transition:border-color .12s,background .12s}
+.wsc-pb-title{font-size:12.5px;font-weight:650;color:var(--dsw-alias-label-primary)}
+.wsc-pb-tag{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--ws-tint);color:var(--dsw-alias-label-primary);white-space:nowrap}
+.wsc-pb-mode{font-size:11px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));white-space:nowrap}
+.wsc-pb .wsc-btn.wsc-pb-auto{padding:2px 10px;min-height:26px;font-size:11.5px;border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary,var(--ws-muted));border-color:var(--ws-line);font-weight:500}
+.wsc-pb .wsc-btn.wsc-pb-auto[aria-pressed=true]{background:var(--ws-tint);color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--ws-accent) 32%,var(--ws-line));font-weight:600}
+.wsc-pb .wsc-btn.wsc-pb-auto:not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);border-color:var(--ws-accent)}
+.wsc-pb .wsc-btn.wsc-pb-view{padding:2px 8px;min-height:26px;font-size:11px;white-space:nowrap}
+.wsc-pb-grid{display:flex;align-items:center;gap:14px;overflow-x:auto;padding:2px 0}
+.wsc-pb-cell{position:relative;appearance:none;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;flex:1 1 0;min-width:172px;max-width:380px;height:32px;padding:0 11px;border:1px solid var(--ws-line);border-radius:999px;background:var(--dsw-alias-bg-base,var(--ws-paper));cursor:pointer;text-align:left;color:var(--dsw-alias-label-primary);font:inherit;white-space:nowrap;transition:border-color .12s,background .12s}
+.wsc-pb-cell:not(:last-child)::after{content:'→';position:absolute;right:-12px;top:50%;transform:translateY(-50%);font-size:10px;line-height:1;color:var(--dsw-alias-label-tertiary,var(--ws-muted));pointer-events:none}
 .wsc-pb-cell:hover{border-color:var(--ws-accent)}
-.wsc-pb-cell.on{border-color:var(--ws-accent);background:var(--ws-tint)}
-.wsc-pb-cell-top{display:flex;align-items:center;gap:5px;min-width:0}
-.wsc-pb-num{font-size:11px;color:var(--ws-muted);flex:none}
-.wsc-pb-lbl{font-size:12px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
-.wsc-pb-meta{font-size:11px;color:var(--ws-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wsc-pb-cell.on{border-color:color-mix(in srgb,var(--ws-accent) 55%,var(--ws-line));background:var(--ws-tint)}
+.wsc-pb-cell-top{display:flex;align-items:center;gap:5px;min-width:0;flex:0 1 auto;overflow:hidden}
+.wsc-pb-num{font-size:11px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));flex:none;font-weight:500}
+.wsc-pb-lbl{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.wsc-pb-meta{font-size:11px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));white-space:nowrap;flex:none;margin-left:auto;overflow:hidden;text-overflow:ellipsis}
 .wsc-pb-cell[data-stage-state=done] .wsc-pb-meta{color:var(--dsw-alias-state-success-primary,var(--ws-accent))}
 .wsc-pb-cell[data-stage-state=running] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=queued] .wsc-pb-meta{color:var(--ws-accent);font-weight:600}
 .wsc-pb-cell[data-stage-state=no_change] .wsc-pb-meta{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
 .wsc-pb-cell[data-stage-state=needs_review] .wsc-pb-meta{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:600}
 .wsc-pb-cell[data-stage-state=needs_reconcile] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=needs_input] .wsc-pb-meta,.wsc-pb-cell[data-stage-state=error] .wsc-pb-meta{color:var(--ws-danger)}
 .wsc-pb-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.wsc-pb-ctrls .wsc-btn{padding:4px 10px;min-height:30px;font-size:12px;white-space:nowrap}
-.wsc-pb-context{font-size:11px;color:var(--ws-muted);overflow-wrap:anywhere;line-height:1.5}
-.wsc-pb-status{display:flex;flex-direction:column;gap:6px;padding:6px 9px;border:1px solid var(--ws-line);border-radius:9px;background:var(--dsw-alias-bg-base,var(--ws-paper));font-size:12px}
+.wsc-pb .wsc-pb-ctrls .wsc-btn{padding:4px 11px;min-height:30px;font-size:12px;white-space:nowrap;border-radius:8px}
+.wsc-pb .wsc-btn.wsc-pb-stop{color:var(--dsw-alias-label-tertiary,var(--ws-muted));background:transparent;border-color:transparent}
+.wsc-pb .wsc-btn.wsc-pb-stop:not(:disabled):hover{color:var(--ws-danger);background:color-mix(in srgb,var(--ws-danger) 8%,transparent);border-color:transparent}
+.wsc-pb-context{font-size:11px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));overflow-wrap:anywhere;line-height:1.45}
+.wsc-pb-status{display:flex;flex-direction:column;gap:5px;padding:6px 10px;border:1px solid var(--ws-line);border-radius:9px;background:var(--dsw-alias-bg-base,var(--ws-paper));font-size:12px}
 .wsc-pb-info{font-size:12px;color:var(--ws-muted);overflow-wrap:anywhere}
 .wsc-pb-warn{font-size:12px;color:var(--dsw-alias-state-warn-primary,#b45309);overflow-wrap:anywhere}
 .wsc-pb-err{font-size:12px;color:var(--ws-danger);overflow-wrap:anywhere}
-.wsc-pb-props{display:flex;flex-direction:column;gap:5px;padding:7px 8px;border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
-.wsc-pb-prop{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
-.wsc-pb-prop-sum{flex:1;min-width:160px;overflow-wrap:anywhere}
-.wsc-pb-prop .wsc-btn{padding:2px 8px;min-height:26px;font-size:11px;white-space:nowrap}
-.wsc-pb-batch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;border-top:1px solid var(--ws-line);padding-top:6px}
-.wsc-pb-batch .wsc-btn{padding:4px 10px;min-height:28px;font-size:12px;white-space:nowrap}
+.wsc-pb-props{display:flex;flex-direction:column;gap:3px;padding:6px 10px;border:1px solid var(--ws-line);border-radius:10px;background:var(--dsw-alias-bg-base,var(--ws-paper))}
+.wsc-pb-list-head{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--dsw-alias-label-tertiary,var(--ws-muted));padding-bottom:2px}
+.wsc-pb-badge{font-size:10.5px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--ws-tint);color:var(--dsw-alias-label-primary);white-space:nowrap}
+.wsc-pb-list-count{font-size:11.5px;color:var(--dsw-alias-label-secondary,var(--ws-muted));white-space:nowrap}
+.wsc-pb-prop{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;padding:1px 0}
+.wsc-pb-prop-sum{flex:1;min-width:160px;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary)}
+.wsc-pb-delta{font-size:11px;padding:1px 7px;border-radius:6px;background:color-mix(in srgb,var(--ws-muted) 10%,transparent);color:var(--dsw-alias-label-secondary,var(--ws-muted));white-space:nowrap;flex:none}
+.wsc-pb .wsc-pb-prop .wsc-btn{padding:2px 9px;min-height:26px;font-size:11.5px;white-space:nowrap;border-radius:7px}
+.wsc-pb-batch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;border-top:1px solid var(--ws-line);padding-top:5px;margin-top:1px}
+.wsc-pb-batch .wsc-pb-info{font-size:11.5px;line-height:1.4;flex:1 1 220px}
+.wsc-pb .wsc-pb-batch .wsc-btn{padding:2px 10px;min-height:26px;font-size:11.5px;white-space:nowrap;border-radius:7px}
 `;
 
 export function createPlaybookPanel(React, ui, options = {}) {
   const { h, btn } = ui;
   const pollMs = Number.isFinite(options.pollMs) && options.pollMs >= 100 ? options.pollMs : 2500;
 
-  return function PlaybookPanel({ api, board, selected = {}, locale = 'zh', onStageFocusChange, onBoardRevisionChange, runStageRef, dirty = false }) {
+  return function PlaybookPanel({ api, board, selected = {}, locale = 'zh', active = true, onStageFocusChange, onBoardRevisionChange, runStageRef, dirty = false }) {
     const t2 = (zh, en) => (locale === 'en' ? en : zh);
     const [preview, setPreview] = React.useState(null);
     const selection = normalizeStageSelected(selected);
@@ -124,6 +137,12 @@ export function createPlaybookPanel(React, ui, options = {}) {
     dirtyRef.current = Boolean(dirty);
     const revChangeRef = React.useRef(onBoardRevisionChange);
     revChangeRef.current = onBoardRevisionChange;
+    const pageVisible = usePageVisible(React);
+    const liveView = isLiveView(active, pageVisible);
+    const liveRef = React.useRef(liveView);
+    liveRef.current = liveView;
+    const supportedRef = React.useRef(data?.supported);
+    supportedRef.current = data?.supported;
 
     const stages = Array.isArray(data?.stages) ? data.stages : [];
     const effectiveKey = focusKey && stages.some(s => s.key === focusKey)
@@ -133,7 +152,10 @@ export function createPlaybookPanel(React, ui, options = {}) {
     const statusContext = { selected: selection, ...(effectiveKey && { focusStageKey: effectiveKey }) };
 
     function display(result) {
-      if (typeof result?.supported === 'boolean') setPreview({ id: board.id, inputKey, data: result });
+      if (typeof result?.supported === 'boolean') {
+        supportedRef.current = result.supported;
+        setPreview({ id: board.id, inputKey, data: result });
+      }
     }
 
     React.useEffect(() => {
@@ -145,13 +167,14 @@ export function createPlaybookPanel(React, ui, options = {}) {
     }, [data?.activeStageKey]);
 
     async function loadStatus() {
-      if (!api?.studio || !board?.id || command.current || ctrlRef.current) return;
+      if (!api?.studio || !board?.id || command.current || ctrlRef.current || !liveRef.current) return;
       const ctrl = new AbortController();
       ctrlRef.current = ctrl;
       try {
         const res = await api.studio({ action: 'playbookStatus', id: board.id, ...statusContext }, ctrl.signal);
         if (ctrl.signal.aborted) return;
         display(res);
+        setErrMsg('');
         if (!dirtyRef.current && Number.isSafeInteger(res?.revision) && res.revision !== board.revision) revChangeRef.current?.(res.revision);
       } catch (err) {
         if (!ctrl.signal.aborted && err?.name !== 'AbortError') setErrMsg(String(err?.message || ''));
@@ -173,11 +196,23 @@ export function createPlaybookPanel(React, ui, options = {}) {
     }, [board?.id]);
 
     React.useEffect(() => {
-      if (command.current) command.current.refresh = true;
-      else void loadRef.current();
-      const timer = setInterval(() => { void loadRef.current(); }, pollMs);
-      return () => { clearInterval(timer); ctrlRef.current?.abort(); ctrlRef.current = null; };
-    }, [inputKey, branchFocus, pollMs]);
+      if (!liveView) return undefined;
+      let cancelled = false, timer = null;
+      const schedule = () => {
+        if (cancelled) return;
+        timer = setTimeout(tick, supportedRef.current === false ? Math.max(pollMs, 15000) : pollMs);
+      };
+      const tick = async () => {
+        if (cancelled) return;
+        await loadRef.current();
+        if (!cancelled) schedule();
+      };
+      if (command.current) {
+        command.current.refresh = true;
+        schedule();
+      } else void tick();
+      return () => { cancelled = true; clearTimeout(timer); ctrlRef.current?.abort(); ctrlRef.current = null; };
+    }, [inputKey, branchFocus, pollMs, liveView]);
 
     const filterKeys = !showAll && focusStage?.views?.length ? focusStage.views : null;
     const viewsSig = JSON.stringify(focusStage?.views ?? []);
@@ -281,17 +316,18 @@ export function createPlaybookPanel(React, ui, options = {}) {
         h('span', { className: 'wsc-pb-tag' }, data.hasPlaybook ? t2('阶段托管', 'Playbook') : t2('默认阶段', 'Templates')),
         h('span', { className: 'wsc-pb-mode', 'data-playbook-mode-label': data.pipelineActive ? 'auto-running' : data.mode },
           data.pipelineActive ? t2('托管推进中…', 'Auto pipeline running…') : data.mode === 'auto' ? t2('托管待命', 'Auto ready') : t2('手动步进', 'Manual step')),
+        h('span', { style: { flex: '1' } }),
         btn(data.autoApprove ? t2('自动批准提案：开', 'Auto-approve: on') : t2('自动批准提案：关', 'Auto-approve: off'),
           () => { void invoke('autoApprove', { action: 'playbookAutoApprove', id: board.id, enabled: !data.autoApprove, requestId: uid() }); },
-          busyNow || ((dirty || halted) && !data.autoApprove), data.autoApprove ? 'primary' : '', {
+          busyNow || ((dirty || halted) && !data.autoApprove), '', {
+            className: 'wsc-btn wsc-pb-auto',
             'data-playbook-auto-approve': 'true', 'aria-pressed': Boolean(data.autoApprove),
             title: t2('自动处理本台受控任务已结束的提案。关闭过期项，只落表一份当前版本的增改提案，有多份时暂停等你选择。不会自动跳到下一阶段。', 'Close stale proposals and apply a single current proposal from settled tasks. Multiple choices require manual review. Does not advance stages.'),
           }),
-        h('span', { style: { flex: '1' } }),
         focusStage && focusStage.views?.length > 0
           ? btn(showAll ? t2('看本阶段视图', 'Stage views only') : t2('看全部视图', 'All views'), () => setShowAll(v => !v), false, 'plain', {
+              className: 'wsc-btn plain wsc-pb-view',
               'data-playbook-view-toggle': 'true', 'aria-pressed': showAll,
-              style: { padding: '2px 8px', minHeight: '26px', fontSize: '11px', whiteSpace: 'nowrap' },
             })
           : null),
 
@@ -318,7 +354,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
       focusStage ? h('div', { className: 'wsc-pb-ctrls' },
         btn(t2('▶ 运行本阶段', '▶ Run stage'), () => { void triggerRun(focusStage.key, 'step'); },
-          runDisabled, focusStage.state !== 'needs_review' ? 'primary' : '', {
+          runDisabled, 'wsc-cta', {
             'data-playbook-run-stage': focusStage.key, title: focusStage.runDisabledReason || t2('手动步进：只运行本阶段，提案待你批准', 'Run this stage once; proposals await your approval'),
           }),
         btn(t2('⚡ 托管推进', '⚡ Auto pipeline'), () => { void triggerRun(focusStage.key, 'auto'); },
@@ -327,10 +363,10 @@ export function createPlaybookPanel(React, ui, options = {}) {
             title: t2('自动批准受控任务 CRUD 提案并按阶段流程接力推进；遇版本冲突或失败即停并切回手动', 'Auto-approves CRUD task proposals and chains stages; stops on conflict or failure'),
           }),
         focusStage.state === 'no_change' && noChangeNextKey
-          ? btn(t2('▶ 继续下一阶段', '▶ Next stage'), () => { void triggerRun(noChangeNextKey, 'step'); }, runDisabled, 'primary', { 'data-playbook-next-stage': noChangeNextKey })
+          ? btn(t2('▶ 继续下一阶段', '▶ Next stage'), () => { void triggerRun(noChangeNextKey, 'step'); }, runDisabled, '', { 'data-playbook-next-stage': noChangeNextKey })
           : null,
         btn(t2('■ 停止', '■ Stop'), () => { void invoke('stop', { action: 'playbookStop', id: board.id, requestId: uid() }); },
-          busy !== 'run' && (busyNow || (!data.pipelineActive && !anyRunning)), 'danger', { 'data-playbook-stop': 'true' })) : null,
+          busy !== 'run' && (busyNow || (!data.pipelineActive && !anyRunning)), 'plain', { 'data-playbook-stop': 'true', className: 'wsc-btn plain wsc-pb-stop' })) : null,
 
       contextText ? h('div', { className: 'wsc-pb-context', 'data-playbook-context': 'true' }, contextText) : null,
 
@@ -356,9 +392,12 @@ export function createPlaybookPanel(React, ui, options = {}) {
 
       focusStage && (focusStage.state === 'needs_review' || pending.length > 0)
         ? h('div', { className: 'wsc-pb-props', 'data-playbook-proposals': 'true' },
+            h('div', { className: 'wsc-pb-list-head' },
+              h('span', { className: 'wsc-pb-badge' }, t2('阶段提案', 'Stage proposals')),
+              h('span', { className: 'wsc-pb-list-count' }, t2(`${pending.length} 份待确认`, `${pending.length} to review`))),
             ...pending.map(p => h('div', { key: p.proposalId, className: 'wsc-pb-prop', 'data-playbook-prop': p.proposalId },
               h('span', { className: 'wsc-pb-prop-sum' }, p.summary || p.proposalId),
-              h('span', { className: 'wsc-pb-info' },
+              h('span', { className: 'wsc-pb-delta' },
                 t2(`增${p.creates} 改${p.updates}`, `+${p.creates} ~${p.updates}`)),
               btn(p.baseRevision < data.revision ? t2('关闭过期提案', 'Close stale proposal') : t2('批准', 'Approve'),
                 () => { void decideStage({ proposalId: p.proposalId, decision: 'approve', continueNext: false }); },

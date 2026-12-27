@@ -28,7 +28,9 @@ function Select-DshProcesses($Rows, [string]$ExePath, [int]$SessionId) {
   # Only exclude a separate, verified headless CLI tree. A flag on a renderer
   # or an unknown second root must never grant permission to restart.
   $cli = [IO.Path]::Combine([IO.Path]::GetDirectoryName($ExePath), 'resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js')
-  $headless = '^"?' + [regex]::Escape($ExePath) + '"?\s+--expose-internals\s+"?' + [regex]::Escape($cli) + '"?\s+--profile\s+headless(?:\s|$)'
+  $exePattern = [regex]::Escape($ExePath.Replace('\', '/')).Replace('/', '[\\/]')
+  $cliPattern = [regex]::Escape($cli.Replace('\', '/')).Replace('/', '[\\/]')
+  $headless = '^"?' + $exePattern + '"?\s+--expose-internals\s+"?' + $cliPattern + '"?\s+--profile\s+headless(?:\s|$)'
   foreach ($row in $byId.Values) {
     $node = $row
     for ($depth = 0; $byId.ContainsKey($node.ParentProcessId); $depth++) {

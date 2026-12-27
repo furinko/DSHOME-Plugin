@@ -16,7 +16,7 @@ const noSubscription = () => () => {};
 const format = (template, values) => String(template).replace(/%([a-z]+)%/g, (match, key) => values[key] ?? match);
 function title(tab, t) {
   const { board, job, page } = tab.read();
-  return board ? [board.name, board.project].filter(Boolean).join(' · ') : job?.draft?.definition?.name || t(names[page] || 'Session');
+  return board ? board.name : job?.draft?.definition?.name || t(names[page] || 'Session');
 }
 export function createStudio(React, options = {}) {
   const ui = controls(React);
@@ -323,7 +323,8 @@ export function createStudio(React, options = {}) {
         ...snap.tabs.map(tab => {
           const s = tab.read(), label = title(tab, t);
           return h('div', { className: 'wsc-group', key: tab.key },
-            btn(`${isDirty(s) ? '• ' : ''}${label}`, () => session.select(tab), false, '', { 'aria-pressed': tab === current, title: label }),
+            btn(`${isDirty(s) ? '• ' : ''}${label}`, () => session.select(tab), false, '', { 'aria-pressed': tab === current,
+              title: s.board ? [s.board.name, s.board.project, Number.isFinite(s.board.revision) ? `v${s.board.revision}` : ''].filter(Boolean).join(' · ') : label }),
             btn('×', () => close(tab), !!s.pending || !!s.busy || !!s.opConfirm || !!s.scenario?.pending, 'plain', { 'aria-label': `${t('Close')} · ${label}` }));
         }), btn('＋', () => session.open('create'), false, 'plain', { title: t('Create'), 'aria-label': t('Create') }),
         h('div', { className: 'wsc-grow' }),
