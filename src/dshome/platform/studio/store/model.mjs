@@ -38,7 +38,7 @@ function locator(value, binding) {
   check(record(value) && text(value.path, 4096) && text(value.version) && !/[:\\]/.test(value.path) &&
     value.path.split('/').every(p => p && p !== '..' && p !== '.'), '需要有效的相对来源路径和版本。');
   const keep = binding ? ['fields', 'types', 'columns', 'count', 'firstRow', 'formulaCount', 'formulaCells'] :
-    ['table', 'field', 'line', 'startLine', 'endLine', 'column', 'cell', 'row', 'action', 'note', 'label'];
+    ['table', 'field', 'view', 'line', 'startLine', 'endLine', 'column', 'cell', 'row', 'action', 'note', 'label'];
   const result = {};
   for (const key of ['path', 'version', 'kind', 'sheet', ...keep]) if (Object.hasOwn(value, key)) {
     const item = value[key];
@@ -72,6 +72,16 @@ export function metadata(definition, input, base) {
     const values = input[kind] ?? [];
     check(Array.isArray(values) && values.every(v => typeof v === 'string'));
     meta[kind] = values;
+  }
+  // Replay fixtures belong to this board revision, never to a portable
+  // definition or an actual table. Imported and pre-existing boards omit them.
+  if (input.rehearsals !== undefined) {
+    const cases = input.rehearsals;
+    guardJson(cases,128*1024);
+    check(Array.isArray(cases) && cases.length <= 16 && cases.every(c=>record(c) && text(c.name,80) &&
+      Array.isArray(c.steps) && c.steps.length > 0 && c.steps.length <= 32 &&
+      Array.isArray(c.expect) && c.expect.length > 0 && c.expect.length <= 24));
+    meta.rehearsals = cases;
   }
   return meta;
 }
@@ -111,6 +121,7 @@ export function ensureBoard(board) {
   validate(board.data);
   check(sameData(metadata(board.definition, board, board.base), {
     bindings: board.bindings, evidence: board.evidence, assumptions: board.assumptions, checks: board.checks, warnings: board.warnings,
+    ...(board.rehearsals !== undefined && {rehearsals:board.rehearsals}),
   }));
   return board;
 }

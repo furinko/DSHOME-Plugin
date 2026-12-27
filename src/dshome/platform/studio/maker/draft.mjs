@@ -1,8 +1,11 @@
-import { evaluate, applyAction, validateDefinition } from '../engine/index.mjs';
+import { evaluate, applyAction, validateDefinition, waitingForInput, checkToolViews } from '../engine/index.mjs';
 import { check, fail, object, own, shape, line, texts, patch, conceal } from './contract.mjs';
+import { reviewSuite } from './review.mjs';
+import { sameData } from '../../core/data.mjs';
 
 const tableOf = (def, key) => def?.tables.find(t => t.key === key);
 const fieldOf = (t, key) => t?.fields.find(f => f.key === key);
+const viewOf = (def, key) => def?.views.find(v => v.key===key);
 const unique = items => [...new Set(items)];
 const bare = ({receipt, ...rest}) => rest;
 const status = (def, revision) => ({revision,name:def.name,tables:def.tables.map(t=>t.key),views:def.views.map(v=>v.key)});
@@ -88,7 +91,7 @@ function compare(run, expect, failures, history, correction, scenario = 0, defin
 // A design change never mutates a previously committed table or reinterprets
 // mapped values. Host/Store do the final revision check against persistent state.
 function preserves(old, next) {
-  return next && old.primary === next.primary && !!old.scan === !!next.scan &&
+  return next && old.primary === next.primary && !!old.scan === !!next.scan && !!old.singleton === !!next.singleton &&
     old.fields.filter(f=>!f.formula).every(f=>{
       const n = fieldOf(next,f.key);
       return n && !n.formula && n.type === f.type && n.unit === f.unit;
@@ -107,8 +110,12 @@ function mapped(table, fields) {
 // This closure holds ONLY the ephemeral draft. Real rows may come from the
 // trusted host's prior state or materialize(), never tool arguments. A separate
 // scratch evaluation is used for model-proposed fixtures, never for publication.
-export function workspace({source, draft, active, seedDefinition}) {
+export function workspace({source, draft, active, seedDefinition, seedReview, requireReview}) {
   const prior = draft?.definition;
+  const suite = reviewSuite(draft?.rehearsals,seedReview);
+  const needsReview = () => requireReview || suite.planned || draft?.rehearsals?.length ||
+    definition?.views.some(v => v.extension === 'tool');
+  let review;
   let definition = prior;
   let revision = 0, validated = -1, terminal, checked = 0, simulated = 0, issueCount;
   const citations = new Set();
@@ -123,6 +130,8 @@ export function workspace({source, draft, active, seedDefinition}) {
   }
   function changed({calculations = true} = {}) {
     revision++; validated = -1; issueCount = undefined;
+    review = undefined;
+    suite.invalidate();
     if (calculations) checked = simulated = 0;
     return status(definition,revision);
   }
@@ -144,10 +153,11 @@ export function workspace({source, draft, active, seedDefinition}) {
         delete pendingBindings[key]; delete pendingData[key];
       }
     }
-    evidence = evidence.filter(e=>!e.field || (fieldOf(tableOf(next,e.table),e.field)?.formula &&
+    evidence = evidence.filter(e=>e.view ? sameData(viewOf(next,e.view),viewOf(definition,e.view)) :
+      !e.field || (fieldOf(tableOf(next,e.table),e.field)?.formula &&
       fieldOf(tableOf(next,e.table),e.field).formula === fieldOf(tableOf(definition,e.table),e.field)?.formula));
     for (const citation of citations) if (!evidence.includes(citation)) citations.delete(citation);
-    const calculations = !definition || JSON.stringify([definition.tables,definition.actions]) !== JSON.stringify([next.tables,next.actions]);
+    const calculations = !definition || !sameData(definition.tables,next.tables) || !sameData(definition.actions,next.actions);
     definition = next;
     return changed({calculations});
   }
@@ -206,17 +216,20 @@ export function workspace({source, draft, active, seedDefinition}) {
     pendingBindings[key] = {...result.evidence,receipt,fields,types};
     return {...changed(),table:key,count:rows.length,formulaCount:result.evidence.formulaCount ?? 0};
   }
-  function cite({table,field,receipt,line:at}) {
-    check(fieldOf(tableOf(requireDef(),table),field)?.formula,'请指定存在的计算字段。');
+  function cite({table,field,view,receipt,line:at}) {
+    const def = requireDef();
+    if (view !== undefined) check(table === undefined && field === undefined && viewOf(def,view),'请单独指定一个现有视图。');
+    else check(fieldOf(tableOf(def,table),field)?.formula,'请指定存在的计算字段。');
     const e = source.evidence(receipt);
     check(Number.isSafeInteger(at) && at > 0 && ((e.action === 'search' && e.line === at) ||
       (e.action === 'read' && at >= e.startLine && at <= e.endLine)), '行号必须在本次实际读取或检索的范围内。');
-    for (const old of citations) if (old.table === table && old.field === field) {
+    const matches = item => view ? item.view === view : item.table === table && item.field === field;
+    for (const old of citations) if (matches(old)) {
       if (old.receipt === receipt && old.line === at) return {...status(definition,revision),alreadyCited:true};
       citations.delete(old);
     }
-    evidence = evidence.filter(item=>item.table !== table || item.field !== field);
-    const citation = {table,field,path:e.path,version:e.version,kind:e.kind,receipt,line:at};
+    evidence = evidence.filter(item=>!matches(item));
+    const citation = {...(view ? {view} : {table,field}),path:e.path,version:e.version,kind:e.kind,receipt,line:at};
     evidence.push(citation);
     citations.add(citation);
     return changed({calculations:false});
@@ -256,9 +269,9 @@ export function workspace({source, draft, active, seedDefinition}) {
       const binding = pendingBindings[table.key] ?? bindings[table.key];
       if (binding && !table.primary && !table.singleton) warnings.push(`${table.label}：无唯一主键，不支持自动合并刷新。`);
       if (binding?.formulaCount) warnings.push(`${table.label}：工作簿包含公式格，缓存或缺失值不能视为已独立验证。`);
-      if (!binding && !table.scan && !tableOf(prior,table.key)) warnings.push(`${table.label}：没有来源绑定，需手工录入。`);
+      if (source && !binding && !table.scan && !tableOf(prior,table.key)) warnings.push(`${table.label}：没有来源绑定，需手工录入。`);
       const pending = table.fields.filter(f=>f.formula && !evidence.some(e=>e.table===table.key && e.field===f.key));
-      if (pending.length) assumptions.push(`${table.label}：${pending.map(f=>f.key).join('、')} 的公式没有项目规则行佐证，仅供试算。`);
+      if (pending.length) assumptions.push(`${table.label}：请核对 ${pending.map(f=>f.key).join('、')} 的计算假设，未关联规则原文。`);
     }
     return {assumptions,warnings};
   }
@@ -275,10 +288,12 @@ export function workspace({source, draft, active, seedDefinition}) {
   function validate() {
     const run = evaluate(requireDef(),pendingData);
     requireSound(run);
+    checkToolViews(run,definition.views);
     pendingFailure();
+    if (needsReview()) review = suite.verify(definition);
     const notes = prior ? null : notices();
     validated = revision; issueCount = run.issues.length;
-    return {revision,validated:true,...diagnostics(run),
+    return {revision,validated:true,...(review && {review}),...diagnostics(run),
       // No derived output from pre-existing bindings or evidence is released.
       ...(notes ? {warnings:notes.warnings.slice(0,8),assumptions:notes.assumptions.slice(0,4)} : {})};
   }
@@ -297,14 +312,15 @@ export function workspace({source, draft, active, seedDefinition}) {
       active(signal);
     }
     const remarks = notices();
-    const warnings = unique([...draft?.warnings ?? [],...remarks.warnings,...texts(args.warnings)]);
+    const warnings = unique([...remarks.warnings,...suite.warnings,...texts(args.warnings)]);
     if (history.corrected) warnings.push('助手更正过同一场景的断言预期，请独立核对预期依据。');
     if (history.truncated) warnings.push('沙盘有大量缺失值，诊断列表已截断，请复核未显示的部分。');
     const retired = failedTrials.size + failedComparisons.size; // active failures blocked above
     if (retired) warnings.push(`修订移除了 ${retired} 个未通过的目标，未计入通过记录，请核对替代字段或动作。`);
     if (source && !Object.keys(bindings).length && !Object.keys(pendingBindings).length) warnings.push('仅定位到规则行，未导入任何原始表数据。');
     const assumptions = unique([...draft?.assumptions ?? [],...remarks.assumptions,...texts(args.assumptions)]);
-    terminal = {kind:'draft',draft:{definition,evidence,warnings,assumptions,checks:[]}};
+    terminal = {kind:'draft',draft:{definition,evidence,warnings,assumptions,checks:[],
+      ...(review && {rehearsals:suite.cases})},...(review && {review})};
     return {submitted:true,revision,validated:true,issueCount};
   }
   function finish() {
@@ -322,11 +338,18 @@ export function workspace({source, draft, active, seedDefinition}) {
     requireSound(result);
     const {checks,warnings} = terminal.draft;
     checks.push(`结构校验通过，已本地重算：${definition.tables.length} 张表，${definition.views.length} 个视图。`);
+    for (const c of review?.cases ?? []) checks.push(`交互回放「${c.name}」：${c.steps} 步，${c.assertions} 项断言通过。合成输入已隔离。`);
     if (simulated) checks.push(`独立沙盘：${simulated} 个模拟断言通过，不含正式录入。`);
     if (checked) checks.push(`已映射数据：${checked} 个单元格与助手预期一致。`);
     if (truncated(result)) warnings.push('大量缺失值导致重算诊断截断，请复核未显示的部分。');
-    else if (result.issues.length) warnings.push(`引擎发现 ${result.issues.length} 个数据问题，请在预览中核对。`);
-    if (evidence.length) warnings.push('规则行引用已定位，不代表公式解释已由项目作者确认。');
+    else if (result.issues.length && !waitingForInput(result)) warnings.push(`引擎发现 ${result.issues.length} 个数据问题，请在预览中核对。`);
+    if (evidence.length) warnings.push('已定位规则行，请核对工作台是否准确反映原规则。');
+    // Passing new checks does not settle previously disclosed limitations.
+    const historyLabel = '历史提醒，待复核 · ';
+    for (const previous of draft?.warnings ?? []) {
+      const note = previous.startsWith(historyLabel) ? previous.slice(historyLabel.length) : previous;
+      if (!warnings.includes(note) && !warnings.includes(historyLabel+note)) warnings.push(historyLabel+note);
+    }
     return terminal;
   }
   return {
@@ -334,10 +357,13 @@ export function workspace({source, draft, active, seedDefinition}) {
     get done() { return !!terminal; },
     get outcome() { return terminal?.kind; },
     get definition() { return definition; },
+    get catalog() { return suite.catalog; },
     snapshotForResume: () => definition ? structuredClone(definition) : null,
+    get reviewState() { return suite.checkpoint(); },
     get progress() {
       const trials = outstanding(failedTrials).length, comparisons = outstanding(failedComparisons).length;
       return {revision,defined:!!definition,validated:validated===revision && !trials && !comparisons,
+        ...(needsReview() && {designed:suite.planned,pendingCases:suite.pending}),
         ...(issueCount === undefined ? {} : {issueCount}),
         bound:Object.keys(pendingBindings).length,citations:citations.size,compared:checked,simulated,
         ...(trials ? {failedTrials:trials} : {}),
@@ -345,6 +371,15 @@ export function workspace({source, draft, active, seedDefinition}) {
     },
     data_bind:bind,
     data_cite: cite,
+    workbench_design:args=>{
+      const result = suite.plan(args);
+      validated = -1;
+      return result;
+    },
+    workbench_test:args=>{
+      validated = -1;
+      return suite.test(requireDef(),args);
+    },
     workbench_define:args=>update(args.definition),
     workbench_patch:patchIncremental,
     workbench_layout:args=>update({...requireDef(),layout:args.layout}),

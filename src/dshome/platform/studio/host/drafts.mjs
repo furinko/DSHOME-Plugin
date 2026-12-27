@@ -1,11 +1,13 @@
 import { check, plain, problem, bytes } from './requests.mjs';
 import { CAPABILITIES } from '../engine/capabilities.mjs';
+import { checkToolViews } from '../engine/index.mjs';
 
 // Draft metadata is constructed by local ports. Pass no Board, base snapshot,
 // authorization token or absolute root into the model tool protocol.
 export function draftOf(board) {
   const { definition, data, bindings = {}, evidence = [], assumptions = [], checks = [], warnings = [] } = board;
-  return { definition, data, bindings, evidence, assumptions, checks, warnings };
+  return { definition, data, bindings, evidence, assumptions, checks, warnings,
+    ...(board.rehearsals && {rehearsals:board.rehearsals}) };
 }
 const omitReceipt = ({ receipt, ...rest }) => rest;
 export function clean(draft) {
@@ -61,7 +63,10 @@ export function checkedDraft(ports, proposed, board) {
     const { definition, data } = draft;
     check((definition.extensions ?? []).every(x => CAPABILITIES.extensions.some(e => e.key === x.key && e.version === x.version)),
       'INVALID', '缺少此工作台依赖的受信扩展，未采用该定义。');
-    ports.evaluate(definition, data);
+    const run = ports.evaluate(definition, data);
+    const fault = run?.hardFaults?.[0];
+    check(!fault, 'INVALID', fault && `计算失败，未接受预览。${fault.table}.${fault.field} [${fault.code}]`);
+    checkToolViews(run,definition.views);
     check(bytes(draft) <= 32 * 1024 * 1024, 'CAPACITY');
     return draft;
   });
@@ -92,7 +97,8 @@ export function amendDraft(prior, definition, base) {
   }
   const warning = '已手动调整，旧验算结果已清除。请复核来源、公式、单位和假设后再确认。';
   return {...prior, data, definition, checks:[],
-    evidence:same(prior.definition.tables,tables) ? prior.evidence ?? [] : [],
+    evidence:same(prior.definition.tables,tables) ? (prior.evidence ?? []).filter(item=>!item.view ||
+      same(prior.definition.views.find(v=>v.key===item.view),definition.views.find(v=>v.key===item.view))) : [],
     warnings:[...new Set([...(prior.warnings ?? []), warning])]};
 }
 

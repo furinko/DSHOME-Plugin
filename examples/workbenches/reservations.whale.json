@@ -1,0 +1,88 @@
+{
+  "format": "whale-app",
+  "version": 3,
+  "definition": {
+    "version": 3,
+    "name": "社区放映厅 · 本场订座",
+    "tables": [
+      {
+        "key": "tickets",
+        "label": "本场预订",
+        "primary": "seat",
+        "fields": [
+          {
+            "key": "seat",
+            "label": "座位",
+            "type": "enum",
+            "options": [
+              "1排1座",
+              "1排2座",
+              "1排3座",
+              "1排4座",
+              "1排5座",
+              "1排6座",
+              "2排1座",
+              "2排2座",
+              "2排3座",
+              "2排4座",
+              "2排5座",
+              "2排6座",
+              "3排1座",
+              "3排2座",
+              "3排3座",
+              "3排4座",
+              "3排5座",
+              "3排6座",
+              "4排1座",
+              "4排2座",
+              "4排3座",
+              "4排4座",
+              "4排5座",
+              "4排6座"
+            ],
+            "required": true
+          },
+          {
+            "key": "guest",
+            "label": "观众姓名",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "extensions": [
+      {
+        "key": "tool",
+        "version": 1
+      }
+    ],
+    "views": [
+      {
+        "key": "hall",
+        "title": "选座与预订",
+        "kind": "extension",
+        "extension": "tool",
+        "table": "tickets",
+        "config": {
+          "accent": "#2059AB",
+          "initial": {
+            "focus": "",
+            "visitor": "",
+            "cancelFor": "",
+            "cancelSeat": ""
+          },
+          "program": "const number = i => String(Math.floor(i/6)+1) + \"排\" + String(i%6+1) + \"座\";\nconst guest = r => (r?.guest ?? \"\").trim();\nconst seats = range(24).map(i => {\n  const place = number(i);\n  const record = rows.find(r => r.seat == place);\n  return {place:place,record:record ?? null,who:guest(record)};\n});\nconst used = seats.filter(s => s.who != \"\").length;\nconst focused = seats.find(s => s.place == state.focus);\nconst owner = focused?.who ?? \"\";\nconst saved = focused?.record;\nconst chosen = focused?.place ?? \"\";\nconst occupied = owner != \"\";\nconst matches = !saved || row?._id == saved._id;\nconst staged = occupied && state.cancelFor == owner && state.cancelSeat == chosen;\nconst name = (state.visitor ?? \"\").trim();\nconst valid = name != \"\" && name.length <= 48;\nconst reset = {visitor:\"\",cancelFor:\"\",cancelSeat:\"\"};\nconst summary = {type:\"row\",children:[\n {type:\"metric\",key:\"remaining\",label:\"剩余空座\",value:24-used,tone:used==24?\"warning\":\"positive\"},\n {type:\"metric\",key:\"booked\",label:\"已订座位\",value:used},\n {type:\"badge\",key:\"capacity\",value:used==24?\"本场已满\":\"本场共 24 座\",tone:used==24?\"warning\":\"muted\"}\n]};\nconst plan = {type:\"grid\",columns:6,children:seats.map((s,i) => {\n  const active = chosen == s.place;\n  const taken = s.who != \"\";\n  return {type:\"stack\",children:[\n    {type:\"button\",key:\"seat\"+String(i+1),label:s.place,tone:active?\"accent\":taken?\"muted\":\"positive\",\n     set:{...reset,focus:s.place},...(s.record?{select:s.record._id}:{})},\n    {type:\"text\",key:\"owner\"+String(i+1),value:taken?(s.who.length>8?s.who.slice(0,7)+\"…\":s.who):active?\"已选空座\":\"空座\",tone:active?\"accent\":taken?\"muted\":\"positive\"}\n  ]};\n})};\nconst info = {type:\"row\",children:[\n {type:\"heading\",key:\"location\",value:chosen},\n {type:\"badge\",key:\"status\",value:occupied?\"已预订\":\"可预订\",tone:occupied?\"warning\":\"positive\"}\n]};\nconst release = staged ? [\n {type:\"note\",key:\"check\",value:\"确认取消 \" + owner + \" 的 \" + chosen + \"？取消后该座可重新预订。\",tone:\"warning\"},\n {type:\"row\",children:[\n  {type:\"button\",key:\"keep\",label:\"保留预订\",set:reset},\n  {type:\"button\",key:\"release\",label:\"确认取消预订\",tone:\"negative\",edit:{guest:null},set:reset}\n ]}\n] : [{type:\"button\",key:\"cancel\",label:\"取消预订\",tone:\"warning\",set:{cancelFor:owner,cancelSeat:chosen}}];\nconst create = [\n {type:\"input\",key:\"visitor\",label:\"观众姓名\",placeholder:\"请输入姓名\"},\n {type:\"note\",key:\"prompt\",value:valid?\"请核对 \" + chosen + \" · \" + name :name.length>48?\"姓名最多 48 个字符\":\"请输入有效姓名后确认预订。\",tone:valid?\"accent\":name.length>48?\"warning\":\"muted\"},\n {type:\"button\",key:\"book\",label:\"确认预订\",tone:\"accent\",disabled:!valid,\n   ...(saved?{edit:{guest:name}}:{add:{seat:chosen,guest:name}}),set:reset}\n];\nconst controls = !focused ? [{type:\"note\",key:\"guide\",value:used==24?\"本场已满。点座位查看姓名或取消预订。\":\"点空座预订，点已订座位查看姓名或取消预订。\"}] : [\n info,\n ...(occupied?[{type:\"text\",key:\"holder\",label:\"观众姓名\",value:owner}]:[]),\n ...(!matches?[{type:\"button\",key:\"sync\",label:\"选中此座继续办理\",select:saved._id,set:reset}]:occupied?release:create)\n];\nreturn [summary,{type:\"badge\",value:\"银幕方向 ↑　·　第 1 排靠近银幕\",tone:\"muted\"},plan,{type:\"panel\",children:controls},{type:\"note\",value:\"离开前请保存工作台更改，重开后即可查看预订。\",tone:\"muted\"}];"
+        }
+      }
+    ],
+    "layout": {
+      "columns": 1,
+      "items": [
+        {
+          "view": "hall",
+          "span": 1
+        }
+      ]
+    }
+  }
+}

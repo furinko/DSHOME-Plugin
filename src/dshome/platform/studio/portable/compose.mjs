@@ -99,7 +99,8 @@ export function composeDefinitions(name, selections) {
       if (source.visibleWhen !== undefined) view.visibleWhen = rename(source.visibleWhen);
       if (source.link) view.link = { ...source.link, table: t[source.link.table] };
       if (source.extension === 'canvas') view.config = remapCanvas(source.config, { action: key => a[key] });
-      else if (source.config !== undefined) throw Error('扩展未提供组合映射规则');
+      // A tool only sees field names and selected rows of its remapped table.
+      else if (source.extension !== 'tool' && source.config !== undefined) throw Error('扩展未提供组合映射规则');
       views.push(view);
     }
     for (const source of part.actions) {

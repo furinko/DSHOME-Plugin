@@ -1,6 +1,6 @@
 # 鲸鱼工作台中心 · 集成接口
 
-适用 `dshome-plugin@0.5.0-preview.33-whale.9`、DSH `0.3.0-rc.5`。本目录是当前包的产品主体：鲸鱼工作台与 Studio，由 `scripts/build-dshome.mjs` 一次构建为 `index.js` / `client.js`。共享基础（`shared/`、`theme/`、`switch.mjs`、`mode-locale.mjs`）位于本目录内。未安装时不改变宿主界面和数据。
+适用 `dshome-plugin@0.5.0-preview.33-whale.10`、DSH `0.3.0-rc.5`。本目录是当前包的产品主体：鲸鱼工作台与 Studio，由 `scripts/build-dshome.mjs` 一次构建为 `index.js` / `client.js`。共享基础（`shared/`、`theme/`、`switch.mjs`、`mode-locale.mjs`）位于本目录内。未安装时不改变宿主界面和数据。
 
 ## 入口与生命周期
 
@@ -27,7 +27,7 @@ Host 只信任当前调用 `peer.principal.kind === 'owner'`，要求连接信�
 
 制作环境自检复用 `api.studio({ action: 'preflight', provider, model, withSource }, signal)`，`withSource` 是布尔值，不是目录授权。不传提示词、项目、路径或资料；成功返回 `{ ok: true }`，失败走制作区公开错误。自检不是写入、制作任务或正式模型调用。
 
-制作区每轮上限为 24 步和 64 次工具调用，最迟在第 23 步提交草案或提问。运行中续期收到 `CANCELLED` 时，仅核对一次当前任务、当前修订的失败或停止状态，不重新发起制作。取消刷新和返回修改目录都先确认放弃本次试调，不写入已保存版本。
+制作区默认由原生 Agent 推进到提交预览、提问或停止。每次提交都须完成设计、交互回放和计算检查，详见[制作契约](studio/maker/CONTRACT.md)。运行中续期收到 `CANCELLED` 时，仅核对一次当前任务、当前修订的失败或停止状态，不重新发起制作。取消刷新和返回修改目录都先确认放弃本次试调，不写入已保存版本。
 
 预览由制作区集中展示制作时说明。传给视图的 `hideAuthoringNotes: true` 只隐藏重复的假设、警告和验算记录，不隐藏实时计算提示与来源证据。指标和只读字段的 `output` 无障碍名称包含字段、可用单位和格式化值，空值与 0 不混用。
 

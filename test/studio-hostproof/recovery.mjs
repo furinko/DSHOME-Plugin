@@ -48,7 +48,7 @@ async function check(label,steps,expected,kind='draft',verify=()=>{}) {
       const result = await maker.catch(error=>({kind:error.code}));
       const bodies = events.filter(e=>e.event.type==='tool/result').map(e=>JSON.parse(e.event.data.message.content[0].text));
       const trace = `${label}: ${result.kind} ${JSON.stringify(bodies.map(r=>r.error||r.ok))}`;
-      assert.equal(requests.length,steps.length+1,trace);
+      assert.equal(requests.length,steps.length,trace);
       assert.equal(ctx.agents.list().length,0);
       assert.deepEqual(bodies.map(r=>Number(r.ok)).join(''),expected,trace);
       assert.equal(result.kind,kind,trace);

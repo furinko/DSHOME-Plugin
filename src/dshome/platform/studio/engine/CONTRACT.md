@@ -19,9 +19,17 @@
 - 普通计算是 JS 有限双精度数，不宣称金融定点；扫描轴以十进制整数刻度生成后再转换，步长若不足以分辨相邻点即拒绝。raw 的 step 和 precision 仅提示输入控件和显示，不截断来源值；公式列 precision 与 round 采用十进制就近取整，中点远离零。单位支持整数幂，如 米^2、1/秒；显式 convert 的因子由定义提供。对同一张输出表进行互相依赖的分组也要通过无环静态检查。
 - 空集合仅 count 返回 0。任一参与值缺失则该组未知；分组键缺失时无法判断所属组，保守判所有组未知。coalesce 可以明确替代缺值，但不能掩盖除零、非有限结果或计算字段越界。公式依赖图按字段拓扑序更新；本行输入与外部列未变时复用值及错误；外部列的顺序、成员、值、错误码变化会保守失效。不会以对象引用相同为由跳过校验。
 
+## 交互工具（tool@1）
+
+`kind:"extension", extension:"tool"` 的视图声明 `config:{program,initial?,accent?}`。Acorn 只负责解析。宿主与客户端使用同一个纯表达式解释器，静态检查未执行分支。仅支持固定的语句、运算符、纯函数和数据属性。不动态执行源码，程序没有全局对象、I/O、计时器、递归或可变引用。详见 [程序语法](program.mjs) 和 [制作指南](../maker/guide.mjs)。
+
+- `toolFrame(result,viewKey,state?)` 把经过关联、排序和字段投影的本表记录、当前行、临时输入转换为经校验的控件树。邻接视图的文字筛选不会改变工具的全部记录。程序不能读出未投影字段。只处理可见视图。
+- `toolGesture(frame,event,nextId)` 仅接受当前帧可用的控件。输入和 `set` 仅更新临时状态，按钮另可选择本表行、新增记录或更新已选行的可写字段。行 ID 由调用方分配。持久化走既有表命令和校验，不授予访问宿主的能力。
+- 源码 16,384 字符，单次 100,000 步，中间分配预算 512 KiB，输出 128 KiB，最多 768 个控件。单视图记录投影上限 1,024 行和 512 KiB，临时输入上限 64 KiB。任何一项溢出都在当前操作返回错误，不截断数据。
+
 ## AI 作业（extensions 中的 operations@1）
 
-- `extensions` 允许 `{key:'canvas',version:1}`、`{key:'operations',version:1}`、`{key:'execution',version:1}` 与 `{key:'playbook',version:1}`；其它 key/version 仍抛 `EXTENSION` fail-closed。含 `operations`、`triggers` 或 `views[].operations` 的定义必须声明 `{key:'operations',version:1}`，否则 `EXTENSION`；顶层 `execution` 仅当声明 `execution@1` 时允许，否则 `EXTENSION`。旧版纯 v3 定义无需改动；不接受 `automations` 顶层键（INVALID）。
+- `extensions` 允许 `{key:'canvas',version:1}`、`{key:'tool',version:1}`、`{key:'operations',version:1}`、`{key:'execution',version:1}` 与 `{key:'playbook',version:1}`；其它 key/version 仍抛 `EXTENSION` fail-closed。含 `operations`、`triggers` 或 `views[].operations` 的定义必须声明 `{key:'operations',version:1}`，否则 `EXTENSION`；顶层 `execution` 仅当声明 `execution@1` 时允许，否则 `EXTENSION`。旧版纯 v3 定义无需改动；不接受 `automations` 顶层键（INVALID）。
 - `operations:[{key,label,table,when?,input:{fields:string[]},instruction:string,output:{fields:[{field,maxChars?}]},limits?:{timeoutMs?,maxOutputChars?},approval?}]`，最多 16 项，key 规则同引擎；`table` 必须存在、非只读、非扫描。`input.fields` 1–32 个本表可读字段（原始或公式），运行时只读取这些字段的当前行快照。`instruction` 为 1–2000 字符纯文本，不得包含 URL、脚本或本机路径；不接受凭据、模型绑定、工具或脚本字段。
 - `output.fields` 1–16 个本表可写原始字段，排除主键、只读、公式、带 transitions 的枚举与 `_id`；`maxChars` 在字段类型硬上限内（text 8192、longtext/richtext 1048576、enum 256、date 10、number 64、boolean 5）。`limits.timeoutMs` 1–120000（默认 60000），`limits.maxOutputChars` 1–32000（默认 16000），只能收紧。`approval` 首版只接受 `required`；其他值抛 `UNSUPPORTED`。`when` 为布尔表达式，以当前行求值；不授予权限。
 - `triggers` 仅在 `operations@1` 下允许，最多 16 项：`[{key,label?,operation,on}]`，key 规则同引擎且唯一，`operation` 必须引用已声明作业（其 table 即触发绑定表）。`on` 严格白名单且只支持两种：`{type:'edit',field,to?}` 的 field 必须是该作业同表的可写原始字段（排除公式、只读、`_id`；如果给出 to 必须满足字段约束；省略 to 表示该字段被本次提交触及）；`{type:'interval',seconds}` 的 seconds 为 60–3600 的整数。edit 不能带 seconds，interval 不能带 field/to；未知类型、凭据、模型绑定、脚本或 URL 字段均拒绝。没有 manual 触发器。

@@ -3,6 +3,7 @@
 import { assertData } from '../../core/data.mjs';
 import { validateDefinition } from '../engine/index.mjs';
 import { hasInvisibleText, hasLocalPathOrUrl, hasScriptOrCredential } from '../engine/text-guard.mjs';
+import { tokenizer } from 'acorn';
 
 export { composeDefinitions } from './compose.mjs';
 export { previewUpgrade } from './upgrade.mjs';
@@ -11,25 +12,38 @@ export const PORTABLE_LIMIT = 1024 * 1024;
 
 // A label, default or formula literal is still public text. Reject recognizable
 // local paths, active content and credentials even there; review remains required.
-function publicText(value) {
-  if (typeof value === 'object' && value !== null) {
-    for (const item of Object.values(value)) publicText(item);
-  } else if (typeof value === 'string') {
-    if (hasInvisibleText(value)) {
-      throw Error('分享文字含不可见控制符或无效编码');
-    }
-    if (hasLocalPathOrUrl(value)) {
-      throw Error('分享定义包含本地路径，请先移除');
-    }
-    if (hasScriptOrCredential(value)) {
-      throw Error('分享文字疑似包含脚本或凭据，请核对并移除');
-    }
+function publicString(text) {
+  if (hasInvisibleText(text)) throw Error('分享文字含不可见控制符或无效编码');
+  if (hasLocalPathOrUrl(text)) throw Error('分享定义包含本地路径，请先移除');
+  if (hasScriptOrCredential(text)) throw Error('分享文字疑似包含脚本或凭据，请核对并移除');
+}
+// Check each decoded literal and comment in isolation. Joining the surrounding
+// syntax to a separator like "/" turns its closing quote into a path segment.
+function publicProgram(source) {
+  let at = 0, syntax = '';
+  function inspect(text, start, end) {
+    publicString(text);
+    syntax += source.slice(at,start) + '""';
+    at = end;
+  }
+  const onComment = (_,text,start,end) => inspect(text,start,end);
+  for (const token of tokenizer(source,{ecmaVersion:2022,onComment})) {
+    if (['string','template'].includes(token.type.label)) inspect(token.value,token.start,token.end);
+  }
+  publicString(syntax + source.slice(at));
+}
+function publicText(value, tools) {
+  if (typeof value === 'string') return publicString(value);
+  if (!value || typeof value !== 'object') return;
+  for (const [key,item] of Object.entries(value)) {
+    if (key==='program' && tools.has(value)) publicProgram(item);
+    else publicText(item,tools);
   }
 }
 
 function portable(definition) {
   const validated = validateDefinition(definition);
-  publicText(validated);
+  publicText(validated, new Set(validated.views.filter(v=>v.extension==='tool').map(v=>v.config)));
   return validated;
 }
 

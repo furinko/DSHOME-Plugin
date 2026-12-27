@@ -105,6 +105,12 @@ test('line segments break at gaps; numeric x stays proportional; units do not sh
   }
 });
 
+test('small series label actual horizontal samples when they fit and avoid overlapping neighbours',()=>{
+  const labels = xs=>chartModel({x:'x',series:[{field:'n'}]},xs.map((x,i)=>({_id:String(i),x,n:2})),{})[0].ticks.map(t=>t.value);
+  assert.deepEqual(labels([40,20,30,20,10,0]),[0,10,20,30,40]);
+  assert.deepEqual(labels([0,1,100]),[0,25,50,75,100]);
+});
+
 test('chart overview preserves spikes, selection and multiple null gaps inside a single bucket',()=>{
   const rows=Array.from({length:4096},(_,i)=>({_id:String(i),x:i,n:i===11 || i===24 ? null : i===20 ? 100000 : i}));
   const series=chartModel({x:'x',series:[{field:'n'}]},rows,{},new Map(),80,rows[55])[0].series[0];

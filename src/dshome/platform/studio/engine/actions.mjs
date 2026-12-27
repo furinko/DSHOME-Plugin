@@ -24,13 +24,15 @@ function canonical(result,table) {
   if (!state) return choose(result,table,matches(result,table));
   if (!state.selections.has(table)) {
     const source = state.plan.primaryViews.get(table);
-    const rows = source ? viewRows(result,source) : matches(result,table);
+    const rows = source ? viewRows(result,source,true) : matches(result,table);
     state.selections.set(table,choose(result,table,rows));
   }
   return state.selections.get(table);
 }
-export function viewRows(result,view) {
-  let rows = matches(result,view.table);
+export function viewRows(result,view,selecting = false) {
+  // A search in a neighbouring table must not change a program's inputs.
+  // Selection and explicit master/detail links still follow the visible records.
+  let rows = !selecting && view.extension === 'tool' ? result.rows[view.table] : matches(result,view.table);
   if (view.link) {
     const {table,field,target} = view.link;
     const parent = canonical(result,table);
@@ -52,6 +54,40 @@ export function selectedRow(result,view) {
   const selected = canonical(result,view.table);
   if (!view.link || live.get(result)?.plan.primaryViews.get(view.table)?.key === view.key) return selected;
   return viewRows(result,view).includes(selected) ? selected : null;
+}
+// Focusing a grid cell selects its record before an edit. Other inline
+// editors (e.g. a board's status picker) don't change the selection.
+export function cellFocusAction(result,view,id) {
+  return view.kind === 'table' && selectedRow(result,view)?._id !== id
+    ? {type:'select',table:view.table,id} : null;
+}
+export const isRecordView = view => !['chart','metrics','extension'].includes(view.kind);
+// Collapsing a tool must not expose a second, unrestricted creation path.
+// A separate form can still explicitly offer ordinary data entry.
+export function recordControls(result,view,openKeys) {
+  const {plan} = live.get(result), table = plan.tables.get(view.table);
+  const bound = plan.definition.views.filter(v=>v.table===table.key);
+  const managed = bound.some(v=>v.extension==='tool');
+  const peers = bound.filter(v=>v.extension!=='tool' &&
+    (openKeys ? openKeys.has(v.key) : viewVisible(result,v)));
+  const search = peers.find(v=>['table','list','board'].includes(v.kind)) ?? peers[0];
+  const form = v=>v.kind==='form' || table.singleton && v.kind==='controls';
+  const entry = peers.find(v=>!v.link && form(v)) ?? peers.find(v=>!v.link && !managed && isRecordView(v));
+  return {
+    search:search?.key===view.key && !table.singleton &&
+      !!(result.ui.filters?.[table.key] || !table.scan && result.rows[table.key].length>1),
+    rows:view.link ? (managed ? form(view) : isRecordView(view)) : entry?.key===view.key,
+    // A workflow action can change other fields along with the grouping
+    // field. Only show a second, direct picker if that column is requested.
+    picker:view.kind==='board' && (!view.fields || view.fields.includes(view.group) ||
+      !view.actions?.some(key=>plan.commands.get(key).effects.some(e=>e.field.key===view.group))),
+  };
+}
+export function toolFrame(result, viewKey, state) {
+  const {plan} = live.get(result);
+  const view = plan.views.get(viewKey), render = plan.tools.get(viewKey);
+  ensure(render && viewVisible(result,view),'view','工具视图不存在或不可见','REFERENCE');
+  return render(viewRows(result,view), selectedRow(result,view), state);
 }
 export function viewVisible(result,view) {
   const state = live.get(result);

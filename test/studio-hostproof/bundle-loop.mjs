@@ -36,7 +36,7 @@ const budget = process.argv.includes('--budget');
 if (budget) assert.ok(!r1 && !pkg.version.endsWith('whale.2') && !pkg.version.endsWith('whale.3'), 'Budget checks require .4+');
 const productionNames = ['project_list','project_find','project_search','project_read','data_inspect','data_sample',
   'data_query','data_bind','data_cite','workbench_inspect','workbench_define','workbench_patch','workbench_layout',
-  'workbench_simulate','workbench_compare','workbench_validate','workbench_ask','workbench_submit',
+  'workbench_design','workbench_test','workbench_simulate','workbench_compare','workbench_validate','workbench_ask','workbench_submit',
   'workbench_capabilities'].sort();
 const sortedNames = entries => entries.map(t => t.name).sort();
 const reproduce = published && pkg.version === '0.5.0-preview.33-whale.2';
@@ -98,35 +98,45 @@ const definition = {version:3, name:'批次结算', tables:[{key:table, label:'�
   {key:'fee',label:'费用',type:'number'}, {key:field,label:'实收',type:'number',formula:'gross - fee'},
 ]}],views:[{key:'bill',title:'结算清单',kind:'table',table}]};
 const rows = [{_id:'T2',key:'T2',gross:531,fee:4},{_id:'T9',key:'T9',gross:13,fee:19}];
-const toolChain = ['project_list','project_read','data_inspect','data_sample','workbench_define',
-  'data_bind','data_cite','workbench_simulate','workbench_compare','workbench_validate','workbench_submit'];
-const sequence = budget ? [...toolChain.slice(0,9),...Array(13).fill('workbench_inspect'),'workbench_submit'] : toolChain;
+const checks = ['project_list','project_read','data_inspect','data_sample','workbench_design','workbench_define',
+  'data_bind','data_cite','workbench_simulate','workbench_compare',...(budget ? Array(15).fill('workbench_inspect') : [])];
+const sequence = [...checks,'workbench_test','workbench_validate','workbench_submit'];
+const untested = [...checks,'workbench_submit'];
 function script({messages,tools}, n,force) {
   assert.doesNotMatch(JSON.stringify(messages), /whale-sdk-proof-|whale-bundle-proof-|Current working directory/);
   const replies = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content[0].text));
+  const plan = force ? untested : sequence;
+  if (force && n>plan.length) {
+    assert.equal(replies.at(-1).ok,false);
+    assert.match(replies.at(-1).error,/workbench_test/);
+    return {type:'text',text:'本轮结束。'};
+  }
   assert.equal(replies.length,n-1);
   for (const result of replies) assert.equal(result.ok,true,JSON.stringify(result));
   if (budget && n>1) assert.deepEqual(replies.at(-1).budget,
-    {step:n-1,maxSteps:24,remainingSteps:25-n,submitBy:23,callsLeft:65-n});
-  if (n === sequence.length+1 && !force) {
-    assert.equal(replies.at(-1).submitted,true);
-    return {type:'text',text:'已提交草案供确认。'};
-  }
-  if (budget && n>=10) {
-    const submit = n === (force ? 24 : 23);
-    return {type:'tool-call',name:submit?'workbench_submit':'workbench_inspect',id:`proof-${n}`,
-      arguments:JSON.stringify(submit ? {validate:true} : {part:'definition',offset:n,limit:64})};
-  }
-  const name = sequence[n-1];
+    {step:n-1,maxSteps:null,remainingSteps:null,submitBy:null,callsLeft:null,unlimited:true});
+  const name = plan[n-1];
   assert.ok(tools.some(t => t.name === name), `missing tool: ${name}`);
-  const file = suffix => replies[0].entries.find(e => e.path.endsWith(suffix)).path;
-  const input = [
-    () => ({}), () => ({path:file('.md')}), () => ({path:file('.csv')}), () => ({path:file('.csv'),limit:1}),
-    () => ({definition}), () => ({table,receipt:replies[3].receipt,fields:{key:'编号',gross:'原额',fee:'费用'}}),
-    () => ({table,field,receipt:replies[1].receipt,line:1}),
-    () => ({data:{[table]:[{_id:'TEST',key:'TEST',gross:17,fee:9}]},expect:[{table,field,id:'TEST',value:8}]}),
-    () => ({expect:[{table,field,id:'T2',value:527}]}), () => ({}), () => ({}),
-  ][n-1]();
+  const result = tool => replies[plan.indexOf(tool)];
+  const file = suffix => result('project_list').entries.find(e => e.path.endsWith(suffix)).path;
+  const input = {
+    project_list: () => ({}),
+    project_read: () => ({path:file('.md')}),
+    data_inspect: () => ({path:file('.csv')}),
+    data_sample: () => ({path:file('.csv'),limit:1}),
+    workbench_design: () => ({goal:'核算每批实收',approach:'导入批次原额和费用，清单逐笔核对',cases:['录入批次']}),
+    workbench_define: () => ({definition}),
+    data_bind: () => ({table,receipt:result('data_sample').receipt,fields:{key:'编号',gross:'原额',fee:'费用'}}),
+    data_cite: () => ({table,field,receipt:result('project_read').receipt,line:1}),
+    workbench_simulate: () => ({data:{[table]:[{_id:'TEST',key:'TEST',gross:17,fee:9}]},expect:[{table,field,id:'TEST',value:8}]}),
+    workbench_compare: () => ({expect:[{table,field,id:'T2',value:527}]}),
+    workbench_inspect: () => ({part:'definition',offset:n,limit:64}),
+    workbench_test: () => ({name:'录入批次',
+      steps:[{view:'bill',action:{type:'add',table,id:'TEST',values:{key:'TEST',gross:17,fee:9}}}],
+      expect:[{table,field,id:'TEST',value:8}]}),
+    workbench_validate: () => ({}),
+    workbench_submit: () => budget ? {validate:true} : {},
+  }[name]();
   return {type:'tool-call',name,id:`proof-${n}`,arguments:JSON.stringify(input)};
 }
 
@@ -205,15 +215,14 @@ async function proof(storage) {
       const denied = await make();
       off();
       assert.equal(denied.status,'failed');
-      assert.match(denied.error,/WH-A-LIMIT/);
       assert.equal(denied.draft,undefined);
-      assert.equal(requests.length,24);
-      assert.deepEqual(bodies,[...sequence.slice(0,-1),'workbench_inspect']);
+      assert.equal(requests.length,untested.length+2);
+      assert.deepEqual(bodies,untested);
       assert.deepEqual((await call({action:'list'})).boards,[]);
       assert.equal(ctx.agents.list().length,0);
       events.length = requests.length = created.length = 0;
       force = false;
-      console.log('PASS packaged Host rejects step 24 submission before dispatch, no draft or saved data');
+      console.log('PASS packaged Host rejects untested delivery past step 24, no draft or saved data');
     }
     const job = await make();
     if (published) {
@@ -248,14 +257,16 @@ async function proof(storage) {
     assert.equal(foldConsumedWork(stream).end.data.reason.kind,'completed');
     assert.equal(ctx.agents.get(events[0].id),undefined);
     assert.equal(ctx.sessions.get(events[0].id),undefined);
-    assert.equal(requests.length,sequence.length+1);
+    assert.equal(requests.length,sequence.length);
     assert.deepEqual(stream.filter(e => e.type === 'tool/call').map(e => e.data.name),sequence);
     const replies = stream.filter(e => e.type === 'tool/result').map(e => JSON.parse(e.data.message.content[0].text));
     assert.equal(replies.length,sequence.length);
-    assert.equal(replies[5].count,2);
-    assert.equal(replies[7].passed,1);
-    assert.equal(replies[8].passed,1);
-    assert.equal(replies[budget ? 22 : 9].issueCount,0);
+    const result = tool => replies[sequence.indexOf(tool)];
+    assert.equal(result('data_bind').count,2);
+    assert.equal(result('workbench_simulate').passed,1);
+    assert.equal(result('workbench_compare').passed,1);
+    assert.equal(result('workbench_test').ok,true);
+    assert.equal(result('workbench_validate').issueCount,0);
     assert.equal(replies.at(-1).submitted,true);
     if (budget) assert.equal(replies.at(-1).validated,true);
     assert.doesNotMatch(JSON.stringify(requests.map(r => r.messages)), /"T9"|\\"T9\\"/);
@@ -291,7 +302,7 @@ async function multiFault(storage) {
   const submit = prefix('submit',{validate:true});
   const define = (computed, effects) => prefix('define',{definition:{version:3,name:'回归核对',
     tables:[{key:'sales',label:'销售',fields:[{key:'gross',label:'原值',type:'number'},...computed]}],
-    views:[{key:'sheet',title:'金额',kind:'table',table:'sales'}],
+    views:[{key:'sheet',title:'金额',kind:'table',table:'sales',...(effects ? {actions:['cut']} : {})}],
     ...(effects ? {actions:[{key:'cut',label:'结算',table:'sales',effects}]} : {}),
   }});
   const column = (key,formula) => ({key,label:key,type:'number',formula});
@@ -313,7 +324,19 @@ async function multiFault(storage) {
       : {type:'text',text:'本轮已结束。'};
   },async({call,ctx,events,requests})=>{
     async function check(label,plan,bits,status,inspect) {
-      steps = plan;
+      const design = prefix('design',{goal:'核算金额',approach:'在表格中录入明细并核对结果',cases:['金额结算']});
+      const exercise = prefix('test',{name:'金额结算',...(plan.includes(run) ? {
+        data:{sales:[{_id:'r',gross:-1,first:1,second:1}]},
+        steps:[{view:'sheet',action:run.args.actions[0]}],expect:[{table:'sales',id:'r',field:'second',value:4}],
+      } : {
+        steps:[{view:'sheet',action:{type:'add',table:'sales',id:'trial',values:{gross:5}}}],
+        expect:[{table:'sales',id:'trial',field:'second',value:4}],
+      })});
+      steps = [design,...plan];
+      if (status==='ready') {
+        const validation = steps.findIndex(p=>p.name==='workbench_validate');
+        steps.splice(validation<0 ? steps.length-1 : validation,0,exercise);
+      }
       events.length = requests.length = 0;
       let job = await call({action:'start',consent:true,prompt:'制作一张手工录入的金额表。',...route});
       const deadline = AbortSignal.timeout(10000);
@@ -322,9 +345,15 @@ async function multiFault(storage) {
         job = await call({action:'poll',jobId:job.jobId});
       }
       const stream = events.map(row=>row.event);
-      const results = stream.filter(e=>e.type==='tool/result').map(e=>JSON.parse(e.data.message.content[0].text));
-      assert.equal(requests.length,plan.length+1,`${label}: ${job.error}`);
-      assert.deepEqual(stream.filter(e=>e.type==='tool/call').map(e=>e.data.name),plan.map(p=>p.name));
+      const replies = stream.filter(e=>e.type==='tool/result').map(e=>JSON.parse(e.data.message.content[0].text));
+      assert.equal(requests.length,steps.length+(status==='ready' ? 0 : 2),`${label}: ${job.error}`);
+      assert.deepEqual(stream.filter(e=>e.type==='tool/call').map(e=>e.data.name),steps.map(p=>p.name));
+      assert.equal(replies[0].ok,true);
+      if (status==='ready') {
+        const check = replies[steps.indexOf(exercise)];
+        assert.equal(check.ok,true,JSON.stringify(check));
+      }
+      const results = replies.filter((_,i)=>steps[i]!==design && steps[i]!==exercise);
       assert.equal(results.map(r=>Number(r.ok)).join(''),bits,`${label}: ${JSON.stringify(results.map(r=>r.error??r.ok))}`);
       assert.equal(job.status,status,`${label}: ${job.error}`);
       assert.equal(ctx.agents.list().length,0);
@@ -349,7 +378,9 @@ async function multiFault(storage) {
       assert.match(r[1].error,/DIV_ZERO/);
       assert.match(r[4].error,/DIV_ZERO/);
     });
-    await check('out-of-range action', [action({second:'gross + 6'}),prefix('validate'),run,prefix('submit'),submit,repaired,run,submit],
+    // Both versions pass the design case at -1. The separate simulation at
+    // zero reveals the defect and must invalidate a prior validation receipt.
+    await check('out-of-range action', [action({second:'gross * 2 + 6'}),prefix('validate'),run,prefix('submit'),submit,repaired,run,submit],
       '11000111','ready',r=>assert.match(r[2].error,/RANGE/));
   });
 }

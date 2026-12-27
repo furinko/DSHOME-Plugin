@@ -7,7 +7,7 @@ const route = {provider:'offline',model:'synthetic/test'};
 for (const withSource of [false,true]) {
   test(`preflight declarations match production exactly (withSource=${withSource})`,async()=>{
     const schemas = catalog(withSource);
-    assert.equal(schemas.length,withSource ? 19 : 10);
+    assert.equal(schemas.length,withSource ? 21 : 12);
     assert.deepEqual(schemas,JSON.parse(JSON.stringify(schemas)));
     assert.equal(schemas.some(t=>t.name==='data_bind'),withSource);
     for (const s of schemas) assert.deepEqual(Object.keys(s),['name','description','parameters']);

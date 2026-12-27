@@ -52,7 +52,7 @@ for (const reportsEnabled of [true,false]) await withKernel(reply, async fixture
       assert.equal(snapshot.preset, undefined);
       assert.deepEqual(snapshot.messages,[]);
       assert.equal(snapshot.tools.includes('project_list'),withSource);
-      assert.equal(snapshot.tools.includes('workbench_submit'),true);
+      for (const name of ['workbench_design','workbench_test','workbench_submit']) assert.ok(snapshot.tools.includes(name));
       assert.ok(snapshot.tools.every(x => /^(project|workbench|data)_/.test(x)));
       assert.deepEqual(ctx.tools.getAll().map(t => t.name),before);
       assert.equal(requests.length,0);

@@ -84,6 +84,33 @@ export function preview(React, ui, options = {}) {
   function item(value) {
     return typeof value === 'object' && value != null ? h('pre', { className: 'wsc-code' }, JSON.stringify(value, null, 2)) : note(String(value));
   }
+  function DesignReview({ t, review, views, trial }) {
+    if (!review?.cases.length) return note(t('MakerNoReview'));
+    const titles = new Map(views.map(v => [v.key, v.title]));
+    const covered = new Set(review.cases.flatMap(test => test.views));
+    const unchecked = views.filter(view => !covered.has(view.key));
+    return h('section', { className: 'wsc-review', 'aria-label': t('MakerReview') },
+      row(h('h3', null, t('MakerReview')), box('grow'), review.repairs > 0 && note(t('MakerRepairs') + ' · ' + review.repairs)),
+      h('dl', null,
+        h('dt', null, t('TaskGoal')), h('dd', null, review.goal),
+        h('dt', null, t('MakerApproach')), h('dd', null, review.approach)),
+      summary(t('MakerCases') + ' · ' + review.cases.length,
+        h('ol', null, ...review.cases.map((test, i) => h('li', { key: i },
+          h('strong', null, test.name), note([
+            t('TaskSteps') + ' ' + test.steps, t('MakerAssertions') + ' ' + test.assertions,
+            ...test.views.map(key => titles.get(key) ?? key),
+          ].join(' · '))))), true),
+      unchecked.length > 0 && summary(t('MakerUnverified') + ' · ' + unchecked.length,
+        note(unchecked.map(view => view.title).join(' · '))),
+      note(t('MakerReviewScope')), trial && box('flag', t('MakerReviewTrial')));
+  }
+  function changeDetail(t, change) {
+    const { kind, group, label, key, before, after } = change;
+    const title = [t(kind), t(group), label, key && '(' + key + ')'].filter(Boolean).join(' · ');
+    return summary(title, box('grid',
+      before !== undefined && stack(h('b', null, t('TaskBefore')), item(before)),
+      after !== undefined && stack(h('b', null, t('TaskAfter')), item(after))));
+  }
   function Facts({ draft, old, t }) {
     const stats = React.useMemo(() => measure(draft), [draft]);
     const diff = React.useMemo(() => definitionChanges(old, draft.definition), [old, draft.definition]);
@@ -92,9 +119,8 @@ export function preview(React, ui, options = {}) {
       h(Paged, { items: list, t, render: item }), open) : null;
     return stack(box('stats', `${t('Table')}  ${stats.tables}`, `${t('View')}  ${stats.views}`,
       `${t('Rows')}  ${stats.records}`, `${t('Size')}  ${Math.ceil(stats.bytes / 1024)} KiB`),
-    diff.length > 0 && summary(`${t('ChangeSet')} · ${diff.length}`, h(Paged, { items: diff, t,
-      render: change => summary(`${t(change.kind)} · ${change.label} (${change.key})`,
-        stack(change.before && item(change.before), change.after && item(change.after))) }), diff.some(d => d.kind === 'remove')),
+    diff.length > 0 && summary(`${t('ChangeSet')} · ${diff.length}`,
+      h(Paged, { items: diff, t, render: change => changeDetail(t, change) }), diff.some(d => d.kind === 'remove')),
     hasAuthoringNotes(draft) && box('flag', t('StaticNotes')),
     group('Warnings', draft.warnings, false), group('Assumptions', draft.assumptions, false),
     summary(t('Provenance'), stack(!bindings.length && !draft.evidence?.length && note(t('NoEvidence')),
@@ -168,7 +194,7 @@ export function preview(React, ui, options = {}) {
     const portable = ['compose', 'import'].includes(page);
     const missing = portable ? missingInputs(draft.definition) : [];
     const readonly = portable && draft.definition.tables.some(table => !table.scan && (table.readonly || table.fields.some(f => f.readonly && !f.formula)));
-    return stack(box('card', row(heading(draft.definition.name), note(t('Preview')), box('grow'),
+    return stack(box('card', row(heading(draft.definition.name), note(t('Preview')), board && note(t('MakerBasedOn') + ' v' + board.revision), box('grow'),
       refresh ? btn(t('CancelRefresh'), () => x.ask('CancelRefresh', () => tab.cancelRefresh(s.instance), 'CancelRefreshHint'))
         : btn(t('DropDraft'), () => x.ask('DropDraft', tab.stop)),
       refresh && btn(t('EditRefresh'), () => x.ask('EditRefresh', () => tab.editRefresh(s.instance), 'EditRefreshHint'), false, 'plain'),
@@ -180,11 +206,12 @@ export function preview(React, ui, options = {}) {
     s.stale && box('flag', t('ExpiredDraft')), portable && note(t('BindHint')),
     missing.length > 0 && box('flag', t('NoInput') + missing.map(table => table.label).join(' · ')),
     readonly && box('flag', t('ReadOnly')),
+    page === 'create' && !s.stale && h(DesignReview, { t, review: job.review, views: draft.definition.views, trial: s.trial }),
     renderExecutionSummaryNode(buildExecutionSummaryModel(draft.definition), ui, t),
     h(Facts, { draft, old: board?.definition, t }), refresh && h(Differences, { x }),
-    page === 'create' && summary(t('Revise'), h(Followup, { x }), !!form.reply), log),
-    h(UsagePanel, { t, job }),
-    h(Canvas, { x, draft, data: s.trial ?? base, baseline: refresh?.base ?? job.base ?? draft.base ?? draft.data }));
+    page === 'create' && summary(t('Revise'), h(Followup, { x }), !!form.reply)),
+    h(Canvas, { x, draft, data: s.trial ?? base, baseline: refresh?.base ?? job.base ?? draft.base ?? draft.data }),
+    log, h(UsagePanel, { t, job }));
   }
   function Desk({ x }) {
     const { t, tab, s, session } = x, { board } = s;

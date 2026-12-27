@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { transientData } from '../../src/dshome/platform/studio/agent/session.mjs';
 import { preflightAgent, runAgent } from '../../src/dshome/platform/studio/agent/index.mjs';
+import { createModelBudget } from '../../src/dshome/platform/studio/engine/budget.mjs';
 import { runMaker } from '../../src/dshome/platform/studio/maker/index.mjs';
 import { createUserMessage, defineTool, withKernel, route } from '../studio-hostproof/kernel.mjs';
 
@@ -250,6 +251,74 @@ await withKernel((_, n) => n === 1
   console.log('PASS: rc.5 real AgentLoop failing tool progress carries error detail');
 });
 
+const plain = {type:'text',text:'还没有提交'};
+const correction = '请核对未通过的断言并提交。';
+const delivery = (name, execute) => ({name, description:'synthetic', parameters:{type:'object',properties:{}}, execute});
+
+// A domain refusal is an ordinary tool receipt. Neither that receipt nor
+// premature prose should conclude the turn; one accepted result should.
+for (const name of ['workbench_submit', 'workbench_ask']) {
+  await withKernel((_, n) => n === 1 ? plain : {...rpc(name), id:'try-' + n}, async ({ctx, requests, events, logs}) => {
+    let attempts = 0, done = false;
+    const budget = createModelBudget({maxMakerStepsPerHour:3});
+    const tool = delivery(name, async () => {
+      if (++attempts === 1) return {ok:false, code:'INVALID'};
+      done = true;
+      return name === 'workbench_submit' ? {ok:true, submitted:true} : {ok:true, asked:true};
+    });
+    const text = await runAgent(ctx, {...route, prompt:'make', tools:[tool], budget, getFeedback:() => done ? null : correction});
+    assert.equal(text, '');
+    assert.equal(attempts, 2);
+    assert.equal(requests.length, 3);
+    assert.equal(budget.snapshot().used.makerSteps, 3);
+    assert.equal(events.filter(({event}) => event.type === 'turn/start').length, 1);
+    const inputs = events.filter(({event}) => event.type === 'user/message').map(({event}) => event.data);
+    assert.deepEqual(inputs.map(m => m.content[0].text), ['make', correction]);
+    assert.notEqual(inputs[0].id, inputs[1].id);
+    assert.equal(requests[1].messages.at(-1).content[0].text, correction);
+    await assertRetired(ctx, events, logs);
+  });
+}
+
+for (const limit of [1, 2]) {
+  await withKernel(() => plain, async ({ctx, requests, events, logs}) => {
+    const budget = createModelBudget({maxMakerStepsPerHour:limit});
+    const reply = runAgent(ctx, {...route, prompt:'make', tools:[], budget, getFeedback:() => correction});
+    if (limit === 1) await assert.rejects(reply, {code:'AGENT_OVER_BUDGET'});
+    else assert.equal(await reply, plain.text);
+    assert.equal(requests.length, limit);
+    assert.equal(budget.snapshot().used.makerSteps, limit);
+    await assertRetired(ctx, events, logs);
+  });
+}
+
+for (const gate of ['ask', 'block']) {
+  await withKernel(() => rpc('workbench_submit'), async ({ctx, requests, events, logs}) => {
+    let invoked = false;
+    if (gate === 'ask') ctx.on('tools/pre-execute', async () => ({kind:'ask'}));
+    else ctx.on('tools/post-execute', async () => ({kind:'block', feedback:[plain]}));
+    const tool = delivery('workbench_submit', async () => { invoked = true; return {ok:true, submitted:true}; });
+    await assert.rejects(runAgent(ctx, {...route, prompt:'make', tools:[tool], getFeedback:() => null}),
+      {code:'AGENT_SCOPE', stage:'WH-A-TOOL'});
+    assert.equal(invoked, gate === 'block');
+    assert.equal(requests.length, 1);
+    await assertRetired(ctx, events, logs);
+  });
+}
+console.log('PASS: rc.5 one budgeted correction, accepted submit/ask concludes, approval and post-tool denial win');
+
+for (const ask of [true, false]) {
+  await withKernel((_, n) => n === 2 && ask ? {...rpc('workbench_ask'), arguments:'{"question":"需要哪份资料？"}'} : plain,
+    async ({ctx, requests, events, logs}) => {
+      const result = runMaker(ctx, {...route, prompt:'请调查资料后制表', maxSteps:null, timeoutMs:null});
+      if (ask) assert.deepEqual(await result, {kind:'question', question:'需要哪份资料？'});
+      else await assert.rejects(result, {code:'INCOMPLETE'});
+      assert.equal(requests.length, 2);
+      await assertRetired(ctx, events, logs);
+    });
+}
+console.log('PASS: rc.5 real Maker can ask after a missed submission, repeated prose never creates a draft');
+
 // Maker with explicit maxSteps:null and timeoutMs:null runs past the default 24
 // step / 64 tool ceilings through the real AgentLoop and delivers via submit.
 {
@@ -278,12 +347,12 @@ await withKernel((_, n) => n === 1
     if (n === 29) return [callTool('u29', 'workbench_patch', { changes: [{ op: 'replace', path: '/name', value: 'Electron无上限完成台' }] })];
     if (n === 30) return [callTool('u30', 'workbench_validate', {})];
     if (n === 31) return [callTool('u31', 'workbench_submit', {})];
-    return { type: 'text', text: '已提交预览' };
+    assert.fail('a successful submission must conclude the turn');
   }, async ({ ctx, requests, events, logs }) => {
     const result = await runMaker(ctx, { ...route, prompt: '长链路无上限制作探针', maxSteps: null, timeoutMs: null });
     assert.equal(result.kind, 'draft');
     assert.equal(result.draft.definition.name, 'Electron无上限完成台');
-    assert.equal(requests.length, 32);
+    assert.equal(requests.length, 31);
     const results = events.filter(e => e.event.type === 'tool/result' && !e.event.data.message.isError);
     assert.equal(results.length, 1 + 27 * 3 + 1 + 1 + 1, 'all 85 tool calls beyond 24-step/64-call limits executed');
     await assertRetired(ctx, events, logs);

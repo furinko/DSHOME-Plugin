@@ -47,6 +47,9 @@ function frozen(value) {
   }
   return value;
 }
+function userMessage(source, text) {
+  return frozen({ id: randomUUID(), role: 'user', source: { kind: source }, content: [{type: 'text', text}] });
+}
 
 // DSH restrictions intentionally exempt the agent's OWN registrations. That
 // includes tools other plugins add in agent/created. A scoped native root is
@@ -110,7 +113,7 @@ function installTools(registry, agent, tools, run) {
         const signal = AbortSignal.any([run.signal, exec.signal]);
         signal.throwIfAborted();
         run.progress({ type: 'tool', name, ...(run.budget ? { step: run.budget.step } : {}) });
-        let ok = false, code, detail;
+        let ok = false, code, detail, terminal = false;
         try {
           signal.throwIfAborted();
           const result = await execute(args, signal, run.budget);
@@ -128,12 +131,21 @@ function installTools(registry, agent, tools, run) {
             else if (!ok) code = 'TOOL_FAILED';
             if (!ok && typeof result?.error === 'string' && result.error) detail = result.error.slice(0, 160);
             call.text = text;
+            terminal = result?.ok === true && ((name === 'workbench_submit' && result.submitted === true)
+              || (name === 'workbench_ask' && result.asked === true));
           }
         } catch (error) {
           if (signal.aborted) throw new StudioError('AGENT_ABORTED');
           code = error?.code === 'AGENT_LIMIT' ? 'AGENT_LIMIT' : 'TOOL_FAILED';
           call.text = JSON.stringify({ ok: false, error: '工具未能完成，请检查参数与资料范围', code });
         } finally { run.progress({ type: 'result', name, ok, ...(code ? { code } : {}), ...(detail ? { error: detail } : {}), ...(run.budget ? { step: run.budget.step } : {}) }); }
+        // The SDK only honors this on success. The session observer still has
+        // to verify the committed result, including any post-tool denial.
+        if (terminal && run.getFeedback?.() === null && typeof exec.concludeTurn === 'function') {
+          signal.throwIfAborted();
+          exec.concludeTurn();
+          call.concluded = true;
+        }
         return call.text;
       },
     });
@@ -171,8 +183,9 @@ function monitor(scope, agent, catalog, run, input, route, config) {
   const { role, source, maxSteps, maxCalls, budgetKind, allowEmptyFinal, hasOutput, allowRetry } = config;
   let turn = false, step = 0, admitted = 0, user = false, system = false, header = false;
   let reply, completed = false, calls = 0, queued = false;
-  const owns = message => message?.id === input.id && message.role === 'user'
-    && message.source?.kind === source && onlyText(message, input.content[0].text);
+  let expected = input, reminder, concluded = false, normalStop = false;
+  const owns = (message, sent) => sent && message?.id === sent.id && message.role === 'user'
+    && message.source?.kind === source && onlyText(message, sent.content[0].text);
   const position = data => run.open && data.turn === 1 && data.step === step;
   function releaseAttempt() {
     if (run.attempt) {
@@ -226,7 +239,8 @@ function monitor(scope, agent, catalog, run, input, route, config) {
         run.progress({ type: 'step', ...run.budget });
         break;
       case 'user/message':
-        requireThat(run.open && step === 1 && !user && owns(data));
+        requireThat(run.open && owns(data, expected) && (step === 1 ? !user : user && expected === reminder));
+        expected = null;
         user = true;
         break;
       case 'system/message':
@@ -236,7 +250,7 @@ function monitor(scope, agent, catalog, run, input, route, config) {
       case 'request/header': {
         const schemas = data.header.tools ?? [];
         isolated(sameRoute(data.header.config, route), 'ROUTE');
-        isolated(run.open && user && system && catalog.schemasMatch(schemas), 'HEADER');
+        isolated(run.open && user && !expected && system && catalog.schemasMatch(schemas), 'HEADER');
         header = true;
         break;
       }
@@ -245,16 +259,21 @@ function monitor(scope, agent, catalog, run, input, route, config) {
       case 'agent/inbox/spliced':
         if (data.outcome === 'canceled' && data.removedCount) throw new StudioError('AGENT_ABORTED');
         if (data.inserted?.length) {
-          isolated(run.sent && !queued && !turn && data.inserted.length === 1 && owns(data.inserted[0]), 'INBOX');
+          isolated(run.sent && !queued && data.inserted.length === 1 && owns(data.inserted[0], expected)
+            && (!turn || (!run.open && expected === reminder && data.target === 'next-step')), 'INBOX');
           queued = true;
         }
         break;
       case 'assistant/message': {
         settleAttempt(data.usage);
         if (run.signal.aborted) return;
-        requireThat(position(data) && header && !reply && !data.interrupted && data.message?.role === 'assistant'
+        requireThat(position(data) && header && !expected && !reply && !data.interrupted && data.message?.role === 'assistant'
           && data.message.source?.kind === 'model' && sameRoute(data.message.source, route), 'AGENT_FAILED');
         reply = data.message.content;
+        if (run.getFeedback) {
+          const finish = data.stream?.findLast(r => r.type === 'chunk' && r.chunk.type === 'finish');
+          normalStop = !finish || finish.chunk.reason?.kind === 'stop';
+        }
         for (const block of reply) if (block.type === 'tool-call') {
           isolated(catalog.allowed.has(block.name) && nonempty(block.id) && !run.pending.has(block.id), 'TOOL');
           // Always reserve the final model step for a completed text reply.
@@ -284,6 +303,7 @@ function monitor(scope, agent, catalog, run, input, route, config) {
         const call = run.pending.get(data.message.toolCallId);
         isolated(position(data) && call?.started && typeof call.text === 'string'
           && !data.message.isError && onlyText(data.message, call.text), 'TOOL');
+        if (call.concluded) concluded = true;
         run.pending.delete(data.message.toolCallId);
         break;
       }
@@ -304,13 +324,31 @@ function monitor(scope, agent, catalog, run, input, route, config) {
     if (session !== agent.session || run.signal.aborted) return;
     try { accept(event.type, event.data); } catch (error) { run.stop(error); }
   });
+  // One correction inside the original turn. The same message must survive
+  // insertion, admission and commit, and its step uses the usual model budget.
+  if (run.getFeedback) scope.on('agent/turn-stopping', ({agent: owner, turn: number, signal}) => {
+    if (owner !== agent || signal.aborted || run.signal.aborted || concluded || reminder || !normalStop) return;
+    if ((maxSteps !== null && step + 1 >= maxSteps) || (maxCalls !== null && calls >= maxCalls)) return;
+    try {
+      isolated(turn && number === 1 && !run.open && !completed && !expected, 'TURN');
+      if (!reply?.some(b => b.type === 'text' && nonempty(b.text)) || reply.some(b => b.type === 'tool-call')) return;
+      const text = run.getFeedback();
+      if (text === null || signal.aborted || run.signal.aborted) return;
+      requireThat(nonempty(text) && text.length <= 4096, 'AGENT_INPUT');
+      reminder = userMessage(source, text);
+      expected = reminder;
+      queued = false;
+      agent.steer(reminder);
+      isolated(queued, 'INBOX');
+    } catch (error) { run.stop(error); }
+  });
   scope.on('agent/pre-step', async (proposal, next) => {
     if (proposal.agent !== agent) return next();
     try {
-      isolated(!run.signal.aborted && turn && !completed && proposal.turn === 1 && proposal.step === step + 1 && !run.open, 'STEP');
+      isolated(!run.signal.aborted && turn && !completed && !concluded && proposal.turn === 1 && proposal.step === step + 1 && !run.open, 'STEP');
       isolated(sameRoute(proposal.modelSelection, route), 'ROUTE');
       requireThat(maxSteps === null || proposal.step <= maxSteps, 'AGENT_LIMIT');
-      const check = messages => requireThat(step === 0 ? messages.length === 1 && owns(messages[0]) : messages.length === 0);
+      const check = messages => requireThat(expected ? messages.length === 1 && owns(messages[0], expected) : messages.length === 0);
       check(proposal.messages);
       if (run.modelBudget && !run.attempt) {
         run.attempt = reserveAttempt();
@@ -319,18 +357,14 @@ function monitor(scope, agent, catalog, run, input, route, config) {
       const decision = await next();
       if (decision.kind === 'reject') { releaseAttempt(); return decision; }
       isolated(Array.isArray(decision.messages), 'MESSAGES');
-      if (step === 0) check(decision.messages);
-      // After the first model step, host plugins may append their own runtime
-      // reminders to the proposed step inside next() (mobile process narration,
-      // clock notes, todo reminders…). This session is deliberately
-      // context-free and its history is already fixed by the first request, so
-      // drop every host addition: it never becomes a session user/message event
-      // and never reaches the model. A re-injected Studio input is still a
-      // violation, and the first step above remains exact.
-      else check(decision.messages.filter(message => owns(message)));
+      // Strip later host reminders, but never silently accept a duplicated or
+      // replaced Studio message. The first request remains exact.
+      const messages = step === 0 ? decision.messages :
+        decision.messages.filter(m => owns(m, input) || owns(m, reminder));
+      check(messages);
       catalog.verify('STEP-TOOLS');
       admitted = proposal.step;
-      return step === 0 || decision.messages.length === 0 ? decision : { ...decision, messages: [] };
+      return messages.length === decision.messages.length ? decision : { ...decision, messages };
     } catch (error) { releaseAttempt(); run.stop(error); return { kind: 'reject' }; }
   }, { prepend: true });
   scope.on('agent/request-error', async (payload, next) => {
@@ -354,7 +388,9 @@ function monitor(scope, agent, catalog, run, input, route, config) {
     }
   }, { prepend: true });
   return () => {
-    requireThat(completed && user && system && header && Array.isArray(reply) && !reply.some(b => b.type === 'tool-call'), 'AGENT_FAILED');
+    requireThat(completed && user && !expected && system && header && Array.isArray(reply), 'AGENT_FAILED');
+    if (concluded) return '';
+    requireThat(!reply.some(b => b.type === 'tool-call'), 'AGENT_FAILED');
     const text = reply.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('');
     if (allowEmptyFinal) {
       if (!nonempty(text)) {
@@ -398,18 +434,19 @@ export async function preflightAgent(ctx, { provider, model, signal, tools, time
 // belong to runTaskAgent and are rejected here rather than silently accepted.
 const MAKER_RUN_OPTIONS = new Set([
   'prompt', 'provider', 'model', 'signal', 'tools', 'onProgress', 'onUsage',
-  'budget', 'timeoutMs', 'maxSteps',
+  'budget', 'timeoutMs', 'maxSteps', 'getFeedback',
 ]);
-/** One independent, non-resumable DSH AgentLoop turn. Returns only final text. */
+/** One non-resumable DSH AgentLoop turn. A concluded maker tool needs no final text. */
 export async function runAgent(ctx, options) {
   requireThat(options && typeof options === 'object' && !Array.isArray(options)
-    && Object.keys(options).every(key => MAKER_RUN_OPTIONS.has(key)), 'AGENT_INPUT');
+    && Object.keys(options).every(key => MAKER_RUN_OPTIONS.has(key))
+    && (options.getFeedback === undefined || typeof options.getFeedback === 'function'), 'AGENT_INPUT');
   return isolatedAgent(ctx, options, false);
 }
 
 /** Task variant of the same isolated adapter. No Host wiring lives here. */
 export async function runTaskAgent(ctx, options) {
-  requireThat(nonempty(options?.role), 'AGENT_INPUT');
+  requireThat(nonempty(options?.role) && options.getFeedback === undefined, 'AGENT_INPUT');
   requireThat(options.budgetKind === undefined || options.budgetKind === 'task', 'AGENT_INPUT');
   requireThat(options.timeoutMs === undefined || options.timeoutMs === null || (Number.isInteger(options.timeoutMs) && options.timeoutMs > 0 && options.timeoutMs <= TASK_RUN_HARD.timeoutMs), 'AGENT_INPUT');
   requireThat(options.allowRetry === undefined || options.allowRetry === false, 'AGENT_INPUT');
@@ -427,7 +464,7 @@ export async function runTaskAgent(ctx, options) {
   }, false);
 }
 
-async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onProgress, onUsage, budget, timeoutMs = 300000, maxSteps,
+async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onProgress, onUsage, budget, timeoutMs = 300000, maxSteps, getFeedback,
   role = ROLE, title = TITLE, source = SOURCE, budgetKind = 'maker', maxCalls, allowEmptyFinal = false, hasOutput, allowRetry = true }, probe) {
   const stepLimit = maxSteps === undefined ? MAX_STEPS : maxSteps, callLimit = maxCalls === undefined ? (stepLimit === null ? null : MAX_CALLS) : maxCalls;
   requireThat((probe || nonempty(prompt)) && nonempty(provider) && nonempty(model) && Array.isArray(tools)
@@ -442,14 +479,13 @@ async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onPr
     && (probe || !allowEmptyFinal || typeof hasOutput === 'function'), 'AGENT_INPUT');
   if (signal?.aborted) throw new StudioError('AGENT_ABORTED');
   const route = { provider, model };
-  const input = Object.freeze({ id: randomUUID(), role: 'user', source: Object.freeze({ kind: source }),
-    content: Object.freeze([Object.freeze({ type: 'text', text: prompt })]) });
+  const input = userMessage(source, prompt);
   const control = new AbortController();
   let handle, expected, catalog, finish, answer, failure, local, committed = false;
   let point = 'SERVICE';
   const run = {
     signal: control.signal, sent: false, open: false, pending: new Map(),
-    modelBudget: budget, attempt: undefined, budgetKind,
+    modelBudget: budget, attempt: undefined, budgetKind, getFeedback,
     progress(event) { try { Promise.resolve(onProgress?.(event)).catch(() => {}); } catch { /* observer only */ } },
     usage(event) { try { Promise.resolve(onUsage?.(event)).catch(() => {}); } catch { /* observer only */ } },
     stop(error) {

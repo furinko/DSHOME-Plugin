@@ -1,0 +1,93 @@
+{
+  "format": "whale-app",
+  "version": 3,
+  "definition": {
+    "version": 3,
+    "name": "活动名单清洗",
+    "tables": [
+      {
+        "key": "batches",
+        "label": "已存批次",
+        "primary": "title",
+        "fields": [
+          {
+            "key": "title",
+            "label": "批次名",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "output",
+            "label": "逐行编号",
+            "type": "longtext",
+            "required": true
+          },
+          {
+            "key": "kept",
+            "label": "保留编号",
+            "type": "number",
+            "min": 1,
+            "precision": 0,
+            "required": true
+          },
+          {
+            "key": "removed",
+            "label": "剔除重复",
+            "type": "number",
+            "min": 0,
+            "precision": 0,
+            "required": true
+          }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "key": "clean",
+        "title": "粘贴清洗",
+        "table": "batches",
+        "kind": "extension",
+        "extension": "tool",
+        "config": {
+          "initial": {
+            "raw": "",
+            "title": "",
+            "duplicatesOnly": false
+          },
+          "accent": "#087B72",
+          "program": "const source = state.raw ?? \"\";\nconst title = (state.title ?? \"\").trim();\nconst input = {type:\"textarea\",key:\"raw\",label:\"原始编号 · 每行一个\",rows:6,placeholder:\"粘贴后自动清洗，每批最多 2,500 行、16,384 字符\"};\nconst clear = {type:\"button\",key:\"clear\",label:\"清空输入\",disabled:!source && !state.title && !state.duplicatesOnly,set:{raw:\"\",title:\"\",duplicatesOnly:false}};\n// 极密的换行先分段检查，防止超长粘贴触及单数组限制。\nconst overflow = source.length >= 8192 && range(3).some(i => lines(source.slice(i*6000,(i+1)*6000)).length > 2500);\nconst entries = overflow ? [] : lines(source);\nif (overflow || entries.length > 2500) return [\n input,\n {type:\"note\",key:\"limit\",value:\"本次超过 2,500 行。请分批粘贴，重复条数按各批分别统计。\",tone:\"warning\"},\n clear\n];\nconst valid = entries.map(x => x.trim().toUpperCase()).filter(x => x != \"\");\nconst ids = unique(valid);\nconst removed = valid.length - ids.length;\nconst review = state.duplicatesOnly;\nconst shown = !review ? ids : removed == 0 ? [] : valid.groupBy(x => x).filter(g => g.items.length > 1).map(g => g.key);\nconst result = ids.join(\"\\n\");\nconst taken = rows.some(r => r.title == title);\nconst ready = ids.length > 0 && title != \"\" && !taken;\nconst hint = taken ? \"批次名已存在，请换一个名称。原批次将保留。\" : ids.length == 0 ? (source == \"\" ? \"请先粘贴编号，空白行不会计入重复。\" : \"只有空白内容，无法保存。请粘贴至少一个编号。\") : title == \"\" ? \"需要留存时再填写批次名。\" : \"将保存清洗后的编号和统计。\";\nreturn [\n input,\n {type:\"row\",children:[\n  {type:\"metric\",key:\"valid\",label:\"非空行\",value:valid.length,tone:\"muted\"},\n  {type:\"metric\",key:\"kept\",label:\"保留编号\",value:ids.length,tone:\"accent\"},\n  {type:\"metric\",key:\"removed\",label:\"剔除重复\",value:removed,tone:\"positive\"}\n ]},\n {type:\"toggle\",key:\"duplicatesOnly\",label:\"只显示重复过的编号\"},\n ...(review && ids.length > 0 ? [{type:\"note\",key:\"reviewHint\",tone:\"muted\",value:removed == 0 ? \"本批没有重复编号。关闭开关可查看完整名单。\" : \"每个重复编号只列一次。统计和保存仍按完整名单计算。\"}] : []),\n {type:\"output\",key:\"result\",label:(review ? \"重复编号 · \" : \"清洗结果 · \") + shown.length + \" 个　点击全选，Ctrl+C 复制\",value:review ? shown.join(\"\\n\") : result,rows:7},\n ...(ids.length == 0 ? [{type:\"note\",value:\"去掉首尾空白、转成大写，按首次出现顺序保留编号。\",tone:\"muted\"}] : []),\n {type:\"input\",key:\"title\",label:\"批次名\",placeholder:\"例如  春季活动 · 第一批\"},\n {type:\"note\",key:\"hint\",value:hint,tone:taken || (source != \"\" && ids.length == 0) ? \"warning\" : \"muted\"},\n {type:\"row\",children:[\n  {type:\"button\",key:\"save\",label:\"保存完整名单\",tone:\"accent\",disabled:!ready,...(ready ? {add:{title:title,output:result,kept:ids.length,removed:removed},set:{title:\"\"}} : {set:{title:state.title ?? \"\"}})},\n  clear\n ]}\n];"
+        }
+      },
+      {
+        "key": "archive",
+        "title": "历史批次",
+        "table": "batches",
+        "kind": "extension",
+        "extension": "tool",
+        "config": {
+          "accent": "#345E89",
+          "program": "if (rows.length == 0) return [{type:\"note\",key:\"empty\",value:\"保存首个批次后，可在这里选取并复制历史名单。\",tone:\"muted\"}];\nconst chosen = rows.find(r => r.title == state.batch) ?? rows[rows.length - 1];\nreturn [\n {type:\"select\",key:\"batch\",label:\"按批次查找\",options:rows.map((r,i)=>rows[rows.length - 1 - i].title)},\n {type:\"heading\",key:\"selected\",value:chosen.title},\n {type:\"row\",children:[\n  {type:\"metric\",key:\"kept\",label:\"保留编号\",value:chosen.kept,tone:\"accent\"},\n  {type:\"metric\",key:\"removed\",label:\"剔除重复\",value:chosen.removed}\n ]},\n {type:\"output\",key:\"result\",label:\"已存结果 · 点击全选，Ctrl+C 复制\",value:chosen.output,rows:12}\n];"
+        }
+      }
+    ],
+    "layout": {
+      "columns": 12,
+      "items": [
+        {
+          "view": "clean",
+          "span": 8
+        },
+        {
+          "view": "archive",
+          "span": 4
+        }
+      ]
+    },
+    "extensions": [
+      {
+        "key": "tool",
+        "version": 1
+      }
+    ]
+  }
+}

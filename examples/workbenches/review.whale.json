@@ -1,0 +1,139 @@
+{
+  "format": "whale-app",
+  "version": 3,
+  "definition": {
+    "version": 3,
+    "name": "审稿看板",
+    "tables": [
+      {
+        "key": "papers",
+        "label": "稿件",
+        "fields": [
+          {
+            "key": "title",
+            "label": "稿名",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "author",
+            "label": "作者",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "status",
+            "label": "审稿状态",
+            "type": "enum",
+            "required": true,
+            "options": [
+              "待审",
+              "退修",
+              "通过"
+            ],
+            "default": "待审",
+            "transitions": [
+              [
+                "待审",
+                "退修"
+              ],
+              [
+                "待审",
+                "通过"
+              ],
+              [
+                "退修",
+                "待审"
+              ]
+            ]
+          }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "key": "queue",
+        "kind": "board",
+        "title": "本轮审稿 · 选中稿件后操作，通过即锁定状态",
+        "table": "papers",
+        "group": "status",
+        "labelField": "title",
+        "fields": [
+          "title",
+          "author",
+          "status"
+        ],
+        "actions": [
+          "returnForRevision",
+          "approve",
+          "resubmit"
+        ]
+      },
+      {
+        "key": "entry",
+        "kind": "form",
+        "title": "稿件登记 · 新稿自动待审",
+        "table": "papers",
+        "fields": [
+          "title",
+          "author"
+        ],
+        "labelField": "title"
+      }
+    ],
+    "actions": [
+      {
+        "key": "returnForRevision",
+        "label": "退修",
+        "table": "papers",
+        "when": "status == \"待审\"",
+        "effects": [
+          {
+            "type": "transition",
+            "field": "status",
+            "formula": "\"退修\""
+          }
+        ]
+      },
+      {
+        "key": "approve",
+        "label": "通过并锁定",
+        "table": "papers",
+        "when": "status == \"待审\"",
+        "effects": [
+          {
+            "type": "transition",
+            "field": "status",
+            "formula": "\"通过\""
+          }
+        ]
+      },
+      {
+        "key": "resubmit",
+        "label": "重新送审",
+        "table": "papers",
+        "when": "status == \"退修\"",
+        "effects": [
+          {
+            "type": "transition",
+            "field": "status",
+            "formula": "\"待审\""
+          }
+        ]
+      }
+    ],
+    "layout": {
+      "columns": 12,
+      "items": [
+        {
+          "view": "queue",
+          "span": 9
+        },
+        {
+          "view": "entry",
+          "span": 3
+        }
+      ]
+    }
+  }
+}

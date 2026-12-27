@@ -4,6 +4,8 @@
 
 `run` 成功时返回下述原值，失败抛出带 `code`、`publicMessage` 和 `message` 的错误。错误码沿用 `host/CONTRACT.md`。`wasPublished(board)` 仅对本次真正发布的新修订返回 `true`。回执、历史查询和幂等重放均返回 `false`。标记存放在进程内的 `WeakSet` 中。
 
+本地版本可选 `rehearsals`，共至多 16 个合成场景、128 KiB。用例与业务行、来源基线和运行授权分开保存。修订与恢复按版本携带，旧工作台可以没有该字段。具体格式见[制作契约](../maker/CONTRACT.md)。
+
 - `{action:'list'}` 返回包含归档台的 `Summary[]`。`{action:'get',id,revision?}` 返回 `Board`。`{action:'history',id}` 按修订号倒序返回 `Summary[]`。Host 将列表和历史包装为 `{boards}`。
 - `{action:'receipt',requestId}` 命中有效修订时返回当时的 `Board`，未知时返回 `null`，Host 将两者包装为 `{board}`。命中删除墓碑时直接返回 `{board:null,purged:{id,revision,updatedAt},cleanup:'pending'|'done'}`。读取回执不触发清理，也不返回已删工作台的名称、项目、定义、数据或绑定。
 - Host 核对提案或助手确认卡时可在 `receipt` 中附上完整原命令 `command`。命中后须同时匹配请求号和规范化命令摘要，字段顺序无关。目标、版本或操作不符均返回 `STALE`。未命中仍返回 `null`。客户端 RPC 无此字段。

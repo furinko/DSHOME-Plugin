@@ -1,3 +1,5 @@
+import { defaultCanvas } from '../canvas/index.mjs';
+
 // Structural edits are immutable and lossless outside the explicitly edited property.
 // Keys never follow display names: references in formulas, data and source maps remain stable.
 export const language = locale => /^en\b/i.test(locale) ? (_, en) => en : zh => zh;
@@ -71,7 +73,7 @@ export function addView(def, table) {
 export function removeView(def, index) {
   const next = { ...def, views: without(def.views, index) };
   if (def.layout) next.layout = { ...def.layout, items: def.layout.items.filter(item => item.view !== def.views[index].key) };
-  return next;
+  return syncViewExtensions(next);
 }
 export function removeAction(def, index) {
   const key = def.actions[index].key;
@@ -90,26 +92,37 @@ export function layoutOf(def) {
 export function resize(layout, columns) {
   return { ...layout, columns, items: layout.items.map(item => ({ ...item, span: Math.min(item.span, columns) })) };
 }
-export function viewKind(view, kind, table, canvas) {
+function defaultTool(t) {
+  return {
+    initial: { size: 10 },
+    program: `const total = state.total ?? rows.length;
+return [
+  { type: "number", key: "total", label: "${t('数量', 'Quantity')}", min: 0, step: 1, placeholder: "${t('留空按当前行数', 'Blank uses row count')}" },
+  { type: "number", key: "size", label: "${t('每批数量', 'Batch size')}", min: 1, step: 1 },
+  { type: "metric", key: "batches", label: "${t('所需批次', 'Batches needed')}", value: state.size ? Math.ceil(total / state.size) : null }
+];`,
+  };
+}
+const viewExtensions = ['canvas', 'tool'];
+export function viewKind(view, kind, table, t = language('zh')) {
   const base = patch(view, { kind, x: undefined, series: undefined, group: undefined, config: undefined, extension: undefined });
   if (kind === 'chart') {
     const numeric = table.fields.filter(f => f.type === 'number');
     base.x = table.fields[0].key;
     base.series = [{ field: (numeric.find(f => f.key !== base.x) ?? numeric[0])?.key ?? '' }];
   } else if (kind === 'board') base.group = table.fields.find(f => f.type === 'enum')?.key ?? '';
-  else if (kind === 'extension') {
-    base.extension = 'canvas';
-    base.config = canvas(table);
+  else if (viewExtensions.includes(kind)) {
+    base.kind = 'extension';
+    base.extension = kind;
+    base.config = kind === 'canvas' ? defaultCanvas(table) : view.extension === 'tool' ? view.config : defaultTool(t);
   }
   return base;
 }
-// Canvas is a built-in extension; leave all other declarations untouched.
-export function syncCanvas(def) {
-  const used = def.views.some(view => view.extension === 'canvas');
-  const present = find(def.extensions, 'canvas');
-  if (used && !present) return { ...def, extensions: [...(def.extensions ?? []), { key: 'canvas', version: 1 }] };
-  if (!used && present) return patch(def, { extensions: optional(def.extensions.filter(item => item.key !== 'canvas')) });
-  return def;
+export function syncViewExtensions(def) {
+  const used = new Set(def.views.map(view => view.extension));
+  const extensions = (def.extensions ?? []).filter(({ key }) => !viewExtensions.includes(key) || used.has(key));
+  for (const key of viewExtensions) if (used.has(key) && !find(extensions, key)) extensions.push({ key, version: 1 });
+  return patch(def, { extensions: optional(extensions) });
 }
 export function relationFormula({ op, table, target, field, local }) {
   const value = `${table}.${field}`;

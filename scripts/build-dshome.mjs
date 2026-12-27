@@ -15,6 +15,7 @@ const protocol = '@deepseek-ai/dsh-typert-protocol';
 const locate = specifier => fileURLToPath(import.meta.resolve(specifier));
 const remoteInfo = locate(`${protocol}/remote-info`);
 const zod = dirname(locate('zod/package.json'));
+const acorn = locate('acorn');
 const read = path => readFile(path, 'utf8');
 const inside = (base, target) => {
   const path = relative(base, target);
@@ -45,7 +46,7 @@ async function bundle(source, face, pluginVersion) {
   const ownEntry = `src/dshome/entry/${face}.mjs`;
   for (const input of inputs) {
     const path = resolve(source, input);
-    if (path === remoteInfo || inside(zod, path)) continue;
+    if (path === remoteInfo || path === acorn || inside(zod, path)) continue;
     const local = relative(source, path).replaceAll('\\', '/');
     if (local === ownEntry) continue;
     const studio = local.match(/^src\/dshome\/platform\/studio\/([a-z]+)\/([a-z0-9-]+)\.mjs$/);
@@ -129,6 +130,7 @@ export async function assemble(source = repo) {
     'locale/zh.json': await asset('locale/zh.json'),
     'README.md': await read(join(repo, 'docs/DSHOME-C.md')),
     LICENSE: await read(join(repo, 'LICENSE')) + '\nZod\n' + await read(join(zod, 'LICENSE'))
+      + '\nAcorn\n' + await read(join(dirname(locate('acorn/package.json')), 'LICENSE'))
       + `\n${protocol}/remote-info\n` + await read(join(dirname(locate(`${protocol}/package.json`)), 'LICENSE'))
       + '\n' + await asset('NOTICE'),
   };

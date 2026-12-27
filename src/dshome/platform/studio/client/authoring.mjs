@@ -72,11 +72,14 @@ export function authoring(React, ui) {
         row(btn(t('ModifyScope'), () => tab.set({ checking: false, issue: null })), box('grow'),
           btn(t('Consent'), () => submit(x), !!s.busy, 'primary'))));
     }
-    return box('form', box('hero', note(t('Builder')), heading(t(s.board ? 'Modify' : 'Prompt')),
+    return box('form', box('hero',
+      row(h('strong', { className: 'wsc-maker-tag' }, t('Builder')), s.board && note(caption(s.board))),
+      heading(t(s.board ? 'Modify' : 'Prompt')),
+      note(t(s.board ? 'MakerRevision' : 'MakerBrief')),
       area(form.prompt, prompt => tab.amend({ prompt, ...(!form.explicitRoot && { root: suggestFolder(prompt) }) }), {
-        'aria-label': t('Prompt'), rows: 5, maxLength: 4000, placeholder: t(s.board ? 'AmendHint' : 'Hint'), 'data-whale-focus': 'studio-request',
+        'aria-label': t(s.board ? 'Modify' : 'Prompt'), rows: 5, maxLength: 4000, placeholder: t(s.board ? 'AmendHint' : 'Hint'), 'data-whale-focus': 'studio-request',
       }), s.lastFailure && ui.summary(t('PreviousRun'), ui.failedRun(t, s.lastFailure, true)),
-      folder(x, false), note(t('PathHint')), box('grid', project(x), field(t('Model'),
+      stack(folder(x, false), note(t('PathHint'))), box('grid', !s.board && project(x), field(t('Model'),
         !choices ? progress(t('Models')) : select(index, [[-1, t('Choose')], ...choices.map((m, i) => [i, `${m.name || m.model} · ${m.provider}`])],
           value => tab.amend({ model: choices[Number(value)] || null }, false)))),
       choices && !choices.length && note(issue || t('NoModel')),

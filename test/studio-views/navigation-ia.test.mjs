@@ -22,6 +22,26 @@ function makeBigDef() {
   return { version: 3, name: '多视图通用台', tables, views };
 }
 
+test('同表筛选与增删各保留一个入口，折叠后由仍可见的视图接替',t=>{
+  const def=makeBigDef(), rt=createRuntime();
+  def.views=[def.views[0],{...def.views[1],kind:'form'}];
+  const data={a:[{_id:'a',id:'A'},{_id:'b',id:'B'}]};
+  t.after(()=>rt.unmount());
+  rt.mount(rt.h(createStudioViews(rt.React),{definition:def,data,onAction(){}}));
+  const toggle=key=>{rt.click(rt.find(n=>n.props?.['data-view-collapse']===key));rt.flush();};
+  const check=title=>{
+    const search=rt.all(n=>n.props?.type==='search');
+    assert.equal(search.length,1);
+    assert.equal(search[0].props['aria-label'],'筛选 '+title);
+    for (const label of ['＋ 新增','删除选中项']) {
+      assert.equal(rt.all(n=>n.type==='button' && rt.textOf(n)===label).length,1,label);
+    }
+  };
+  check(def.views[0].title);
+  toggle('a_v0');check(def.views[1].title);
+  toggle('a_v0');toggle('a_v1');check(def.views[0].title);
+});
+
 test('pure table grouping orders groups by first appearance and defaults large boards to first group only above threshold', () => {
   const def = validateDefinition(makeBigDef());
   const cards = def.views.map(view => ({ view, span: 2 }));
@@ -138,7 +158,7 @@ test('Maker assignment carries generic information-architecture constraints with
       return 'done';
     },
   });
-  assert.ok(prompt.includes('视图与布局信息架构（通用约束）'));
-  assert.ok(prompt.includes('8–20 个') && prompt.includes('playbook') && prompt.includes('驾驶舱'));
+  assert.ok(prompt.includes('交互方案') && prompt.includes('workbench_design') && prompt.includes('workbench_test'));
+  assert.ok(!prompt.includes('8–20 个') && prompt.includes('playbook') && prompt.includes('tool@1'));
   assert.equal(ENGINE_GUIDE.indexOf('canvas') < 4000, true, 'ENGINE_GUIDE frozen guide keeps canvas within default 4000-char inspect window');
 });

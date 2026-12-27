@@ -1,4 +1,5 @@
 export const css = `
+.wse pre.wse-code{margin:0;max-height:16rem;overflow:auto;white-space:pre-wrap}
 .wse{container-type:inline-size;display:grid;gap:12px;align-content:start;min-width:0;line-height:1.5;overflow-wrap:anywhere;color:var(--whc-ink,var(--dsw-alias-label-primary));--line:var(--whc-line,var(--dsw-alias-border-l1));--paper:var(--whc-card,var(--dsw-alias-bg-layer-1));--accent:var(--whc-blue,var(--dsw-alias-brand-primary));--soft:color-mix(in srgb,var(--accent) 9%,var(--paper))}
 .wse *{min-width:0;box-sizing:border-box}.wse fieldset{padding:0;margin:0;border:0}.wse .wse-stack{display:grid;gap:12px}.wse .wse-box{display:grid;gap:10px;border:1px solid var(--line);background:var(--paper);padding:12px;border-radius:14px}
 .wse .wse-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.wse .wse-row>label:not(.wse-check){flex:1 1 142px}.wse label{display:grid;gap:4px;font-size:13px}.wse .wse-check{display:inline-flex;align-items:center;cursor:pointer;gap:5px}.wse .wse-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:9px}

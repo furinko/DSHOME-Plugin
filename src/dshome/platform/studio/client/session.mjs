@@ -542,7 +542,7 @@ export function createStudioSession(api, { pollMs = 950, renewMs = 25000, newId 
           // collapse across intervening operations (including transitions).
           const replace = action.type === 'edit' && last?.type === 'edit' &&
             ['table', 'id', 'field'].every(k => action[k] === last[k]);
-          const changes = [...(replace ? s.changes.slice(0, -1) : s.changes), action];
+          const changes = (replace ? s.changes.slice(0, -1) : s.changes).concat(action);
           if (changes.length > 512) throw Error('请先保存已有修改再继续（512 条）。Save current changes before continuing.');
           set({ data: next.data, changes, notice: '' });
         }

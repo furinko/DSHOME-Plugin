@@ -361,3 +361,26 @@ test('maker runAgent rejects task-only override options instead of silently acce
   const ok=host();
   assert.equal(await runAgent(ok.ctx,{...route,prompt:'create',tools:[],maxSteps:2}),'onetwo');
 });
+
+test('the optional feedback hook is maker-only and must be callable', async () => {
+  const h = host();
+  await assert.rejects(h.run({getFeedback:'retry'}), {code:'AGENT_INPUT'});
+  await assert.rejects(h.runTask({getFeedback:() => 'retry'}), {code:'AGENT_INPUT'});
+  assert.equal(h.state.data, undefined);
+});
+
+test('maker never steers a truncated reply or spends the reserved final text step', async () => {
+  for (const kind of ['max-tokens','stop']) {
+    let reads = 0;
+    const h = host({drive({state, agent, reply, emit, request}) {
+      emit('assistant/message', {...reply, stream:[{type:'chunk', chunk:{type:'finish', reason:{kind}}}]});
+      emit('step/end', reply);
+      state.hooks['agent/turn-stopping']({agent, turn:1, signal:request.signal});
+      emit('turn/end', kind === 'stop' ? done : {turn:1, reason:{kind}});
+    }});
+    const response = h.run({maxSteps:kind === 'stop' ? 2 : null, getFeedback:() => { reads++; return 'retry'; }});
+    if (kind === 'stop') assert.equal(await response, 'onetwo');
+    else await assert.rejects(response, {code:'AGENT_FAILED'});
+    assert.equal(reads, 0);
+  }
+});

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createController } from '../../src/dshome/platform/studio/host/controller.mjs';
 import { prepareRevision } from '../../src/dshome/platform/studio/store/index.mjs';
 import { evaluate } from '../../src/dshome/platform/studio/engine/index.mjs';
+import { runMaker } from '../../src/dshome/platform/studio/maker/index.mjs';
 
 const def = { version: 3, name: '通用台', tables: [{ key: 't1', label: '表一', primary: 'k', fields: [{ key: 'k', label: '键', type: 'text' }] }], views: [{ key: 'v1', title: '表一', kind: 'table', table: 't1' }] };
 const board = { definition: def, data: { t1: [] }, base: { t1: [] }, id: 'board-1', name: '通用台', revision: 1, bindings: {}, evidence: [], assumptions: [], warnings: [], checks: [] };
@@ -13,7 +14,7 @@ async function untilTerminal(host, jobId, peer, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const s = await host.run({ action: 'poll', jobId }, undefined, peer, () => true);
-    if (['failed', 'stopped', 'ready'].includes(s.status)) return s;
+    if (['failed', 'stopped', 'ready', 'question'].includes(s.status)) return s;
     await new Promise(r => setTimeout(r, 15));
   }
   throw new Error('timeout waiting for terminal job');
@@ -122,6 +123,56 @@ test('custom taskTimeout override is passed uniformly to maker timeoutMs', async
   const h = harness(t, async opts => { seen.push(opts.timeoutMs); return { kind: 'draft', draft }; }, { taskTimeout: 45_000 });
   await h.call(startBase);
   assert.equal(seen[0], 45_000);
+});
+
+test('提问补充和中断续改共用工作快照，失败场景必须修正并重跑，下一次修订独立设计', async t => {
+  const definition = structuredClone(def);
+  definition.tables[0].fields.push({key:'x',label:'输入',type:'number'},
+    {key:'y',label:'输出',type:'number',formula:'x*3'});
+  const plan = {goal:'求两倍',approach:'录入后自动计算',cases:['核对产出']};
+  const trial = {name:'核对产出',steps:[{view:'v1',action:{type:'add',table:'t1',id:'a',values:{k:'a',x:7}}}],
+    expect:[{table:'t1',field:'y',value:14}]};
+  let turn = 0;
+  const h = harness(t, opts => runMaker({}, {...opts,async runAgent(_, {tools}) {
+    const call = (key,args={})=>tools.find(x=>x.name==='workbench_'+key).execute(args);
+    if (++turn === 1) {
+      await call('design',plan);
+      await call('define',{definition});
+      await call('test',trial);
+      await call('ask',{question:'需要保留小数吗？'});
+    } else if (turn === 2) {
+      const inspected = await call('inspect',{part:'cases'});
+      if (inspected.state.defined && inspected.state.pendingCases.includes(trial.name)) {
+        await call('patch',{changes:[{op:'replace',path:'/name',value:'等待修复'}]});
+      }
+      throw new Error('interrupted');
+    } else if (turn === 3) {
+      if (JSON.parse((await call('inspect',{part:'definition'})).text)?.name !== '等待修复') return;
+      const bad = await call('submit',{validate:true});
+      if (bad.ok || !bad.error.includes('预期不符')) return;
+      await call('patch',{changes:[{op:'replace',path:'/tables/0/fields/2/formula',value:'x*2'}]});
+      await call('submit',{validate:true});
+    } else {
+      await call('design',{...plan,goal:'复核小数'});
+      await call('submit',{validate:true});
+    }
+  }}));
+  const wait = ({jobId})=>untilTerminal(h.host,jobId,h.peer.signal);
+  const revise = ({jobId,revision},prompt)=>h.call({action:'revise',jobId,revision,prompt}).then(wait);
+  const question = await wait(await h.call(startBase));
+  assert.equal(question.status,'question');
+  assert.doesNotMatch(JSON.stringify(question),/x\*3|核对产出/);
+  const failed = await revise(question,'保留');
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.hasWorkDraft,true);
+  const ready = await wait(await h.call({...startBase,retryOf:failed.jobId}));
+  assert.equal(ready.status,'ready',ready.error);
+  assert.equal(ready.review.repairs,1);
+  assert.deepEqual(ready.draft.rehearsals,[trial]);
+  assert.deepEqual(ready.draft.data,{});
+  const reviewed = await revise(ready,'再检查一次');
+  assert.equal(reviewed.review.goal,'复核小数');
+  assert.equal(reviewed.review.repairs,0);
 });
 
 test('AGENT_TIMEOUT mapped by host yields consistent timeout message even when agent timer wins', async t => {

@@ -6,7 +6,7 @@ import { validateDefinition } from '../engine/index.mjs';
 export function missingInputs(definition) {
   const covered = new Set();
   for (const v of definition.views) {
-    if (!v.link && !v.visibleWhen && ['table','form','detail','board','list','text','controls'].includes(v.kind)) {
+    if (!v.link && !v.visibleWhen && (v.extension === 'tool' || ['table','form','detail','board','list','text','controls'].includes(v.kind))) {
       covered.add(v.table);
     }
   }

@@ -26,6 +26,7 @@ export function inputValue(field, raw, t = translate('zh')) {
 export function isWritable(table, field) {
   return !(table.scan || table.readonly || field.readonly || field.formula);
 }
+export const freshRowId = () => 'r_' + Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
 export function mutableRows(table) {
   return !table.scan && !table.readonly && !table.fields.some(f => !f.formula && f.readonly);
 }
@@ -41,18 +42,24 @@ export function route(view, action, readOnly) {
   return ['select','filter'].includes(action.type) || !readOnly && ['edit','transition','add','remove'].includes(action.type);
 }
 
-// A tab can outlive its mounted React panel. Cache only one uncommitted draft,
-// keyed by the caller's tab object *and* immutable board instance, never by row ID alone.
-const drafts = new WeakMap();
+// A tab can outlive its mounted panel. Input belongs to that tab and
+// immutable board instance only, never to a row ID or a portable definition.
+const sessions = new WeakMap();
+function session(owner,instance) {
+  const previous = sessions.get(owner);
+  if (previous && previous.instance===instance) return previous;
+  const next = {instance, draft:null, tools:new Map()};
+  if (owner && instance!=null) sessions.set(owner,next);
+  return next;
+}
+export const tabTools = (owner,instance)=>session(owner,instance).tools;
 export function tabDraft(owner, instance) {
-  if (!owner || instance == null) return null;
-  const stored = drafts.get(owner);
-  return stored?.instance === instance ? stored.draft : null;
+  const stored = sessions.get(owner);
+  if (!stored) return null;
+  return stored.instance===instance ? stored.draft : null;
 }
 export function storeDraft(owner, instance, draft) {
-  if (!owner || instance == null) return;
-  if (draft) drafts.set(owner,{instance,draft});
-  else drafts.delete(owner);
+  session(owner,instance).draft = draft;
 }
 export function draftAllows(draft,action,view) {
   if (!draft) return true;
@@ -147,7 +154,8 @@ export function arrange(definition) {
   return views.map(view => ({view,span:['chart','board','table','extension','text'].includes(view.kind) || views.length === 1 ? 2 : 1}));
 }
 export function recordName(v,table,row) {
-  return String(row[v.labelField || table.primary || table.fields.find(f => f.type === 'text')?.key] ?? row._id);
+  const label = v.labelField || table.primary || table.scan?.field || table.fields.find(f=>f.type==='text')?.key;
+  return String(row[label] ?? (table.singleton ? table.label : row._id));
 }
 export function labelOf(field,units) {
   const u = units?.[field.key] ?? field.unit;

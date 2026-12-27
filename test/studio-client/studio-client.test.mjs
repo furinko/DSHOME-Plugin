@@ -204,10 +204,10 @@ test('poll can be retried; stop failure keeps a stable handle and prevents confi
   failed = false; await tab.stop(); assert.equal(tab.read().job, null);
   assert.deepEqual(calls.map(r => r.action), ['start', 'poll', 'stop', 'stop']);
 });
-test('both locales disclose the submission deadline, preview risk and failure log lifetime', () => {
+test('both locales disclose the host maker limits, preview risk and failure log lifetime', () => {
   const zh = translator({}, 'zh'), en = translator({}, 'en');
-  assert.match(zh('Budget'), /24 步.*64 次工具调用.*第 23 步提交/);
-  assert.match(en('Budget'), /24 steps.*64 tool calls.*submit.*by step 23/);
+  assert.match(zh('Budget'), /不设固定步数和工具调用次数上限.*宿主额度.*随时停止/);
+  assert.match(en('Budget'), /no fixed step or tool-call limit.*Host quotas.*stop at any time/);
   assert.match(zh('ReviseRisk'), /先确认创建或应用修改.*交给助手修改.*失败.*无法恢复.*已保存的工作台不受影响/);
   assert.match(en('ReviseRisk'), /create.*apply.*Revise with the assistant.*fails.*unrecoverable.*saved workbenches are unaffected/);
   assert.match(zh('RecordScope'), /当前标签.*关闭标签.*开始下一次制作.*清除/);
@@ -218,7 +218,8 @@ test('budget exhaustion is distinct from a step sequence error in both languages
     const t = translator({}, lang);
     const limit = failureReason(t, `Agent：${AGENT_STAGES['WH-A-LIMIT']}。 [WH-A-LIMIT]`);
     const step = failureReason(t, 'Agent：制作步骤不符。 [WH-A-STEP]');
-    assert.match(t('Budget'), /24/); assert.match(limit, /24/); assert.match(limit, /64/);
+    assert.doesNotMatch(t('Budget'), /24|64/);
+    assert.match(limit, /24/); assert.match(limit, /64/);
     assert.match(limit, /WH-A-LIMIT/); assert.match(step, /WH-A-STEP/);
     assert.doesNotMatch(step, /24|64|WH-A-LIMIT/);
     assert.equal(failureReason(t, 'other'), 'other');

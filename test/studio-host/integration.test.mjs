@@ -213,9 +213,13 @@ test('scripted maker uses real tools and only synthetic files: citation, source 
     }
     const sheet = await invoke('data_inspect',{path:'rows.csv'});
     const rule = await invoke('project_read',{path:'logic.txt'});
+    await invoke('workbench_design',{goal:'按规则复算净收益',approach:'对照订单单价与净收益列',cases:['首笔']});
     await invoke('workbench_define',{definition});
     await invoke('data_bind',{table:'orders',receipt:sheet.receipt,fields:{sku:'sku',price:'price'}});
     await invoke('data_cite',{table:'orders',field:'net',receipt:rule.receipt,line:1});
+    await invoke('workbench_test',{name:'首笔',
+      steps:[{view:'grid',action:{type:'add',table:'orders',id:'p',values:{sku:'P',price:8}}}],
+      expect:[{table:'orders',id:'p',field:'net',value:20}]});
     await invoke('workbench_validate');
     await invoke('workbench_submit');
   }
@@ -227,11 +231,13 @@ test('scripted maker uses real tools and only synthetic files: citation, source 
   const blank = await run(save(await run({action:'manual',definition}),'blank'));
   const firstBinding = await finish(run,{...input,id:blank.id,expectedRevision:1});
   assert.equal(firstBinding.status,'ready',firstBinding.error);
+  assert.equal(firstBinding.review.cases[0].assertions,1);
   assert.equal(firstBinding.draft.base.orders[0].price,5);
   const hand = await run({action:'amend',jobId:firstBinding.jobId,revision:firstBinding.revision,
     definition:{...definition,name:'改名保留来源'}});
   assert.equal(hand.draft.evidence[0].line,1);
   assert.deepEqual(hand.draft.checks,[]);
+  assert.equal(hand.review,undefined);
   const imported = await run(save(hand,'firstBind'));
   assert.equal(imported.id,blank.id);
   assert.equal(imported.base.orders[0].price,5);

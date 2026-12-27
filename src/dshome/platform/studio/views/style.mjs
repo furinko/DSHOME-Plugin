@@ -73,6 +73,41 @@ export const css = `
 .wsv-root .wsv-rich h5{font-size:1.2em}.wsv-root .wsv-rich h6{font-size:1em}
 .wsv-root .wsv-rich blockquote{padding-inline-start:12px;border-inline-start:3px solid var(--wv-accent);margin:5px 0;color:var(--wv-muted)}
 .wsv-root code{white-space:pre-wrap;font:12px/1.6 monospace;background:var(--wv-bg);padding:2px 4px;border-radius:5px}
+.wsv-tool{--accent:var(--tool-accent,var(--wv-accent));accent-color:var(--accent)}
+.wsv-tool,.wsv-tool :where(.wsv-tool-stack,.wsv-tool-panel,label){display:flex;flex-direction:column;gap:14px}
+.wsv-tool .wsv-tool-grid{display:grid;grid-template-columns:repeat(var(--columns),minmax(42px,1fr));gap:12px 8px;overflow-x:auto}
+.wsv-tool-grid>.wsv-tool-stack{gap:4px;text-align:center}
+.wsv-tool-grid>strong{grid-column:1/-1}
+.wsv-tool .wsv-tool-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wsv-tool-row>label:not(.wsv-tool-toggle){flex:1 1 130px}
+.wsv-tool label{gap:6px}.wsv-tool label>span{display:flex;justify-content:space-between;gap:6px;font-weight:550}
+.wsv-root .wsv-tool textarea{padding:12px 14px;line-height:1.8;font-size:14px;tab-size:4}
+.wsv-root .wsv-tool-output textarea{background:var(--wv-paper)}
+.wsv-root .wsv-tool :focus-visible{outline-color:var(--accent)}
+.wsv-tool label.wsv-tool-toggle{flex-direction:row-reverse;align-items:center;justify-content:flex-end;gap:8px}
+.wsv-root .wsv-tool-toggle input[type=checkbox]{min-height:0;width:16px;height:16px;flex:none}
+.wsv-root .wsv-tool :is(input[type=range],progress){width:100%;accent-color:var(--accent)}
+.wsv-tool [data-tone=accent]{--tone:var(--accent)}.wsv-tool [data-tone=positive]{--tone:#16846b}
+.wsv-tool [data-tone=negative]{--tone:var(--wv-error)}.wsv-tool [data-tone=warning]{--tone:#bf7c19}
+.wsv-tool [data-tone=muted]{--tone:var(--wv-muted)}
+.wsv-tool h4{font:inherit;font-weight:680;font-size:1.35em;margin:0}
+.wsv-tool :is(.wsv-tool-heading,.wsv-tool-text,.wsv-tool-note,.wsv-tool-metric,.wsv-tool-badge){display:flex;flex-direction:column;gap:2px;white-space:pre-wrap;
+  color:color-mix(in srgb,var(--tone,var(--wv-ink)) 55%,var(--wv-ink))}
+.wsv-tool :is(.wsv-tool-metric,.wsv-tool-panel,.wsv-tool-badge){
+  padding:14px;border-radius:12px;background:color-mix(in srgb,var(--tone,var(--accent)) 6%,var(--wv-paper));
+  border:1px solid color-mix(in srgb,var(--tone,var(--wv-edge)) 45%,var(--wv-edge))}
+.wsv-tool .wsv-tool-badge{width:fit-content;max-width:100%;border-radius:20px;padding:3px 10px;font-size:12px}
+.wsv-tool-metric output{font-size:1.7em;font-weight:630;line-height:1.35}
+.wsv-tool button.wsv-tool-button{min-height:36px;white-space:normal;overflow-wrap:anywhere;text-wrap:balance}
+.wsv-tool button.wsv-tool-button:is([data-tone],[style]){background:color-mix(in srgb,var(--tone,var(--accent)) 11%,var(--wv-paper));
+  border-color:color-mix(in srgb,var(--tone,var(--accent)) 50%,var(--wv-edge));font-weight:600}
+.wsv-tool button.wsv-tool-button:enabled:hover{border-color:var(--tone,var(--accent));background:color-mix(in srgb,var(--tone,var(--accent)) 18%,var(--wv-paper))}
+.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled{background:color-mix(in srgb,var(--accent) 78%,#142034);color:white}
+.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled:hover{background:color-mix(in srgb,var(--accent) 64%,#142034)}
+.wsv-tool button.wsv-tool-button:focus-visible{outline-offset:2px}
+@container wsvcard (max-width:620px){.wsv-root .wsv-board{flex-direction:column;align-items:stretch}.wsv-root .wsv-lane{flex:none}}
+@container wsvcard (max-width:520px){.wsv-tool .wsv-tool-grid{gap:4px}.wsv-tool :is(.wsv-tool-panel,.wsv-tool-metric){padding:9px}
+  .wsv-tool .wsv-tool-grid button{padding-inline:3px}.wsv-tool-metric output{font-size:1.3em}}
 @container wsv (max-width:740px){.wsv-root .wsv-grid{display:flex;flex-direction:column;align-items:stretch}}
-@container wsvcard (max-width:290px){.wsv-root .wsv-pad{padding:8px}.wsv-root .wsv-row{flex-wrap:wrap}.wsv-root .wsv-row>button{max-width:100%}}
+@container wsvcard (max-width:290px){.wsv-root .wsv-pad{padding:8px}.wsv-root .wsv-row:not(.wsv-picker){flex-wrap:wrap}.wsv-root .wsv-row>button{max-width:100%}}
 `;

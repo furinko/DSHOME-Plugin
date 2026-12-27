@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyDefinition, editorError } from '../../src/dshome/platform/studio/editor/index.mjs';
 import { language, patch, change, move, setType, newTable, newField, renameOption, layoutOf, resize, addView, removeView, viewKind,
-  syncCanvas, removeAction, relationFormula, seedRecord } from '../../src/dshome/platform/studio/editor/model.mjs';
+  syncViewExtensions, removeAction, relationFormula, seedRecord } from '../../src/dshome/platform/studio/editor/model.mjs';
 import { validateDefinition, evaluate, viewRows, applyAction } from '../../src/dshome/platform/studio/engine/index.mjs';
-import { defaultCanvas } from '../../src/dshome/platform/studio/canvas/index.mjs';
 import { addInputViews, missingInputs } from '../../src/dshome/platform/studio/portable/inputs.mjs';
 const t = language('zh-CN');
 
@@ -128,24 +127,24 @@ test('built-in canvas declaration is shared until the last canvas leaves', () =>
   const def = emptyDefinition();
   const table = def.tables[0];
   const pair = addView(def, table);
-  const both = syncCanvas({ ...pair, views: pair.views.map(v => viewKind(v, 'extension', table, defaultCanvas)) });
+  const both = syncViewExtensions({ ...pair, views: pair.views.map(v => viewKind(v, 'canvas', table)) });
   assert.equal(editorError(both), '');
   assert.deepEqual(both.extensions, [{ key: 'canvas', version: 1 }]);
-  const single = syncCanvas(removeView(both, 1));
+  const single = removeView(both, 1);
   assert.deepEqual(single.extensions, both.extensions);
-  const clean = syncCanvas({ ...single, views: [viewKind(single.views[0], 'table', table)] });
+  const clean = syncViewExtensions({ ...single, views: [viewKind(single.views[0], 'table', table)] });
   assert.deepEqual(clean, def);
   assert.ok(editorError({ ...both, extensions: [] }));
 });
 
 test('deleting a canvas action removes that target only and keeps the source definition intact', () => {
   const def = emptyDefinition();
-  const view = viewKind(def.views[0], 'extension', def.tables[0], defaultCanvas);
+  const view = viewKind(def.views[0], 'canvas', def.tables[0]);
   view.actions = ['rename', 'clear'];
   view.config.marks[0].action = 'rename';
   view.config.marks[1].action = 'clear';
   const actions = view.actions.map(key => ({ key, label: key, table: 't1', effects: [{ type: 'set', field: 'f1', formula: '""' }] }));
-  const source = syncCanvas({ ...def, views: [view], actions });
+  const source = syncViewExtensions({ ...def, views: [view], actions });
   assert.equal(editorError(source), '');
   const revised = removeAction(source, 0);
   assert.equal(editorError(revised), '');

@@ -1,5 +1,5 @@
-import { createEngine, viewVisible, viewRows } from '../engine/index.mjs';
-import { arrange, authoringNotes, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, translate, groupCardsByTable, defaultGroupSelection } from './model.mjs';
+import { createEngine, viewVisible, viewRows, waitingForInput } from '../engine/index.mjs';
+import { arrange, authoringNotes, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, tabTools, translate, groupCardsByTable, defaultGroupSelection } from './model.mjs';
 import { createCard } from './cards.mjs';
 import { css } from './style.mjs';
 
@@ -11,9 +11,10 @@ const message = e=>String(e?.message || e);
 export function prepare(engine,definition,data,ui) {
   const result = engine.evaluate(data,ui);
   const cards = arrange(definition).filter(({view})=>viewVisible(result,view));
-  const problems = new Map(result.issues.map(i=>[issueKey(i.table,i.row,i.field),i]));
+  const waiting = waitingForInput(result);
+  const problems = new Map(waiting ? [] : result.issues.map(i=>[issueKey(i.table,i.row,i.field),i]));
   const problem = (table,row,field)=>problems.get(issueKey(table.key,row._id,field.key));
-  return {result,cards,problem};
+  return {result,cards,problem,waiting};
 }
 
 export function reference(definition,baseline) {
@@ -61,8 +62,9 @@ export function createStudioViews(React) {
       if (!next) report('');
     }
     const engine = useMemo(()=>attempt(()=>createEngine(definition)),[definition]);
+    const [toolState] = useState(()=>tabTools(draftOwner,instance));
     const prepared = useMemo(()=>engine.failure ? engine : attempt(()=>prepare(engine,definition,data,ui)),[engine,definition,data,ui]);
-    const {failure,result,cards,problem} = prepared;
+    const {failure,result,cards,problem,waiting} = prepared;
     const original = useMemo(()=>attempt(()=>reference(definition,baseline)),[definition,baseline]);
     const safeCards = failure ? [] : cards;
     const groups = useMemo(()=>groupCardsByTable(safeCards,definition),[safeCards,definition]);
@@ -81,11 +83,15 @@ export function createStudioViews(React) {
     const styles=h('style',null,css);
     if (failure) return h('div',rootProps,styles,h('p',{role:'alert'},failure));
     function updateUi(next) { if (controlled == null) saveUi(next); onUiChange?.(next); }
-    function perform(action,view) {
-      if (!draftAllows(draft,action,view)) throw Error(finish);
-      const write = !['select','filter'].includes(action.type);
+    function perform(action,view,verify) {
+      const actions = Array.isArray(action) ? action : [action];
+      if (actions.some(item=>!draftAllows(draft,item,view))) throw Error(finish);
+      const write = actions.some(item=>!['select','filter'].includes(item.type));
       if (write && disabled) throw Error(t('当前只读','Read only'));
-      const next = engine.applyAction(data,result.ui,action);
+      // Publish only after every edit from the same gesture has passed.
+      let next = result;
+      for (const item of actions) next = engine.applyAction(next.data,next.ui,item);
+      verify?.(next);
       if (write) onAction(action,next);
       updateUi(next.ui);
       report('');
@@ -108,7 +114,8 @@ export function createStudioViews(React) {
       for (const {view} of gridCards) next[view.key] = true;
       setCollapsedViews(next);
     };
-    const shared={definition,result,perform,locale,t,draft,saveDraft,problem,report,locate,sources,extensions,compare,readOnly:disabled,
+    const shared={definition,result,perform,locale,t,draft,saveDraft,problem,report,locate,sources,extensions,compare,readOnly:disabled,toolState,
+      openKeys:new Set(gridCards.filter(({view})=>!collapsedViews[view.key]).map(({view})=>view.key)),
       collapsedMap:collapsedViews,onToggleCollapse:toggleGroupCollapse,
       onOperation,emptyActionForView,
       originals:original.originals || new Map(),
@@ -120,6 +127,7 @@ export function createStudioViews(React) {
         h('button',{type:'button',onClick:()=>root.current?.querySelector('[data-draft] :is(input,select,textarea,button):not(:disabled)')?.focus()},t('返回输入','Return to input')),
         h('button',{type:'button',onClick:()=>saveDraft(null)},t('放弃输入','Discard input'))),
       authoringNotes(sources,locale,hideAuthoringNotes).map(({key,title,messages})=>h(Notes,{key,title,messages})),
+      waiting ? h('small',{role:'status'},t('录入数据后将显示计算结果。','Enter data to see calculations.')) :
       result.issues.length>0 && h('details',{className:'wsv-inset wsv-problems','data-hard-faults':result.hardFaults.length>0},
         h('summary',null,`${t('计算提示','Calculation issues')} · ${result.issues.length}`),
         h('ul',null,result.issues.map((issue,i)=>h('li',{key:i},
@@ -127,7 +135,7 @@ export function createStudioViews(React) {
       !cards.length && h('p',{role:'status'},t('没有满足显示条件的视图','No views meet the display conditions')),
       stageSet && h('div',{className:'wsv-viewbar','data-stage-view-bar':'true'},
         h('span',{style:{fontSize:'12px',color:'var(--ws-muted)'}},`${stageFilterLabel || t('本阶段视图','Stage views')} · ${gridCards.length} ${t('个聚焦视图','focused views')}`)),
-      !stageSet && safeCards.length > 1 && h('div',{className:'wsv-viewbar','data-view-nav':'true'},
+      !stageSet && groups.length > 1 && h('div',{className:'wsv-viewbar','data-view-nav':'true'},
         h('div',{className:'wsv-viewtabs',role:'group','aria-label':t('视图分组','View groups')},
           h('button',{type:'button',className:'wsv-chip'+(activeGroup==='all'?' on':''),'aria-pressed':activeGroup==='all','data-view-group':'all',onClick:()=>setGroupSel('all')},`${t('全部','All')} ${safeCards.length}`),
           ...groups.map(g=>h('button',{key:g.key,type:'button',className:'wsv-chip'+(activeGroup===g.key?' on':''),'aria-pressed':activeGroup===g.key,'data-view-group':g.key,onClick:()=>setGroupSel(g.key)},`${g.label} ${g.cards.length}`))),

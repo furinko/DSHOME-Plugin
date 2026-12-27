@@ -1,3 +1,5 @@
+import { sameData } from '../../core/data.mjs';
+
 // An extracted folder is only a suggestion. Preparation is local; only a later
 // click on the review card can turn the displayed scope into a start request.
 const multipleFolders = text => (text.match(/[a-z]:[\\/]|(?:^|[\s“‘"'\x60：])\/(?!\/)[^\s/]/giu)?.length ?? 0) > 1;
@@ -55,17 +57,37 @@ export function measure(draft) {
 }
 export function definitionChanges(old, next) {
   if (!old) return [];
-  const entries = def => new Map([
-    ...def.tables.flatMap(table => [[table.key, { ...table, fields: null }], ...table.fields.map(field => [`${table.key}.${field.key}`, field])]),
-    ...def.views.map(view => [`#${view.key}`, view]),
-    ...(def.actions || []).map(action => [`@${action.key}`, action]),
-    ['~', { name: def.name, layout: def.layout, extensions: def.extensions }],
-  ]);
-  const a = entries(old), b = entries(next);
-  return [...new Set([...a.keys(), ...b.keys()])].flatMap(key => {
-    const before = a.get(key), after = b.get(key);
-    if (JSON.stringify(before) === JSON.stringify(after)) return [];
+  const changes = [];
+  function compare(group, key, before, after, kind = 'edit') {
+    if (sameData(before, after)) return;
     const item = after ?? before;
-    return [{ key, label: item.title || item.label || item.name, kind: !before ? 'add' : !after ? 'remove' : 'edit', before, after }];
-  });
+    changes.push({ group, key, label: item.title || item.label, before, after,
+      kind: before === undefined ? 'add' : after === undefined ? 'remove' : kind });
+  }
+  const byKey = (list = []) => new Map(list.map(item => [item.key, item]));
+  function collection(group, oldItems, newItems, parent = '') {
+    const a = byKey(oldItems), b = byKey(newItems);
+    for (const key of new Set([...a.keys(), ...b.keys()])) {
+      const before = a.get(key), after = b.get(key);
+      if (group === 'Table' && before && after) {
+        const { fields: left, ...oldTable } = before, { fields: right, ...newTable } = after;
+        compare(group, key, oldTable, newTable);
+        collection('OpsField', left, right, key);
+      } else compare(group, parent ? parent + '.' + key : key, before, after);
+    }
+    // An insertion or removal alone does not reorder the surviving items.
+    compare(group, parent, [...a.keys()].filter(k => b.has(k)), [...b.keys()].filter(k => a.has(k)), 'reorder');
+  }
+  compare('DesignName', '', old.name, next.name);
+  collection('Table', old.tables, next.tables);
+  collection('View', old.views, next.views);
+  collection('DesignActions', old.actions, next.actions);
+  collection('OpsTitle', old.operations, next.operations);
+  collection('DesignTriggers', old.triggers, next.triggers);
+  collection('TaskRole', old.execution?.roles, next.execution?.roles);
+  collection('TasksTitle', old.execution?.tasks, next.execution?.tasks);
+  collection('DesignStages', old.playbook?.stages, next.playbook?.stages);
+  compare('DesignLayout', '', old.layout, next.layout);
+  compare('DesignExtensions', '', old.extensions, next.extensions);
+  return changes;
 }

@@ -9,6 +9,11 @@ function scale(values,lo,hi) {
   const mag = Math.max(Math.abs(min), Math.abs(max)) || 1;
   const ratio = value => max === min ? .5 : (value/mag - min/mag)/(max/mag - min/mag);
   const at = value => lo + ratio(value)*(hi-lo);
+  // A few distinct inputs make more useful horizontal labels than interpolated ticks.
+  if (hi > lo && values.length <= 8) {
+    const ticks = [...new Set(values)].sort((a,b)=>a-b).map(value=>({value,at:at(value)}));
+    if (ticks.every((tick,i)=>!i || tick.at-ticks[i-1].at>=64)) return {at,ticks};
+  }
   return {at, ticks:(min === max ? [0] : [0,.25,.5,.75,1]).map(t => {
     const value = min*(1-t)+max*t;
     return {value,at:at(value)};

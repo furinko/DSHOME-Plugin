@@ -1,6 +1,5 @@
-import { addView, change, find, layoutOf, move, optional, patch, removeView, resize, syncCanvas, viewKind, without } from './model.mjs';
+import { addView, change, find, layoutOf, move, optional, patch, removeView, resize, syncViewExtensions, viewKind, without } from './model.mjs';
 import { choices } from './ui.mjs';
-import { defaultCanvas } from '../canvas/index.mjs';
 import { canvasPanel } from './canvas.mjs';
 
 function chart(x, view, table, edit) {
@@ -19,6 +18,19 @@ function chart(x, view, table, edit) {
       row(series.color && btn(t('自动配色', 'Auto color'), () => set({ color: undefined })),
         remove(t('删除系列', 'Remove series'), () => edit({ series: without(view.series, i) }), view.series.length === 1)));
     }), btn(t('＋ 数据系列', '+ Series'), add, { disabled: !numeric.length || view.series.length >= 32 }));
+}
+
+function toolPanel(x, config, edit) {
+  const { t, box, input, row, btn, note, more, h } = x;
+  const set = values => edit({ config: patch(config, values) });
+  return box(input(t('工具程序', 'Tool program'), config.program, program => set({ program }), {
+    className: 'wse-code', rows: 10, spellCheck: false, autoComplete: 'off', autoCapitalize: 'off',
+  }),
+  note(t('用受限 JavaScript 返回控件数组。rows 为视图中的记录，row 为选中行，state 为工具当前状态。',
+    'Return an array of controls in restricted JavaScript. Use rows for visible records, row for the selection and state for tool values.')),
+  row(input(t('主题色', 'Accent color'), config.accent ?? '#3576cc', accent => set({ accent }), { type: 'color' }),
+    config.accent ? btn(t('跟随主题', 'Use theme color'), () => set({ accent: undefined })) : note(t('跟随主题', 'Using theme color'))),
+  config.initial && more(t('初始状态', 'Initial state'), h('pre', { className: 'wse-code' }, JSON.stringify(config.initial, null, 2))));
 }
 
 function binding(x, view, table, edit) {
@@ -53,33 +65,36 @@ export function viewsPanel(x, viewKey, selectView) {
   const view = find(def.views, viewKey) ?? def.views[0];
   const table = find(def.tables, view.table);
   const i = def.views.indexOf(view);
-  const edit = updates => {
-    const next = { ...def, views: change(def.views, i, updates) };
-    update('kind' in updates && (view.kind === 'extension' || updates.kind === 'extension') ? syncCanvas(next) : next);
-  };
-  const replace = value => update(syncCanvas({ ...def, views: def.views.map(v => v === view ? value : v) }));
+  const component = view.extension ?? view.kind;
+  const edit = updates => update({ ...def, views: change(def.views, i, updates) });
+  const replace = value => update(syncViewExtensions({ ...def, views: def.views.map(v => v === view ? value : v) }));
   const kinds = [['table', t('表格', 'Table')], ['form', t('表单', 'Form')], ['detail', t('详情', 'Detail')], ['metrics', t('指标卡', 'Metrics')],
     ['chart', t('图表', 'Chart')], ['board', t('看板', 'Board')], ['list', t('列表', 'List')], ['text', t('正文', 'Text')],
-    ['controls', t('参数面板', 'Controls')], ['extension', t('自由画布', 'Canvas')]];
+    ['controls', t('参数面板', 'Controls')], ['canvas', t('自由画布', 'Canvas')], ['tool', t('交互工具', 'Interactive tool')]];
   return stack(row(select(t('当前视图', 'View'), view.key, choices(def.views), selectView),
     btn(t('＋ 视图', '+ View'), () => {
       const next = addView(def, table ?? def.tables[0]);
       update(next); selectView(next.views.at(-1).key);
     }, { disabled: def.views.length >= limits.views }),
-    remove(t('删除视图', 'Delete view'), () => update(syncCanvas(removeView(def, i))), def.views.length === 1)),
+    remove(t('删除视图', 'Delete view'), () => update(removeView(def, i)), def.views.length === 1)),
   box(input(t('视图标题', 'View title'), view.title, title => edit({ title })),
     grid(select(t('绑定数据表', 'Data source'), view.table, choices(def.tables), key => {
-      x.confirm(t('换表', 'Switch table'), t('将重设此视图的字段、外观与联动。', 'This resets the fields, presentation and links of this view.'),
-        () => replace(viewKind({ key: view.key, title: view.title, table: key }, view.kind, find(def.tables, key), defaultCanvas)));
-    }), table && select(t('组件类型', 'Component'), view.kind, kinds, kind => {
-      const apply = () => replace(viewKind(view, kind, table, defaultCanvas));
-      if (view.config || view.series) x.confirm(t('更换组件', 'Change component'), t('将清除原有图形配置。', 'This replaces the plot settings.'), apply);
+      const hint = component === 'tool'
+        ? t('保留工具程序和设置，重置原表绑定。请核对程序中的字段引用。', 'Keeps the program and settings but resets table bindings. Check field references in your program.')
+        : t('将重设此视图的字段、外观与联动。', 'This resets the fields, presentation and links of this view.');
+      const { title, extension, config } = view;
+      x.confirm(t('换表', 'Switch table'), hint,
+        () => replace(viewKind({ key: view.key, title, table: key, extension, config }, component, find(def.tables, key), t)));
+    }), table && select(t('组件类型', 'Component'), component, kinds, kind => {
+      const apply = () => replace(viewKind(view, kind, table, t));
+      if (view.config || view.series) x.confirm(t('更换组件', 'Change component'), t('将清除原组件的程序或图形配置。', 'This removes the current program or plot settings.'), apply);
       else apply();
     })),
     view.kind === 'board' && table && select(t('分组状态字段', 'Group by state'), view.group, choices(table.fields.filter(f => f.type === 'enum')), group => edit({ group })),
     view.kind === 'board' && table && !table.fields.some(f => f.type === 'enum') && note(t('请先添加一个枚举字段。', 'Add an enum field first.'))),
   table && view.kind === 'chart' && chart(x, view, table, edit),
   table && view.extension === 'canvas' && canvasPanel(x, view, table, config => edit({ config })),
+  table && view.extension === 'tool' && toolPanel(x, view.config, edit),
   table && binding(x, view, table, edit));
 }
 

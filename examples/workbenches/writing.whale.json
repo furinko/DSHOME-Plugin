@@ -1,0 +1,112 @@
+{
+  "format": "whale-app",
+  "version": 3,
+  "definition": {
+    "version": 3,
+    "name": "知微 · 科普写作室",
+    "extensions": [
+      {
+        "key": "tool",
+        "version": 1
+      }
+    ],
+    "tables": [
+      {
+        "key": "editions",
+        "label": "专栏定稿",
+        "fields": [
+          {
+            "key": "serial",
+            "label": "定稿编号",
+            "type": "number",
+            "min": 1,
+            "required": true
+          },
+          {
+            "key": "article",
+            "label": "首稿编号",
+            "type": "number",
+            "min": 1,
+            "required": true
+          },
+          {
+            "key": "version",
+            "label": "篇内版次",
+            "type": "number",
+            "min": 1,
+            "required": true
+          },
+          {
+            "key": "parent",
+            "label": "取自编号",
+            "type": "number",
+            "min": 1
+          },
+          {
+            "key": "title",
+            "label": "标题",
+            "type": "text",
+            "required": true
+          },
+          {
+            "key": "body",
+            "label": "正文",
+            "type": "longtext",
+            "required": true
+          },
+          {
+            "key": "chars",
+            "label": "正文字数",
+            "type": "number",
+            "min": 1,
+            "required": true
+          },
+          {
+            "key": "minutes",
+            "label": "阅读分钟",
+            "type": "number",
+            "min": 1,
+            "required": true
+          }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "key": "desk",
+        "title": "专栏写作",
+        "kind": "extension",
+        "extension": "tool",
+        "table": "editions",
+        "sort": {
+          "field": "serial",
+          "desc": true
+        },
+        "config": {
+          "accent": "#18756A",
+          "initial": {
+            "title": "",
+            "body": "",
+            "base": 0,
+            "library": false,
+            "query": "",
+            "pick": 0,
+            "reset": false,
+            "page": 0,
+            "target": null
+          },
+          "program": "const title = state.title ?? \"\";\nconst body = state.body ?? \"\";\nconst source = rows.find(r => r.serial === state.base);\nconst next = rows.reduce((n,r) => Math.max(n,r.serial),0) + 1;\nconst article = source?.article ?? next;\nconst version = rows.reduce((n,r) => r.article === article ? Math.max(n,r.version) : n, 0) + 1;\nconst chars = size(words(body).join(\"\"));\nconst target = state.target ?? null;\nconst valid = target !== null && target > 0 && Math.floor(target) === target;\nconst gap = valid ? target - chars : 0;\nconst progressText = !valid ? \"请输入正整数，或留空\" : gap > 0 ? \"还差 \" + gap + \" 字\" : gap < 0 ? \"已超过 \" + (0-gap) + \" 字\" : \"正好达标\";\nconst minutes = Math.ceil(chars / 300);\nconst dirty = title !== (source?.title ?? \"\") || body !== (source?.body ?? \"\");\nconst ready = title.trim() !== \"\" && chars > 0;\nconst status = !dirty && source ? \"当前为第 \" + source.version + \" 版 · #\" + source.serial + \"，修改后可另存\" : !title.trim() && chars ? \"补上标题即可定稿\" : !chars && title.trim() ? \"写下正文即可定稿\" : !ready ? \"从标题或正文开始写\" : source ? \"基于 #\" + source.serial + \" 修改中\" : \"首稿未定稿\";\nconst keyword = (state.query ?? \"\").trim().toLowerCase();\nconst matches = !keyword ? rows : rows.filter(r => r.title.toLowerCase().includes(keyword) || \"#\" + r.serial === keyword);\nconst page = Math.max(0,Math.min(state.page ?? 0,Math.ceil(matches.length / 6)-1));\nconst shown = matches.slice(page*6,page*6+6);\nconst pick = state.pick ? matches.find(r => r.serial === state.pick) : null;\nconst close = {library:false,pick:0,page:0,query:\"\",reset:false};\nconst blank = {...close,title:\"\",body:\"\",base:0,target:null};\nconst cancel = {type:\"button\",key:\"cancel\",label:\"保留当前文字\",set:{reset:false,pick:0,library:false}};\nconst archive = state.library ? [{type:\"panel\",label:\"定稿库 · 最新在前\",children:[\n  {type:\"input\",key:\"query\",label:\"查找定稿\",placeholder:\"输入标题中的字词或编号，如 #3\"},\n  {type:\"note\",key:\"hits\",value:matches.length ? \"找到 \" + matches.length + \" 版\" : rows.length ? \"没有匹配的定稿，试试其他标题或清空搜索。\" : \"还没有定稿。写好后点「存为第 1 版」，在工作台保存更改后即可重开取回。\",tone:\"muted\"},\n  ...(pick ? [{type:\"panel\",label:\"#\" + pick.serial + \" · \" + pick.title,children:[\n    {type:\"badge\",key:\"previewStats\",value:\"第 \" + pick.version + \" 版 · \" + pick.chars + \" 字 · \" + pick.minutes + \" 分钟\" + (pick.parent ? \" · 取自 #\" + pick.parent : \" · 首稿\")},\n    {type:\"text\",key:\"excerpt\",value:pick.body.slice(0,360) + (pick.body.length > 360 ? \"…\" : \"\")},\n    {type:\"note\",key:\"loadNotice\",value:dirty ? \"取回将替换编辑区尚未定稿的文字。要保留它，请取消并先定稿。\" : \"取回的是副本，定稿时会追加新版。\",tone:dirty ? \"warning\" : \"muted\"},\n    {type:\"row\",children:[\n      {type:\"button\",key:\"restore\",label:dirty ? \"替换未定稿文字并取回\" : \"取回这版继续写\",tone:dirty ? \"warning\" : \"accent\",set:{...close,title:pick.title,body:pick.body,base:pick.serial,target:source?.article === pick.article ? target : null}},\n      cancel\n    ]}\n  ]}] : []),\n  ...shown.map(r=>({type:\"button\",key:\"open_\"+r.serial,label:\"#\" + r.serial + \"  ·  \" + r.title.slice(0,38) + (r.title.length>38?\"…\":\"\") + \"  /  第 \" + r.version + \" 版 · \" + r.chars + \" 字\",tone:r.serial===state.pick?\"accent\":\"muted\",set:{pick:r.serial}})),\n  ...(matches.length > 6 ? [{type:\"row\",children:[\n    {type:\"button\",key:\"prev\",label:\"上一页\",disabled:page === 0,set:{page:page-1,pick:0}},\n    {type:\"badge\",key:\"pageNo\",value:(page+1) + \" / \" + Math.ceil(matches.length/6)},\n    {type:\"button\",key:\"next\",label:\"下一页\",disabled:(page+1)*6 >= matches.length,set:{page:page+1,pick:0}}\n  ]}] : [])\n]}] : [];\nreturn [\n  {type:\"input\",key:\"title\",label:\"标题\",placeholder:\"这一篇，想解答什么问题？\"},\n  {type:\"textarea\",key:\"body\",label:\"正文\",rows:16,placeholder:\"从一个读者熟悉的现象写起……\"},\n  {type:\"row\",children:[\n    {type:\"metric\",key:\"chars\",label:\"正文字数 · 不计空白\",value:chars,tone:\"accent\"},\n    {type:\"metric\",key:\"minutes\",label:\"阅读分钟 · 每分钟 300 字\",value:minutes},\n    {type:\"number\",key:\"target\",label:\"篇幅目标（字，选填）\",placeholder:\"不限\",min:1,step:1}\n  ]},\n  {type:\"row\",children:[\n    ...(target !== null ? [{type:\"badge\",key:\"gap\",value:progressText,tone:!valid || gap < 0 ? \"warning\" : gap === 0 ? \"positive\" : \"accent\"}] : []),\n    {type:\"badge\",key:\"status\",value:status,tone:!dirty && source ? \"positive\" : \"muted\"}\n  ]},\n  {type:\"row\",children:[\n    {type:\"button\",key:\"publish\",label:\"存为第 \" + version + \" 版\",tone:\"accent\",disabled:!ready || !dirty,add:{serial:next,article:article,version:version,parent:source?.serial ?? null,title:title,body:body,chars:chars,minutes:minutes},set:{...close,base:next}},\n    {type:\"button\",key:\"library\",label:state.library?\"收起定稿库\":\"定稿库 · \" + rows.length,set:{...close,library:!state.library}},\n    {type:\"button\",key:\"newArticle\",label:\"另起一篇\",disabled:!title && !body,set:dirty ? {...close,reset:true} : blank}\n  ]},\n  ...(state.reset ? [{type:\"panel\",label:\"另起一篇\",children:[\n    {type:\"note\",key:\"clearNotice\",value:\"编辑区有尚未定稿的文字，清空后无法找回。已定稿版本不受影响。\",tone:\"warning\"},\n    {type:\"row\",children:[cancel,{type:\"button\",key:\"confirmNew\",label:\"舍弃未定稿文字并新建\",tone:\"warning\",set:blank}]}\n  ]}] : []),\n  ...archive,\n  {type:\"note\",key:\"saveTip\",value:\"编辑区为临时草稿。定稿只追加新版，离开前请在工作台保存更改。\",tone:\"muted\"}\n];"
+        }
+      }
+    ],
+    "layout": {
+      "columns": 1,
+      "items": [
+        {
+          "view": "desk",
+          "span": 1
+        }
+      ]
+    }
+  }
+}

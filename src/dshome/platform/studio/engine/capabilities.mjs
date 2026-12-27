@@ -25,9 +25,12 @@ export const CAPABILITIES = Object.freeze({
   fieldKinds: Object.freeze(['number','text','longtext','richtext','boolean','date','enum']),
   viewKinds: Object.freeze(['table','form','detail','metrics','chart','board','list','text','controls','extension']),
   actionTypes: Object.freeze(['select','filter','edit','transition','add','remove','run']),
+  tool: Object.freeze({extension:'tool@1',guide:'workbench_inspect(part="tool")',localState:true,
+    access:'projected-view-rows',effects:Object.freeze(['set','select','add','edit']),externalAccess:false}),
   effectTypes: Object.freeze(['set','transition']),
   extensions: Object.freeze([
     Object.freeze({ key:'canvas', version:1, kind:'trusted-view' }),
+    Object.freeze({ key:'tool', version:1, kind:'trusted-view' }),
     Object.freeze({ key:'operations', version:1, kind:'governed-ai-operations' }),
     Object.freeze({ key:'execution', version:1, kind:'governed-ai-execution' }),
     Object.freeze({ key:'playbook', version:1, kind:'governed-ai-playbook' }),

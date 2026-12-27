@@ -26,12 +26,13 @@ function forget(job) {
   delete job.board;
   delete job.draft;
   delete job.proposal;
+  delete job.review;
   delete job.receipts;
   delete job.refresh;
   delete job.input;
   delete job.question;
   delete job.transcript;
-  if (job.status === 'committed') { delete job.savedDefinition; delete job.resumeSeed; }
+  if (job.status === 'committed') delete job.savedWork;
 }
 function end(job, status, message) {
   job.status = status;
@@ -42,10 +43,13 @@ function snapshot(job, budget) {
   const {jobId, status, revision, events} = job;
   const result = { jobId, status, revision, events };
   for (const key of ['error','errorCode','question','questionKind','questionGaps','refresh','boardId']) if (job[key] !== undefined) result[key] = job[key];
-  if (['failed','stopped'].includes(status) && job.savedDefinition) result.hasWorkDraft = true;
+  if (['failed','stopped'].includes(status) && job.savedWork) result.hasWorkDraft = true;
   if (job.usage) result.usage = job.usage;
   if (job.modelJob || job.usage) result.budget = budget?.snapshot();
-  if (status === 'ready') result.draft = clean(job.draft);
+  if (status === 'ready') {
+    result.draft = clean(job.draft);
+    if (job.review) result.review = job.review;
+  }
   return result;
 }
 function active(job) {
@@ -92,7 +96,7 @@ function log(job, message) {
     if (job.events.length > 100) job.events.shift();
   }
 }
-function prepare(job, ports, draft, amended = false, budget) {
+function prepare(job, ports, draft, amended = false, budget, review) {
   assertLive(job);
   // Keep task receipts in memory separately: neither the browser nor storage
   // receives a token. A follow-up turn uses the original maker draft.
@@ -108,6 +112,7 @@ function prepare(job, ports, draft, amended = false, budget) {
     }
   }
   job.proposal = draft;
+  job.review = review;
   job.draft = checkedDraft(ports, draft, job.input.action === 'refresh' ? null : job.board);
   if (!job.board) {
     check(bytes(clean(job.draft)) + bytes(job.draft.data) + 1024 <= 32 * 1024 * 1024, 'CAPACITY');
@@ -169,12 +174,12 @@ async function make(job, ports, load, budget, taskTimeout) {
     return;
   }
   const previous = job.proposal ?? (job.board ? draftOf(job.board) : undefined);
-  const seed = job.resumeSeed;
-  delete job.resumeSeed;
   const output = await ports.make({prompt:job.transcript, provider:r.provider, model:r.model, signal,
-    onProgress, onUsage, budget, source:job.source, draft:previous && structuredClone(previous),
-    timeoutMs:taskTimeout, maxSteps:null, ...(seed ? { seedDefinition:structuredClone(seed), resuming:true } : {}),
-    onDraft:def => { if (def && typeof def === 'object') job.savedDefinition = structuredClone(def); }});
+    onProgress, onUsage, budget, source:job.source, draft:previous && structuredClone(previous), requireReview:true,
+    timeoutMs:taskTimeout, maxSteps:null, ...(job.savedWork && {...structuredClone(job.savedWork),resuming:true}),
+    onDraft:(seedDefinition,seedReview) => {
+      if (!signal.aborted && (seedDefinition || seedReview)) job.savedWork = {seedDefinition,seedReview};
+    }});
   assertLive(job);
   if (output.kind === 'question') {
     check(typeof output.question === 'string' && output.question.trim() && output.question.length <= 1000);
@@ -195,7 +200,7 @@ async function make(job, ports, load, budget, taskTimeout) {
     return;
   }
   check(output.kind === 'draft');
-  prepare(job, ports, output.draft, false, budget);
+  prepare(job, ports, output.draft, false, budget, output.review);
 }
 
 export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry } = {}, budget = createModelBudget()) {
@@ -248,6 +253,7 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       check(next.length <= 16000, 'CAPACITY', '本次制作对话较长，请精简说明。');
       job.transcript = next;
     }
+    if (job.status === 'ready') delete job.savedWork;
     delete job.question;
     job.status = 'running';
     delete job.errorCode;
@@ -282,10 +288,10 @@ export function createJobs(ports, { taskTimeout = timeout, taskExpiry = expiry }
       if (r.action === 'start' && r.retryOf) {
         const prior = jobs.get(r.retryOf);
         check(prior && prior !== job && prior.peer === peer, 'NOT_FOUND');
-        check(['failed', 'stopped'].includes(prior.status) && prior.savedDefinition, 'STALE', '可续改的工作草案快照不存在或原任务状态已变化，请重新发起。');
+        check(['failed', 'stopped'].includes(prior.status) && prior.savedWork, 'STALE', '可续改的工作草案快照不存在或原任务状态已变化，请重新发起。');
         check((prior.boardId ?? undefined) === (job.boardId ?? undefined), 'STALE', '续改目标工作台与原任务不一致。');
         check((prior.baseRevision ?? undefined) === (job.baseRevision ?? undefined), 'STALE', '工作台基线版本已变化，请先核对最新版本后重新发起。');
-        job.resumeSeed = structuredClone(prior.savedDefinition);
+        job.savedWork = prior.savedWork;
       }
       if (background.has(r.action)) start(job, r.prompt);
       else {

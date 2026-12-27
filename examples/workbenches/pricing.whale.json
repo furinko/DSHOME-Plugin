@@ -1,0 +1,170 @@
+{
+  "format": "whale-app",
+  "version": 3,
+  "definition": {
+    "version": 3,
+    "name": "包装打样 · 批量成本对比",
+    "tables": [
+      {
+        "key": "pricing",
+        "label": "打样参数",
+        "singleton": true,
+        "fields": [
+          {
+            "key": "setup",
+            "type": "number",
+            "label": "一次开机费",
+            "unit": "元",
+            "min": 0,
+            "precision": 2
+          },
+          {
+            "key": "material",
+            "type": "number",
+            "label": "每件材料费",
+            "unit": "元/件",
+            "min": 0,
+            "precision": 6
+          },
+          {
+            "key": "loss",
+            "type": "number",
+            "label": "损耗率（%）",
+            "min": 0,
+            "precision": 4
+          }
+        ]
+      },
+      {
+        "key": "batches",
+        "label": "六档成本",
+        "scan": {
+          "field": "qty",
+          "min": 50,
+          "max": 300,
+          "step": 50
+        },
+        "fields": [
+          {
+            "key": "qty",
+            "type": "number",
+            "label": "数量",
+            "unit": "件",
+            "precision": 0
+          },
+          {
+            "key": "total",
+            "type": "number",
+            "label": "总成本",
+            "precision": 6,
+            "formula": "pricing.setup + pricing.material * qty * (1 + pricing.loss / 100)",
+            "unit": "元"
+          },
+          {
+            "key": "each",
+            "type": "number",
+            "label": "单件成本",
+            "precision": 6,
+            "formula": "(pricing.setup + pricing.material * qty * (1 + pricing.loss / 100)) / qty",
+            "unit": "元/件"
+          },
+          {
+            "key": "materials",
+            "type": "number",
+            "label": "材料合计（含损耗）",
+            "precision": 6,
+            "formula": "pricing.material * qty * (1 + pricing.loss / 100)",
+            "unit": "元"
+          },
+          {
+            "key": "variable",
+            "type": "number",
+            "label": "每件材料（含损耗）",
+            "precision": 6,
+            "formula": "pricing.material * (1 + pricing.loss / 100)",
+            "unit": "元/件"
+          },
+          {
+            "key": "share",
+            "type": "number",
+            "label": "每件摊开机费",
+            "precision": 6,
+            "formula": "pricing.setup / qty",
+            "unit": "元/件"
+          }
+        ]
+      }
+    ],
+    "views": [
+      {
+        "key": "inputs",
+        "title": "填齐三项查看成本 · 损耗 5% 填 5",
+        "kind": "controls",
+        "table": "pricing",
+        "fields": [
+          "setup",
+          "material",
+          "loss"
+        ]
+      },
+      {
+        "key": "curve",
+        "title": "单件成本（元/件）· 两线之差是每件开机费",
+        "kind": "chart",
+        "table": "batches",
+        "x": "qty",
+        "series": [
+          {
+            "field": "each",
+            "label": "单件成本",
+            "kind": "line",
+            "color": "#096E73"
+          },
+          {
+            "field": "variable",
+            "label": "每件材料费（含损耗）",
+            "kind": "line",
+            "color": "#C37718"
+          }
+        ],
+        "sort": {
+          "field": "qty"
+        }
+      },
+      {
+        "key": "costs",
+        "title": "六档明细 · 总成本 = 开机费 + 含损耗材料合计",
+        "kind": "table",
+        "table": "batches",
+        "fields": [
+          "qty",
+          "total",
+          "each",
+          "materials",
+          "variable",
+          "share"
+        ],
+        "sort": {
+          "field": "qty"
+        }
+      }
+    ],
+    "layout": {
+      "columns": 12,
+      "items": [
+        {
+          "view": "inputs",
+          "span": 4
+        },
+        {
+          "view": "curve",
+          "span": 8
+        },
+        {
+          "view": "costs",
+          "span": 12
+        }
+      ]
+    }
+  }
+}

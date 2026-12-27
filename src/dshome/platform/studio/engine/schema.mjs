@@ -1,6 +1,7 @@
 import { ENGINE_LIMITS as L, decimalAxis, ensure, finite, integer, key, line, list, own, shape, snapshot, unique, validScalar } from './guard.mjs';
 import { compatible, compile, notation, typeOf } from './expression.mjs';
 import { validateCanvas } from '../canvas/index.mjs';
+import { compileTool } from './tool.mjs';
 import { OPERATION_LIMITS as O, CAPABILITIES as C } from './capabilities.mjs';
 import { hasInvisibleText, hasLocalPathOrUrl, hasScriptOrCredential } from './text-guard.mjs';
 import { validateExecutionDefinition } from '../execution/model.mjs';
@@ -347,7 +348,7 @@ export function build(input) {
       on:Object.freeze({...on}),
     }));
   }
-  const visibility = new Map();
+  const visibility = new Map(), tools = new Map();
   for (const view of views.values()) {
     const p = `views.${view.key}`;
     shape(view,['key','title','kind','table','fields','x','series','group','labelField','link','sort','actions','operations','visibleWhen','extension','config'],p);
@@ -392,7 +393,9 @@ export function build(input) {
     else ensure(!own(view,'group'),p,'仅看板使用 group');
     if (view.kind === 'extension') {
       ensure(extensions.has(view.extension),p+'.extension','缺少扩展声明','EXTENSION');
-      validateCanvas(view,t);
+      if (view.extension === 'canvas') validateCanvas(view,t);
+      else if (view.extension === 'tool') tools.set(view.key, compileTool(view,t));
+      else ensure(false,p+'.extension','此扩展不是视图','EXTENSION');
     } else ensure(!own(view,'config') && !own(view,'extension'),p,'仅扩展视图允许配置 extension 和 config');
     visibility.set(view.key,predicate(view.visibleWhen,t,p+'.visibleWhen'));
   }
@@ -419,6 +422,6 @@ export function build(input) {
       visited.add(v);
     }
   }
-  return {definition,tables,views,columns,order,scans,units,commands,operations:operationPlan,triggers:triggerPlan,visibility,primaryViews,
+  return {definition,tables,views,columns,order,scans,units,commands,tools,operations:operationPlan,triggers:triggerPlan,visibility,primaryViews,
     ...(execution ? {execution} : {}),...(playbook ? {playbook} : {})};
 }

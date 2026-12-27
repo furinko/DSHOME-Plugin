@@ -1,4 +1,4 @@
-import { fieldAction, initialValues, inputValue, isHardIssueCode, isWritable, labelOf, outputProps, richLines, textOf } from './model.mjs';
+import { fieldAction, freshRowId, initialValues, inputValue, isHardIssueCode, isWritable, labelOf, outputProps, richLines, textOf } from './model.mjs';
 
 export function createInputs(React) {
   const {createElement:h,useState} = React;
@@ -74,36 +74,40 @@ export function createInputs(React) {
       field.type==='richtext' && !compact && value!=null && h(Rich,{value,t}));
   }
 
-  function openAdd({table,view,parent,saveDraft}) {
+  function newRecord({table,view,parent}) {
     const values = initialValues(table);
     if (view.link) {
       const {field,target} = view.link;
       if (parent?.[target]!=null && !table.fields.find(f=>f.key===field).transitions) values[field]=parent[target];
     }
-    saveDraft({kind:'add',view:view.key,table:table.key,values});
+    return {kind:'add',view:view.key,table:table.key,values};
   }
+  const openAdd = ctx=>ctx.saveDraft(newRecord(ctx));
   function AddRecord({ctx}) {
-    const {table,t,perform,units,draft,saveDraft,view} = ctx;
-    const {values} = draft;
+    const {table,t,perform,units,saveDraft,view} = ctx;
+    const draft = ctx.draft ?? newRecord(ctx), {values} = draft;
+    const params = table.singleton && view.kind==='controls';
     const close = ()=>saveDraft(null);
     const [error,setError] = useState('');
     const fields = table.fields.filter(f=>!f.formula);
     function submit() {
       try {
         const input = Object.fromEntries(fields.map(f => [f.key,inputValue(f,String(values[f.key]??''),t)]));
-        const id = 'r_'+Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+        const id = freshRowId();
         perform({type:'add',table:table.key,id,values:input},view.key);
         close();
       } catch (e) { setError(e.message || t('添加失败','Could not add record')); }
     }
-    return h('section',{className:'wsv-inset wsv-stack','data-draft':true,'aria-label':t('新记录','New record')},
-      h('strong',null,t('新记录','New record')),
-      fields.map(f=>h('div',{className:'wsv-field',key:f.key},labelOf(f,units),f.required||f.key===table.primary?' *':'',
-        h(Control,{field:f,value:values[f.key],raw:String(values[f.key]??''),disabled:!!f.transitions || ctx.readOnly,
+    return h('section',{className:params?'wsv-stack':'wsv-inset wsv-stack','data-draft':!!ctx.draft || undefined,
+      'aria-label':params?view.title:t('新记录','New record')},
+      !params && h('strong',null,t('新记录','New record')),
+      fields.filter(f=>!f.transitions).map(f=>h('div',{className:'wsv-field',key:f.key},labelOf(f,units),f.required||f.key===table.primary?' *':'',
+        h(Control,{field:f,value:values[f.key],raw:String(values[f.key]??''),disabled:ctx.readOnly,
           change:raw=>saveDraft({...draft,values:{...values,[f.key]:raw}}),label:labelOf(f,units),t,required:f.required||f.key===table.primary}))),
       error && h('span',{role:'alert'},error),
-      h('div',{className:'wsv-inline'},h('button',{type:'button',onClick:submit,disabled:ctx.readOnly,className:'wsv-primary'},t('添加记录','Add record')),
-        h('button',{type:'button',onClick:close},t('取消','Cancel'))));
+      h('div',{className:'wsv-inline'},h('button',{type:'button',onClick:submit,disabled:ctx.readOnly,className:'wsv-primary'},
+        params?t('应用参数','Apply values'):t('添加记录','Add record')),
+        !!ctx.draft && h('button',{type:'button',onClick:close},t('取消','Cancel'))));
   }
   return {Editor,AddRecord,openAdd};
 }

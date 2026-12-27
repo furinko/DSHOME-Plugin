@@ -40,7 +40,37 @@ await withKernel((_request, n) => (n === 1 ? call : text('DONE')), async ({ ctx,
 });
 console.log('PASS: rc.5 host reminder after next() at step 2 is dropped; tool round + final reply complete');
 
-// 2. Negative controls on the same official kernel: a rewritten, dropped or
+// A correction is a single authorized message. Host additions are stripped,
+// while a missing, modified, or repeated correction fails before dispatch.
+for (const change of ['append', 'remove', 'replace', 'duplicate']) {
+  await withKernel(() => text('incomplete'), async ({ctx, requests}) => {
+    ctx.on('agent/pre-step', async (payload, next) => {
+      const decision = await next();
+      if (payload.step !== 2) return decision;
+      const [repair] = decision.messages;
+      const messages = {
+        append: [repair, reminder],
+        remove: [],
+        replace: [{...repair, content:[text('other instructions')]}],
+        duplicate: [repair, repair],
+      };
+      return {...decision, messages:messages[change]};
+    });
+    const response = runAgent(ctx, {...options, getFeedback:() => 'repair this draft'});
+    if (change === 'append') {
+      assert.equal(await response, 'incomplete');
+      assert.equal(requests.length, 2);
+      assert.equal(requests[1].messages.at(-1).content[0].text, 'repair this draft');
+      assert.ok(!JSON.stringify(requests).includes(narrationText));
+    } else {
+      await assert.rejects(response, {code:'AGENT_SCOPE', stage:'WH-A-MESSAGES'});
+      assert.equal(requests.length, 1);
+    }
+  });
+}
+console.log('PASS: rc.5 only the exact maker correction survives host middleware');
+
+// Negative controls on the same official kernel: a rewritten, dropped or
 // duplicated Studio input, or a Studio input re-injected at step 2, still fails.
 for (const [label, shape, expected] of [
   ['rewritten input', ({ messages }) => ({ kind: 'enter', messages: [{ ...messages[0], content: [text('other instructions')] }] }), 0],

@@ -34,6 +34,40 @@ const setup = async (program, extra = {}) => {
 };
 const submit = async call=>{await call('workbench_validate');await call('workbench_submit');};
 
+test('已授权的整表超出工具容量时，在本轮内返回可修正的错误，不提交打不开的预览',async()=>{
+  const rows = Array.from({length:1025},(_,i)=>({ref:'private-'+i,price:2,qty:10}));
+  const source = {materialize:async()=>({rows,evidence:{}})};
+  const definition = {...def,extensions:[{key:'tool',version:1}],views:[{
+    key:'v',title:'汇总',kind:'extension',extension:'tool',table:'orders',
+    config:{program:'return [{type:"metric",label:"行数",value:rows.length}];'},
+  }]};
+  const result = await setup(async call=>{
+    await call('workbench_define',{definition});
+    await call('data_bind',{table:'orders',receipt:'receipt',fields:{price:'单价',ref:'编号',qty:'数量'}});
+    const out = await call('workbench_submit',{validate:true},false);
+    assert.equal(out.code,'LIMIT');
+    assert.match(out.error,/1024/);
+    assert.doesNotMatch(JSON.stringify(out),/private-/);
+    await call('workbench_ask',{question:'是否按批次查看？'});
+  },{source});
+  assert.equal(result.kind,'question');
+});
+
+test('改名和回放不会抹去历史业务限制，重复修订不叠加提醒',async()=>{
+  const revise = draft=>setup(async call=>{
+    await call('workbench_design',{goal:'修改标题',approach:'保持规则不变',cases:['算总额']});
+    await call('workbench_patch',{changes:[{op:'replace',path:'/views/0/title',value:'明细表'}]});
+    await call('workbench_test',{name:'算总额',
+      steps:[{view:'items',action:{type:'add',table:'orders',id:'a',values:{ref:'A',price:2,qty:5}}}],
+      expect:[{table:'orders',field:'cost',value:10}]});
+    await submit(call);
+  },{draft});
+  const first = await revise({definition:def,data:{},warnings:['报价不含运费']});
+  const second = await revise(first.draft);
+  assert.deepEqual(first.draft.warnings,second.draft.warnings);
+  assert.match(second.draft.warnings.join(' '),/报价不含运费/);
+});
+
 test('a division operator survives redaction in prompts and prior definitions; absolute paths do not',async()=>{
   const prior = structuredClone(def);
   prior.name = 'C:\\PrivateRoot\\Old Board';
