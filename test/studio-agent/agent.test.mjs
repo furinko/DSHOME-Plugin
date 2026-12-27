@@ -147,7 +147,7 @@ test('one exact turn, no history or preset, output omits reasoning, session clos
   assert.equal(state.section.complete,true);
   assert.equal(state.entry.required,false);
   assert.equal(state.suppressed,true);
-  assert.equal(state.request.mode,'create');
+  assert.equal('mode' in state.request,false,'AgentStartOptions omits legacy mode');
   assert.equal(state.data.header.parentSession,undefined);
   assert.equal(state.data.header.cwd,undefined);
   assert.equal(state.data.header.isSeeded,false);
@@ -328,9 +328,10 @@ test('task adapter refuses provider retry even when a retry hook would allow it'
   let decision='unset',attempts=0;
   const {state,runTask}=host({drive:async({agent,emit,reply,state:s})=>{
     attempts++;
-    decision=await s.hooks['agent/request-error']({agent,turn:1,step:1,provider:route.provider,model:route.model,
-      failure:{message:'rate',code:'RATE_LIMIT'},signal:new AbortController().signal},async()=>({kind:'retry'}));
+    decision=await s.hooks['agent/request-finish']({agent,turn:1,step:1,config:route,
+      reason:{kind:'error',failure:{message:'rate',code:'RATE_LIMIT'}},signal:new AbortController().signal},async()=>({kind:'retry'}));
   }});
+  assert.equal(state.hooks['agent/request-error'],undefined,'removed agent/request-error hook is never registered');
   await assert.rejects(runTask({prompt:'retry task',budget}),{code:'AGENT_FAILED'});
   assert.equal(decision,undefined);
   assert.equal(attempts,1);

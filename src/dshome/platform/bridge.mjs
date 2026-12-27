@@ -135,7 +135,7 @@ export function mountRemote(ctx, info, bridge, namespace) {
     try { release = await owner.remote.$mount(info); }
     catch { return; } // Remain unavailable; never borrow someone else's namespace.
     yield release;
-    const lease = owner.inject([`remote.${namespace}`], child => bridge.bind(child.get('remote')[namespace]));
+    const lease = owner.inject([`remote:${namespace}`], child => bridge.bind(child.get('remote')[namespace]));
     yield () => lease.dispose();
     await lease;
   });

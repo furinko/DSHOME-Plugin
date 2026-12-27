@@ -12,7 +12,7 @@ import { createUserMessage, defineTool, withKernel, route } from '../studio-host
 
 const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
 for (const pkg of ['dsh-agent-loop', 'dsh-session', 'dsh-session-data']) {
-  assert.equal(sdk(`@deepseek-ai/${pkg}/package.json`).version, '0.3.0-rc.5');
+  assert.equal(sdk(`@deepseek-ai/${pkg}/package.json`).version, '0.4.0-rc.1');
 }
 const { SESSION_FORMAT_VERSION, buildSessionHeader, checkSessionLog } = sdk('@deepseek-ai/dsh-session');
 const { ArraySessionData } = sdk('@deepseek-ai/dsh-session-data');

@@ -635,9 +635,13 @@ export function createAssistantManager(deps, options = {}) {
       }
       if (!ws) ws = await wsRegistry.create(dirPath, WHALE_WORKSPACE_TITLE);
       if (!ws?.id) return { cwd: dirPath, workspaceTitle: null, workspaceSetupError: 'workspaceRegistry 未返回有效分组 id，已回退普通目录。' };
+      let cwd = dirPath;
+      try {
+        cwd = wsRegistry.environments?.mainDirectory?.(ws.defaultEnvironmentId) ?? dirPath;
+      } catch { /* Fall back to the canonical directory just created. */ }
       return {
         workspaceId: ws.id,
-        cwd: typeof ws.path === 'string' && ws.path ? ws.path : dirPath,
+        cwd,
         workspaceTitle: typeof ws.title === 'string' && ws.title ? ws.title : WHALE_WORKSPACE_TITLE,
         workspaceSetupError: null,
       };

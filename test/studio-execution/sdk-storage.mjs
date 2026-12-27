@@ -13,7 +13,7 @@ import { makeDraftBlob } from '../../src/dshome/platform/studio/execution/drafts
 const root = process.env.DSH_SDK_ROOT || (process.versions.electron && process.env.DSH_INSTALL_DIR);
 assert.ok(root, 'DSH_SDK_ROOT or Electron runtime with DSH_INSTALL_DIR is required');
 const sdk = createRequire(join(root, 'package.json'));
-assert.equal(sdk('./package.json').version, '0.3.0-rc.5');
+assert.equal(sdk('./package.json').version, '0.4.0-rc.1');
 const { Context } = sdk('@deepseek-ai/cordis');
 const { Storage } = sdk('@deepseek-ai/dsh-storage');
 const { DomainFacility } = sdk('@deepseek-ai/dsh-storage-domain');

@@ -53,7 +53,7 @@ export async function mount({ cordis, cosmokit, classes }) {
   client.provide('layout', { panelInfo, selectPanel: id => panelInfo.set({ activePanelId: id }) });
   client.provide('sessions', { list: source({ byId: { s1: { id: 's1', retainedBy: { mainView: 1 } } } }) });
   client.provide('uiSession', { sessionStatus: status });
-  client.provide('uiSession.sessionStatus', status);
+  client.provide('uiSession:sessionStatus', status);
   const plugin = require('dshome-plugin');
   const fiber = client.plugin({ name: plugin.name, inject: plugin.inject, apply: plugin.apply });
   await fiber;

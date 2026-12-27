@@ -8,7 +8,7 @@ import { compileFunction } from 'node:vm';
 import { source } from './source.mjs';
 
 const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
-assert.equal(sdk('./package.json').version, '0.3.0-rc.5');
+assert.equal(sdk('./package.json').version, '0.4.0-rc.1');
 const { Context } = sdk('@deepseek-ai/cordis');
 const { TypertRegistry } = sdk('@deepseek-ai/dsh-typert-registry');
 const { RemoteAccessService } = sdk('@deepseek-ai/dsh-api-remote-access');
@@ -74,7 +74,7 @@ async function mountClient(client, bundle) {
   assert.equal(getApi(), api, 'shared api must outlive a panel change');
   return { api, async unload() {
     await fiber.dispose(); assert.equal(main().length + sidebar().length, 0);
-    assert.equal(client.get('remote.dshomePlatform'), undefined);
+    assert.equal(client.get('remote:dshomePlatform'), undefined);
   } };
 }
 

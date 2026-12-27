@@ -229,7 +229,7 @@ async function mount(client) {
     assert.equal(main(panel), undefined); assert.equal(main('conversation').component, conversation);
     assert.equal(rail(), original); assert.equal(slots.entries(workspace).length, 1);
     assert.equal(info.size(), 0);
-    assert.equal(client.get('remote.dshomePlatform'), undefined);
+    assert.equal(client.get('remote:dshomePlatform'), undefined);
     assert.equal(getEventListeners(events, 'beforeunload').length, 0);
     assert.throws(() => layout.selectPanel(panel), /not registered/);
     for (const key of [list, 'sidebar.session.action', 'sidebar.footer.action', 'conversation.hero.brand.mark',

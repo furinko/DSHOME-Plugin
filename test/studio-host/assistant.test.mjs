@@ -437,10 +437,12 @@ test('defaultSessionTarget pure helper and default workspace group registration 
     resolveByPath: async p => registry.get(p) ?? null,
     create: async (p, title) => {
       createCalls.push({ p, title });
-      const ws = { id: 'ws-whale-group-1', path: p, title };
+      const ws = { id: 'ws-whale-group-1', defaultEnvironmentId: 'env-whale-1', title,
+        get path() { throw new Error('Workspace.path removed in environment v3'); } };
       registry.set(p, ws);
       return ws;
     },
+    environments: { mainDirectory: id => { assert.equal(id, 'env-whale-1'); return [...registry.keys()][0]; } },
   };
   const fsOps = memWorkspaceFs();
   const manager = createAssistantManager({
@@ -472,9 +474,16 @@ test('dedicated workspace on real disk writes README with wx once, registers gro
   const store = createStore(taskMemory());
   const board = await seedBoard(store, novelDef(), seedData());
   let ws = null;
+  const expectedDirPath = join(tmpBase, 'whale-assistant-workspace');
+  const canonicalMainDir = join(tmpBase, 'canonical-main-from-environment');
   const wsRegistry = {
     resolveByPath: async () => ws,
-    create: async (p, title) => { ws = { id: 'ws-real-1', path: p, title }; return ws; },
+    create: async (p, title) => {
+      ws = { id: 'ws-real-1', defaultEnvironmentId: 'env-real-1', title,
+        get path() { throw new Error('Workspace.path removed in environment v3'); } };
+      return ws;
+    },
+    environments: { mainDirectory: id => { assert.equal(id, 'env-real-1'); return canonicalMainDir; } },
   };
   const hostCtx = { get: name => (name === 'workspaceRegistry' ? wsRegistry : null) };
   const manager = createAssistantManager({ store, hostCtx }, { sessionController: sc, agents: null, workspaceBaseDir: tmpBase });
@@ -486,7 +495,7 @@ test('dedicated workspace on real disk writes README with wx once, registers gro
   await manager.run({ action: 'assistantOpen', boardId: board.id }, access);
   const expectedDir = join(tmpBase, 'whale-assistant-workspace');
   for (const c of sc.calls.create.slice(0, 2)) assert.deepEqual(c, { agentPreset: 'standard', workspaceId: 'ws-real-1' });
-  assert.equal(o1.workspaceCwd, ws.path);
+  assert.equal(o1.workspaceCwd, canonicalMainDir);
   assert.equal(o1.workspaceTitle, '鲸鱼助手工作区');
 
   const readmePath = join(expectedDir, 'README.md');

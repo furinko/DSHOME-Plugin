@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { assemble, checksums, publish } from '../../../scripts/build-dshome.mjs';
 
 const sdk = process.env.DSH_SDK_ROOT || process.env.DSH_INSTALL_DIR;
-if (!sdk) throw Error('Set DSH_SDK_ROOT or DSH_INSTALL_DIR to the installed DSH 0.3.0-rc.5 SDK.');
+if (!sdk) throw Error('Set DSH_SDK_ROOT or DSH_INSTALL_DIR to the installed DSH 0.4.0-rc.1 SDK.');
 const executable = /[\\/]app\.asar[\\/]/.test(sdk) ? process.env.DSH_NODE_EXECUTABLE : process.execPath;
 if (!executable) throw Error('ASAR SDK needs DSH_NODE_EXECUTABLE');
 const temp = await realpath(tmpdir());
@@ -22,8 +22,8 @@ const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
-assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
-assert.equal(pkg.version, '0.5.0-preview.33-whale.11');
+assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '^0.4.0-rc.1');
+assert.equal(pkg.version, '0.5.0-preview.33-whale.12');
 assert.match(pkg.description, /Whale Workbench and Studio/);
 assert.deepEqual(pkg.dsh.client.inject, [
   '@deepseek-ai/dsh-api-gateway',

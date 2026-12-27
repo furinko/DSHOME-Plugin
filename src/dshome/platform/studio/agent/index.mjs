@@ -367,8 +367,14 @@ function monitor(scope, agent, catalog, run, input, route, config) {
       return messages.length === decision.messages.length ? decision : { ...decision, messages };
     } catch (error) { releaseAttempt(); run.stop(error); return { kind: 'reject' }; }
   }, { prepend: true });
-  scope.on('agent/request-error', async (payload, next) => {
+  // request-finish fires after every attempt, including successful ones. Only
+  // failed attempts may carry a retry action; passing one through on a healthy
+  // attempt would discard and resend a good response.
+  scope.on('agent/request-finish', async (payload, next) => {
     if (payload.agent !== agent) return next();
+    const kind = payload.reason?.kind;
+    if (kind !== 'error' && kind !== 'aborted') return next();
+    if (payload.signal?.aborted || run.signal.aborted) return next();
     try {
       const action = await next();
       if (action?.kind !== 'retry') return action;
@@ -505,7 +511,7 @@ async function isolatedAgent(ctx, { prompt, provider, model, signal, tools, onPr
     point = 'CREATE';
     const data = transientData(service);
     handle = await agents.createFromData(data, {
-      mode: 'create', agentOptions: { ...route }, signal: run.signal,
+      agentOptions: { ...route }, signal: run.signal,
       setup(scope, agent) {
         point = 'SETUP';
         isolated(!expected && agent.session.id === data.header.id, point);

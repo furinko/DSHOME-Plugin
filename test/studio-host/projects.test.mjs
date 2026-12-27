@@ -85,6 +85,36 @@ async function setup(t, draft = publication()) {
   return { agents, prompts, cancelled, services, host, peer, boardId, rpc, bind, binding, status, db, path, root };
 }
 
+test('existing v3 workspace binding resolves mainDirectory and never touches removed Workspace.path', async t => {
+  const { services, agents, path, root, bind } = await setup(t);
+  const p = await bind();
+  const mainCalls = [];
+  const v3ws = { id: 'ws-v3-project', defaultEnvironmentId: 'env-v3-default', title: '已有项目空间',
+    get path() { throw new Error('Workspace.path removed in v3'); } };
+  services.workspaceRegistry.resolveByPath = async cwd => { assert.equal(cwd, path); return v3ws; };
+  services.workspaceRegistry.environments = {
+    mainDirectory(id) { mainCalls.push(id); return path; },
+  };
+  const createdWith = [];
+  const originalCreate = services.sessionController.create;
+  services.sessionController.create = request => {
+    createdWith.push(request);
+    return originalCreate({ ...request, cwd: request.workspaceId === v3ws.id ? path : request.cwd });
+  };
+  const opened = await p.open();
+  assert.equal(opened.opened, true);
+  assert.deepEqual(mainCalls, ['env-v3-default']);
+  assert.equal(createdWith.length, 1);
+  assert.deepEqual(createdWith[0], { sessionId: p.sessionId, agentPreset: 'standard', workspaceId: v3ws.id });
+  assert.ok(agents.has(p.sessionId));
+
+  // A workspace whose main directory differs from the project root must not be reused.
+  const q = await bind({ version: 1, scope: { table: 'works', rowId: 'b' } });
+  services.sessionController.resolveAgent = () => ({ error: { code: 'session/not-found' } });
+  for (const id of agents.keys()) agents.delete(id);
+  services.workspaceRegistry.environments.mainDirectory = () => root;
+  await assert.rejects(q.open(), error => error.code === 'UNAVAILABLE');
+});
 test('only an explicit current binding is accepted and the private identity stays in the host', async t => {
   const { rpc, binding, status, agents, path, root, prompts, bind } = await setup(t);
   const [first] = binding.roots;

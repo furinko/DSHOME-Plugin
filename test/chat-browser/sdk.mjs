@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { compileFunction } from 'node:vm';
 
 const sdk = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
-assert.equal(sdk('./package.json').version, '0.3.0-rc.5');
+assert.equal(sdk('./package.json').version, '0.4.0-rc.1');
 const read = file => readFileSync(file, 'utf8');
 const ui = name => sdk.resolve(`@deepseek-ai/dsh-client-ui-${name}/client`);
 const base = dirname(ui('react'));

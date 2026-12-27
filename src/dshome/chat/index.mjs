@@ -78,7 +78,7 @@ export function registerChat(ctx, React) {
     yield slot('settings.section', 'reminders', Settings, { order: 90, label: () => `DSHOME · ${t('notices')}` });
 
     // Losing a status service disables alerts, never chat and navigation.
-    ctx.inject(['sessions', 'uiSession', 'uiSession.sessionStatus', 'connection', 'layout'], function alerts(owner) {
+    ctx.inject(['sessions', 'uiSession', 'uiSession:sessionStatus', 'connection', 'layout'], function alerts(owner) {
       owner.effect(() => reminders.observe(owner), 'dshome: session status');
     });
   }, 'dshome: chat navigation');

@@ -295,8 +295,12 @@ export function createAssistantProjects({ store, now, sessions, get, alive, owne
         agent = found.agent;
         if (!agent && !p.runs.length && access.authorized()) {
           const cwd = roots[0].path;
-          const workspace = await get('workspaceRegistry')?.resolveByPath?.(cwd);
-          if (workspace && !samePath(workspace.path, cwd)) throw problem('STALE');
+          const registry = get('workspaceRegistry');
+          const workspace = await registry?.resolveByPath?.(cwd);
+          const mainDir = workspace
+            ? (registry?.environments?.mainDirectory?.(workspace.defaultEnvironmentId) ?? cwd)
+            : cwd;
+          if (workspace && !samePath(mainDir, cwd)) throw problem('STALE');
           if (!access.authorized()) throw problem('DENIED');
           const target = workspace?.id ? { workspaceId: workspace.id } : { cwd };
           const created = await sc.create({ sessionId, agentPreset: 'standard', ...target });

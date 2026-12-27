@@ -1,5 +1,5 @@
 // Node 24: node test/platform-mode/run.mjs <audited TEMP package>
-// Pass --sdk to run the rc.5 SDK preflight only.
+// Pass --sdk to run the DSH 0.4.0-rc.1 SDK preflight only.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,7 +23,7 @@ if (bundle !== '--sdk') {
     if (name === 'package.json') {
       const manifest = JSON.parse(bytes);
       assert.equal(manifest.name, 'dshome-plugin');
-      assert.equal(manifest.engines.dsh, '0.3.0-rc.5');
+      assert.equal(manifest.engines.dsh, '^0.4.0-rc.1');
       console.log('candidate', manifest.version);
     }
     console.log(name, createHash('sha256').update(bytes).digest('hex'));

@@ -497,7 +497,7 @@ test('provider retry inside a maker step reserves another call and records attem
   const host = agentHost({ drive: async ({ agent, emit, state, route, pos, text }) => {
     state.calls++;
     emit('assistant/attempt', { ...pos, stream: [{ type: 'chunk', time: 1, chunk: { type: 'usage', usage: { inputTokens: 4, outputTokens: 1 } } }] });
-    const action = await state.hooks['agent/request-error']({ agent, turn: 1, step: 1, provider: route.provider, failure: { message: 'x', code: 'RATE_LIMIT' }, signal: new AbortController().signal },
+    const action = await state.hooks['agent/request-finish']({ agent, turn: 1, step: 1, config: route, reason: { kind: 'error', failure: { message: 'x', code: 'RATE_LIMIT' } }, signal: new AbortController().signal },
       async () => ({ kind: 'retry' }));
     assert.equal(action.kind, 'retry');
     state.calls++;
@@ -521,7 +521,7 @@ test('maker step budget exhaustion on retry stops with fixed code and never disp
   const host = agentHost({ drive: async ({ agent, emit, state, route, pos }) => {
     state.calls++;
     emit('assistant/attempt', { ...pos, stream: [{ type: 'chunk', time: 1, chunk: { type: 'usage', usage: { inputTokens: 1, outputTokens: 0 } } }] });
-    const action = await state.hooks['agent/request-error']({ agent, turn: 1, step: 1, provider: route.provider, failure: { message: 'x', code: 'RATE_LIMIT' }, signal: new AbortController().signal },
+    const action = await state.hooks['agent/request-finish']({ agent, turn: 1, step: 1, config: route, reason: { kind: 'error', failure: { message: 'x', code: 'RATE_LIMIT' } }, signal: new AbortController().signal },
       async () => ({ kind: 'retry' }));
     assert.equal(action, undefined, 'budget denial must prevent the retry action');
     state.retryDispatched = true;
@@ -531,6 +531,53 @@ test('maker step budget exhaustion on retry stops with fixed code and never disp
   assert.equal(host.state.calls, 1);
   assert.equal(host.state.retryDispatched, true);
   assert.equal(budget.snapshot().used.calls, 1);
+});
+
+test('agent/request-finish reserves budget only on failed attempts and ignores healthy finish reasons', async () => {
+  const reservations = [];
+  const budget = {
+    reserve(kind) {
+      reservations.push(kind);
+      return { start() {}, settle() { return { overBudget: false }; }, release() {} };
+    },
+  };
+  const host = agentHost({ drive: async ({ agent, emit, state, route, pos, text }) => {
+    const hook = state.hooks['agent/request-finish'];
+    assert.equal(typeof hook, 'function');
+    assert.equal(state.hooks['agent/request-error'], undefined);
+    const baseReservations = reservations.length; // pre-step already reserved attempt 1
+    const signal = new AbortController().signal;
+    let nextCalls = 0;
+    for (const kind of ['stop', 'tool-calls', 'max-tokens']) {
+      const out = await hook({ agent, turn: 1, step: 1, config: route, reason: { kind }, signal },
+        async () => { nextCalls++; return undefined; });
+      assert.equal(out, undefined);
+    }
+    assert.equal(nextCalls, 3);
+    assert.equal(reservations.length, baseReservations, 'healthy finishes reserve no extra model call budget');
+
+    const noRetry = await hook({ agent, turn: 1, step: 1, config: route,
+      reason: { kind: 'error', failure: { message: 'x', code: 'E' } }, signal }, async () => undefined);
+    assert.equal(noRetry, undefined);
+    assert.equal(reservations.length, baseReservations, 'no extra reservation without a retry action');
+
+    // A failed attempt settles its reservation as assistant/attempt before the
+    // waterfall decides on retry in real AgentLoop.
+    emit('assistant/attempt', { ...pos, stream: [{ type: 'chunk', time: 1,
+      chunk: { type: 'usage', usage: { inputTokens: 4, outputTokens: 1 } } }] });
+
+    state.calls++;
+    const yesRetry = await hook({ agent, turn: 1, step: 1, config: route,
+      reason: { kind: 'error', failure: { message: 'x', code: 'RATE_LIMIT' } }, signal }, async () => ({ kind: 'retry' }));
+    assert.equal(yesRetry.kind, 'retry');
+    assert.deepEqual(reservations.slice(baseReservations), ['maker']);
+
+    emit('assistant/message', { ...pos, message: { role: 'assistant', source: { kind: 'model', ...route }, content: [text('ok')] },
+      stream: [] });
+    emit('step/end', pos);
+    emit('turn/end', { turn: 1, reason: { kind: 'completed' } });
+  } });
+  assert.equal(await runAgent(host.ctx, { ...host.route, prompt: 'create', tools: [], budget }), 'ok');
 });
 
 test('maker step budget counts each model step, not tool calls or downstream tasks, and blocks the next correction step', async () => {
