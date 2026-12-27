@@ -27,6 +27,8 @@ const inside = (base, target) => {
 const hostPlatform = /^src\/dshome\/platform\/(host|wire|shared\/[a-z0-9-]+|core\/[a-z0-9-]+|apps\/[a-z0-9-]+|modules\/model|ai\/(index|llm|usage|route))\.mjs$/;
 const clientPlatform = /^src\/dshome\/platform\/(client|bridge|mode-locale|switch|wire|shared\/[a-z0-9-]+|core\/[a-z0-9-]+|apps\/[a-z0-9-]+|theme\/[a-z0-9-]+|center\/[a-z0-9-]+|modules\/[a-z0-9-]+|navigation\/[a-z0-9-]+|ai\/(client|usage|route))\.mjs$/;
 
+const chat = /^src\/dshome\/chat\/(?:(?:fold|map)\/)?[a-z-]+\.mjs$/;
+
 async function bundle(source, face, pluginVersion) {
   const client = face === 'client';
   const result = await build({
@@ -49,6 +51,12 @@ async function bundle(source, face, pluginVersion) {
     if (path === remoteInfo || path === acorn || inside(zod, path)) continue;
     const local = relative(source, path).replaceAll('\\', '/');
     if (local === ownEntry) continue;
+    // Only the client entry may compose these two independent module graphs.
+    const inChat = client && chat.test(local);
+    for (const edge of result.metafile.inputs[input].imports) {
+      if (inChat !== chat.test(edge.path)) throw Error(`会话与工作台不得交叉引用：${local} → ${edge.path}`);
+    }
+    if (inChat) continue;
     const studio = local.match(/^src\/dshome\/platform\/studio\/([a-z]+)\/([a-z0-9-]+)\.mjs$/);
     if (studio) {
       const [, area, file] = studio;
@@ -76,7 +84,8 @@ async function bundle(source, face, pluginVersion) {
     throw Error(`未授权的 ${face} 输入：${input}`);
   }
   const required = client
-    ? ['entry/client.mjs', 'platform/client.mjs', 'platform/mode-locale.mjs', 'platform/bridge.mjs',
+    ? ['entry/client.mjs', 'chat/index.mjs', 'chat/fold/index.mjs', 'chat/map/index.mjs',
+      'platform/client.mjs', 'platform/mode-locale.mjs', 'platform/bridge.mjs',
       'platform/wire.mjs', 'platform/switch.mjs', 'platform/theme/index.mjs', 'platform/theme/palette.mjs',
       'platform/theme/styles.mjs', 'platform/theme/fish.mjs', 'platform/shared/data.mjs', 'platform/shared/guard.mjs',
       'platform/core/index.mjs', 'platform/apps/index.mjs', 'platform/ai/client.mjs', 'platform/center/index.mjs',

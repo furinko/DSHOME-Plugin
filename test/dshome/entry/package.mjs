@@ -23,7 +23,7 @@ const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const files = await assemble();
 const pkg = JSON.parse(files['package.json']);
 assert.equal(pkg.name, 'dshome-plugin'); assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
-assert.equal(pkg.version, '0.5.0-preview.33-whale.10');
+assert.equal(pkg.version, '0.5.0-preview.33-whale.11');
 assert.match(pkg.description, /Whale Workbench and Studio/);
 assert.deepEqual(pkg.dsh.client.inject, [
   '@deepseek-ai/dsh-api-gateway',
@@ -112,6 +112,16 @@ await writeFile(join(reversed, 'src/dshome/entry/host.mjs'),
   "import { applyPlatform } from '../platform/host.mjs';\nimport { createStudioHost } from '../platform/studio/host/index.mjs';\nexport const name = 'dshome-plugin';\nexport const inject = ['typert'];\nexport function apply(ctx) { applyPlatform(ctx, createStudioHost); }\n", { flag: 'wx' });
 await writeFile(join(reversed, 'src/dshome/entry/client.mjs'), "import '../platform/ai/llm.mjs';\n", { flag: 'wx' });
 await assert.rejects(assemble(reversed), /未授权的 client 输入：src\/dshome\/platform\/ai\/llm\.mjs/);
+// Both client areas are valid individually. Neither may reach into the other.
+for (const [from, to] of [['chat/map', 'platform/navigation'], ['platform/navigation', 'chat/map']]) {
+  const entry = area => join(reversed, 'src/dshome', area, 'isolation.mjs');
+  await mkdir(dirname(entry(from)), { recursive: true });
+  await mkdir(dirname(entry(to)), { recursive: true });
+  await writeFile(entry(from), `import '../../${to}/isolation.mjs';`);
+  await writeFile(entry(to), '');
+  await writeFile(join(reversed, 'src/dshome/entry/client.mjs'), `import '../${from}/isolation.mjs';`);
+  await assert.rejects(assemble(reversed), /会话与工作台不得交叉引用/);
+}
 const illicit = await mutant('illicit', {
   'src/dshome/entry/host.mjs': "import '../platform/studio/maker/index.mjs';\n",
   'src/dshome/platform/studio/maker/index.mjs': "import 'node:child_process';\n",

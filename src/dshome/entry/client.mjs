@@ -1,4 +1,5 @@
 import React from 'react';
+import { registerChat } from '../chat/index.mjs';
 import { createApi, mountRemote } from '../platform/bridge.mjs';
 import { REMOTE_PLATFORM, service } from '../platform/wire.mjs';
 import { registerPlatform, platformZh, platformEn } from '../platform/client.mjs';
@@ -9,6 +10,7 @@ export const name = 'dshome-plugin';
 export const inject = ['slots', 'connection', 'locale', 'layout'];
 
 export async function apply(ctx) {
+  ctx.inject(['slots', 'locale'], function chat(owner) { registerChat(owner, React); });
   const dictionary = `${name}.workbench`;
   await ctx.effect(async function* () {
     yield ctx.locale.register(dictionary, 'zh', { ...modeZh, ...platformZh, ...studioZh });

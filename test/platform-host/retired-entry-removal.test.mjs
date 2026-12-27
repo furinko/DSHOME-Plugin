@@ -26,16 +26,17 @@ async function filesUnder(path) {
   return files;
 }
 
-test('retained source tree contains only current entry and platform modules', async () => {
+test('source tree contains only the entry, standalone chat and platform modules', async () => {
   const sources = await filesUnder(join(root, 'src'));
   const names = sources.map(file => relative(root, file).replaceAll(sep, '/')).sort();
   for (const name of names) {
-    assert.match(name, /^src\/dshome\/(entry\/(host|client)\.mjs|platform\/.+)$/, name);
+    assert.match(name, /^src\/dshome\/(entry\/(host|client)\.mjs|chat\/.+|platform\/.+)$/, name);
   }
   for (const name of ['src/dshome/entry/host.mjs', 'src/dshome/entry/client.mjs', 'src/dshome/platform/client.mjs',
     'src/dshome/platform/host.mjs', 'src/dshome/platform/switch.mjs', 'src/dshome/platform/mode-locale.mjs',
     'src/dshome/platform/theme/index.mjs', 'src/dshome/platform/theme/styles.mjs', 'src/dshome/platform/shared/data.mjs',
-    'src/dshome/platform/shared/guard.mjs']) {
+    'src/dshome/platform/shared/guard.mjs', 'src/dshome/chat/index.mjs', 'src/dshome/chat/fold/index.mjs',
+    'src/dshome/chat/map/index.mjs']) {
     assert.ok(names.includes(name), name);
   }
   for (const old of ['src/workbench', 'src/whale', 'src/dshome/adapters', 'src/dshome/data', 'src/dshome/progress',
@@ -51,13 +52,14 @@ test('retained source tree contains only current entry and platform modules', as
   }
 });
 
-test('current entries depend only on the platform and removed features cannot reappear', async () => {
+test('only the client composes chat with the platform, without the retired runtime', async () => {
   for (const face of ['host', 'client']) {
     const source = await readFile(join(root, `src/dshome/entry/${face}.mjs`), 'utf8');
     assert.deepEqual(hits(source), [], face);
     const imports = [...source.matchAll(/(?:from\s+|import\s*)['"]([^'"]+)['"]/g)].map(match => match[1]);
     assert.ok(imports.length > 0);
-    for (const specifier of imports) assert.match(specifier, /^(?:\.\.\/platform\/|react$)/, `${face}: ${specifier}`);
+    const allowed = face === 'host' ? /^\.\.\/platform\// : /^(?:\.\.\/platform\/|\.\.\/chat\/index\.mjs$|react$)/;
+    for (const specifier of imports) assert.match(specifier, allowed, `${face}: ${specifier}`);
   }
   const host = await readFile(join(root, 'src/dshome/entry/host.mjs'), 'utf8');
   const client = await readFile(join(root, 'src/dshome/entry/client.mjs'), 'utf8');
@@ -82,7 +84,8 @@ test('two builds are byte-identical and keep the current entries without retired
   const files = await assemble();
   assert.deepEqual(checksums(await assemble()), checksums(files));
   for (const marker of ['dshome-whale-platform', 'dh-make-board', 'sidebar.workspaces', 'sidebar.footer.action',
-    'dh-mode-button', 'createModeSwitch', 'dshomePlatform']) {
+    'dh-mode-button', 'createModeSwitch', 'dshomePlatform', 'dh-chat-frame', 'dh-chat-trigger',
+    'dh-turn-map', 'data-dshm-summary', 'conversation.session.header.utilities']) {
     assert.ok(files['client.js'].includes(marker), marker);
   }
   for (const marker of ['dshomePlatform', 'dshome_studio', 'applyPlatform', 'createStudioHost']) {
@@ -96,6 +99,7 @@ test('two builds are byte-identical and keep the current entries without retired
     assert.deepEqual(hits(files[file]), [], file);
   }
   assert.doesNotMatch(files['client.js'], /dshomeWhale\/run|dshomeProjectFiles\/run|installSessionUI|installWorkbench|installCompanion/);
+  assert.doesNotMatch(files['index.js'], /dh-chat-frame|dh-turn-map|data-dshm-summary|dshome-plugin\.notify/);
   assert.doesNotMatch(files['index.js'], /dshomeWhale\/run|dshomeProjectFiles\/run|dshome_manuscript|dshome_entities_/);
   assert.deepEqual([...new Set(Array.from(files['client.js'].matchAll(/\brequire\("([^"]+)"\)/g), m => m[1]))], ['react']);
 });

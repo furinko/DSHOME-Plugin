@@ -51,6 +51,8 @@ function shell(client) {
   const add = (name, kind, scope = 'root') => { children[name] = { kind, scope }; };
   add('main', 'keyed'); add('sidebar', 'single');
   add('conversation.hero.frame', 'hoc'); add('conversation.hero.brand.mark', 'single');
+  for (const id of ['conversation.input.dock', 'conversation.session.header.utilities', 'conversation.hero.options'])
+    add(id, 'list', 'session');
   add('settings.section', 'list');
   slots.register({ name: 'root', children }, noop);
   const conversation = () => null;
@@ -170,10 +172,11 @@ async function mount(client) {
     for (const [slot, suffix] of [['sidebar.session.action', 'switch'], ['sidebar.footer.action', 'fallback']]) {
       assert.equal(slots.entries(slot).filter(e => e.options.id === 'dshome-plugin.whale-' + suffix).length, 1, slot);
     }
-    for (const slot of ['conversation.session.header.utilities', 'conversation.hero.options',
-      'conversation.hero.frame', 'conversation.input.dock']) {
-      assert.equal(slots.entries(slot).length, 0, slot);
+    for (const [slot, id] of [['conversation.hero.frame', 'frame'], ['conversation.session.header.utilities', 'tools'],
+      ['conversation.hero.options', 'welcome'], ['settings.section', 'reminders']]) {
+      assert.deepEqual(slots.entries(slot).map(e => e.options.id), ['dshome-plugin.chat-' + id], slot);
     }
+    assert.equal(slots.entries('conversation.input.dock').length, 0);
   };
   checkRegistrations();
   assert.equal(getEventListeners(events, 'beforeunload').length, 1);
@@ -230,7 +233,8 @@ async function mount(client) {
     assert.equal(getEventListeners(events, 'beforeunload').length, 0);
     assert.throws(() => layout.selectPanel(panel), /not registered/);
     for (const key of [list, 'sidebar.session.action', 'sidebar.footer.action', 'conversation.hero.brand.mark',
-      'conversation.hero.frame', 'conversation.hero.options', 'conversation.input.dock'])
+      'conversation.hero.frame', 'conversation.session.header.utilities', 'conversation.hero.options',
+      'settings.section', 'conversation.input.dock'])
       assert.equal(slots.entries(key).length, Number(key === list), key);
   } };
 }
