@@ -1,4 +1,4 @@
-import { geometry, jump, keyTarget, locationText, position, scrub, wheelPixels } from './model.mjs';
+import { geometry, jump, keyTarget, locationText, position, wheelPixels } from './model.mjs';
 import { picture } from './page.mjs';
 export { mapCss } from './style.mjs';
 
@@ -120,9 +120,15 @@ export function connect({ root, native, sessionId, rail, t }) {
     if (id != null && rail.hasPointerCapture(id)) rail.releasePointerCapture(id);
   }
   function markNativeRail(on) {
-    const target = on ? nativeRailNav(body) : null;
-    if (nativeRail && nativeRail !== target) nativeRail.removeAttribute('data-dh-native-rail');
-    nativeRail = target;
+    if (nativeRail && !nativeRail.isConnected) nativeRail = null;
+    if (!on) {
+      if (nativeRail) nativeRail.removeAttribute('data-dh-native-rail');
+      nativeRail = null;
+      return;
+    }
+    // Cache the nav node once. Virtualized tick buttons unmount while hidden;
+    // never re-query them to decide whether to keep the node hidden.
+    if (!nativeRail) nativeRail = nativeRailNav(body);
     if (nativeRail && !nativeRail.hasAttribute('data-dh-native-rail')) nativeRail.setAttribute('data-dh-native-rail', '');
   }
   function hide(nodes) {
@@ -159,10 +165,10 @@ export function connect({ root, native, sessionId, rail, t }) {
   function seek(top) {
     view.port.scrollTo({ top, behavior: 'instant' });
   }
-  function dragTo(y, scale, origin) {
-    if (drag.last === y) return;
-    drag.last = y;
-    return scrub(scale, y - origin, drag.grab * scale.thumb);
+  function dragTarget() {
+    if (!map.travel || !map.range) return 0;
+    const next = drag.baseTop + (drag.y - drag.startY) * (map.range / map.travel);
+    return Math.max(0, Math.min(map.range, next));
   }
 
   function draw() {
@@ -199,8 +205,7 @@ export function connect({ root, native, sessionId, rail, t }) {
       pageOrigin = null;
     }
     markNativeRail(map.range > 0);
-    const railTop = rail.getBoundingClientRect().top;
-    const target = drag && dragTo(drag.y, map, railTop);
+    const target = drag ? dragTarget() : null;
     const pos = position(map, target ?? top);
     const origin = port.getBoundingClientRect().top + port.clientTop - top;
     if (!page || origin !== pageOrigin || pos.offset < page.start || pos.offset + map.strip > page.end + .001) {
@@ -213,9 +218,9 @@ export function connect({ root, native, sessionId, rail, t }) {
         if (lane.getAttribute('d') !== path) lane.setAttribute('d', path);
       });
     }
-    // Finish geometry reads before seeking. The next native scroll event
-    // reconciles rounding and host history loads without a forced readback.
-    if (target != null && target !== top) seek(target);
+    // While dragging, thumb and seek share the exact same target; never redraw
+    // thumb from a readback scrollTop on the same gesture (prevents ping-pong).
+    if (target != null && Math.abs(target - top) >= 0.5) seek(target);
     render(pos);
   }
 
@@ -240,8 +245,7 @@ export function connect({ root, native, sessionId, rail, t }) {
     rail.setPointerCapture(e.pointerId);
     rail.focus({ preventScroll: true });
     clearTip();
-    drag = { id: e.pointerId, top, view: map.view, range: map.range, y: e.clientY, last: e.clientY,
-      grab: (y - position(map, target).top) / map.thumb };
+    drag = { id: e.pointerId, top, view: map.view, range: map.range, startY: e.clientY, y: e.clientY, baseTop: target };
     rail.setAttribute('data-drag', '');
     if (target !== top) seek(target);
     queue();
@@ -260,10 +264,10 @@ export function connect({ root, native, sessionId, rail, t }) {
   });
   on('pointerup', e => {
     if (e.pointerId !== drag?.id) return;
-    const next = ready() && ruler();
-    if (next?.range) {
-      const top = dragTo(e.clientY, next, rail.getBoundingClientRect().top);
-      if (top != null) seek(top);
+    drag.y = e.clientY;
+    if (map?.range) {
+      const target = dragTarget();
+      if (Math.abs(target - view.port.scrollTop) >= 0.5) seek(target);
     }
     release();
     queue(MEASURE);

@@ -17,8 +17,8 @@ export const mapCss = `
   .dh-chat-frame:has(> .dh-turn-map[data-live]) > .dh-chat-native [data-conversation-scroll]::-webkit-scrollbar {
     display:none; width:0; height:0;
   }
-  .dh-chat-native nav[data-dh-native-rail] {display:none !important}
 }
+.dh-chat-native nav[data-dh-native-rail] {display:none !important}
 .dh-turn-map {
   --dh-map-edge:color-mix(in srgb,var(--dsw-alias-brand-primary) 76%,var(--dsw-alias-label-primary));
   display:none; position:absolute; right:3px; top:8px; z-index:2; width:calc(var(--dh-turn-lane,6px) - 6px);

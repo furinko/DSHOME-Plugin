@@ -457,5 +457,38 @@ export async function runMapPrependScenario(page) {
   });
   assert.ok(Math.abs(endState.actualRatio - endState.scrollRatio) < 0.03,
     `thumb position matches scroll ratio after release (${endState.actualRatio.toFixed(3)} vs ${endState.scrollRatio.toFixed(3)})`);
+
+  // Holding thumb stationary mid-drag must not oscillate between target and readback.
+  const thumb2 = await page.locator('.dh-map-thumb').boundingBox();
+  const gx = thumb2.x + thumb2.width / 2, gy = thumb2.y + 10;
+  await page.mouse.move(gx, gy);
+  await page.mouse.down();
+  await page.mouse.move(gx, gy + 30, { steps: 4 });
+  await page.waitForTimeout(80);
+  const samples = [];
+  for (let i = 0; i < 3; i++) {
+    samples.push(await page.evaluate(() => ({
+      top: document.querySelector('[data-conversation-scroll]').scrollTop,
+      transform: document.querySelector('.dh-map-thumb').style.transform,
+    })));
+    await page.waitForTimeout(60);
+  }
+  await page.mouse.up();
+  assert.equal(samples[0].transform, samples[1].transform, 'thumb transform stable while pointer held still');
+  assert.equal(samples[1].transform, samples[2].transform, 'thumb transform stable across extra frames');
+  assert.ok(Math.abs(samples[0].top - samples[2].top) < 1, 'scrollTop stable while pointer held still (no ping-pong)');
+
+  // Host virtualizer unmounts inner tick buttons when hidden: node must stay hidden (no hide/show loop).
+  const railState = await page.evaluate(async () => {
+    const nav = document.querySelector('nav[data-dh-native-rail]');
+    if (!nav) return { missing: true };
+    for (const btn of nav.querySelectorAll('button[data-index]')) btn.remove();
+    const port = document.querySelector('[data-conversation-scroll]');
+    port.dispatchEvent(new Event('scroll'));
+    await new Promise(r => setTimeout(r, 150));
+    return { marked: nav.hasAttribute('data-dh-native-rail'), display: getComputedStyle(nav).display };
+  });
+  assert.ok(!railState.missing, 'native nav was marked before button unmount');
+  assert.ok(railState.marked && railState.display === 'none', 'native nav stays hidden after virtualizer unmounts buttons');
   console.log('PASS native scrollbar hidden, host tick rail hidden/returned, prepend history redraw & thumb drag sync');
 }
