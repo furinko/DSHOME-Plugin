@@ -103,10 +103,11 @@ export async function mount({ cordis, cosmokit, classes }) {
         items.map(({ turn, response, anchorKey }) => row(anchorKey, 'assistant-step', response, turn)),
         nativeGroup && h(NativeProcessGroup, { key: 'native-process-group' })));
     return h('div', { className: c.viewArea }, h('div', { className: v.frame },
-      h('div', { className: n.slot }, h('nav', { className: n.frame, 'data-host-rail': '' },
+      h('div', { className: n.slot }, h('nav', { className: n.frame, 'aria-label': '轮次导航', 'data-host-rail': '' },
         h('div', null, h('div', null,
           h('button', { className: n.mark, title: '历史', 'data-index': 0, 'aria-current': 'true' }, '1'),
           h('button', { className: n.mark, title: '历史 2', 'data-index': 1 }, '2'))))),
+      h('div', { className: v.asideSlot, 'data-chat-aside': '' }),
       h('div', { className: v.root }, h('div', { className: v.scroll }, column))));
   }
 
@@ -123,6 +124,8 @@ export async function mount({ cordis, cosmokit, classes }) {
         h('div', { className: c.headerUtilities }, h(hero ? Welcome : Entry, hooks))),
       h('div', { className: c.body, 'data-conversation-content': '', 'data-conversation-variant': variant,
         'data-conversation-session': id, 'data-content-phase': phase },
+      h('nav', { 'data-decoy-rail': '', 'aria-label': '面板辅助导航', style: { position: 'absolute', left: 0, top: 0, width: 20, height: 20, overflow: 'hidden', pointerEvents: 'none' } },
+        h('button', { 'data-index': 0 }, '0')),
       h(Frame, { usePanelInfo: panelInfo.use, hero },
         h('div', { className: c.scrollBody, 'data-conversation-scroll': '' },
           chat && h(Transcript, { state, nativeGroup }),

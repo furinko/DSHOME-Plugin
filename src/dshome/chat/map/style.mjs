@@ -18,7 +18,9 @@ export const mapCss = `
     display:none; width:0; height:0;
   }
 }
-.dh-chat-native nav[data-dh-native-rail] {display:none !important}
+/* Host TurnNavigator <nav> sits in ChatView's first slot beside [data-chat-aside]. Keying off the
+   live, scrollable minimap (never tick buttons or cached nodes) survives virtualizer unmounts and extra navs. */
+.dh-chat-frame:has(> .dh-turn-map[data-live][aria-disabled="false"]) > .dh-chat-native div:has(> [data-chat-aside]) > div:not([data-chat-aside]):not([data-chat-flow]) > nav {display:none !important}
 .dh-turn-map {
   --dh-map-edge:color-mix(in srgb,var(--dsw-alias-brand-primary) 76%,var(--dsw-alias-label-primary));
   display:none; position:absolute; right:3px; top:8px; z-index:2; width:calc(var(--dh-turn-lane,6px) - 6px);

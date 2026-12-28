@@ -35,17 +35,6 @@ function transcript(native, body) {
 const SCROLL = 0, MEASURE = 1, DISCOVER = 2;
 const move = (el, y) => { el.style.transform = `translateY(${y}px)`; };
 
-// Host TurnNavigator <nav> carries data-index turn buttons outside the message
-// flow. Identify by structure, never by hashed CSS-module class names.
-function nativeRailNav(body) {
-  if (!body) return null;
-  for (const nav of body.querySelectorAll('nav')) {
-    if (nav.classList.contains('dh-turn-map') || nav.closest('[data-chat-flow],[data-composer-seat],dialog')) continue;
-    if (nav.querySelector('button[data-index]')) return nav;
-  }
-  return null;
-}
-
 export function connect({ root, native, sessionId, rail, t }) {
   const body = root?.closest(content), win = body?.ownerDocument.defaultView;
   if (!sessionId || !native || !rail || !win?.ResizeObserver || !win.MutationObserver) return;
@@ -53,7 +42,7 @@ export function connect({ root, native, sessionId, rail, t }) {
   const tip = rail.querySelector('.dh-map-tip'), line = rail.querySelector('.dh-map-line');
   const controller = new win.AbortController();
   const { signal } = controller;
-  let view, map, page, pageOrigin = null, nativeRail = null, trackTop, drag, hover, timer, frame, pending = DISCOVER;
+  let view, map, page, pageOrigin = null, trackTop, drag, hover, timer, frame, pending = DISCOVER;
   let observed = new Set();
   const current = () => view && root.isConnected && root.contains(native) &&
     body.dataset.conversationSession === sessionId && body.dataset.conversationVariant === 'main' &&
@@ -119,23 +108,10 @@ export function connect({ root, native, sessionId, rail, t }) {
     rail.removeAttribute('data-drag');
     if (id != null && rail.hasPointerCapture(id)) rail.releasePointerCapture(id);
   }
-  function markNativeRail(on) {
-    if (nativeRail && !nativeRail.isConnected) nativeRail = null;
-    if (!on) {
-      if (nativeRail) nativeRail.removeAttribute('data-dh-native-rail');
-      nativeRail = null;
-      return;
-    }
-    // Cache the nav node once. Virtualized tick buttons unmount while hidden;
-    // never re-query them to decide whether to keep the node hidden.
-    if (!nativeRail) nativeRail = nativeRailNav(body);
-    if (nativeRail && !nativeRail.hasAttribute('data-dh-native-rail')) nativeRail.setAttribute('data-dh-native-rail', '');
-  }
   function hide(nodes) {
     release();
     map = page = null;
     pageOrigin = null;
-    markNativeRail(false);
     rail.removeAttribute('data-live');
     observe(nodes);
   }
@@ -211,7 +187,6 @@ export function connect({ root, native, sessionId, rail, t }) {
       page = null;
       pageOrigin = null;
     }
-    markNativeRail(map.range > 0);
     const target = drag ? dragTarget() : null;
     const pos = position(map, target ?? top);
     const origin = port.getBoundingClientRect().top + port.clientTop - top;
@@ -322,7 +297,6 @@ export function connect({ root, native, sessionId, rail, t }) {
     observed.clear();
     justObserved.clear();
     release();
-    markNativeRail(false);
     rail.removeAttribute('data-live');
   }
   try { draw(); } catch (error) { dispose(); throw error; }

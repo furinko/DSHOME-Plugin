@@ -480,16 +480,17 @@ export async function runMapPrependScenario(page) {
 
   // Host virtualizer unmounts inner tick buttons when hidden: node must stay hidden (no hide/show loop).
   const railState = await page.evaluate(async () => {
-    const nav = document.querySelector('nav[data-dh-native-rail]');
+    const nav = document.querySelector('[data-host-rail]');
     if (!nav) return { missing: true };
     for (const btn of nav.querySelectorAll('button[data-index]')) btn.remove();
     const port = document.querySelector('[data-conversation-scroll]');
     port.dispatchEvent(new Event('scroll'));
     await new Promise(r => setTimeout(r, 150));
-    return { marked: nav.hasAttribute('data-dh-native-rail'), display: getComputedStyle(nav).display };
+    return { display: getComputedStyle(nav).display, decoyDisplay: getComputedStyle(document.querySelector('[data-decoy-rail]')).display };
   });
-  assert.ok(!railState.missing, 'native nav was marked before button unmount');
-  assert.ok(railState.marked && railState.display === 'none', 'native nav stays hidden after virtualizer unmounts buttons');
+  assert.ok(!railState.missing, 'native nav exists before button unmount');
+  assert.equal(railState.display, 'none', 'native nav stays hidden after virtualizer unmounts buttons');
+  assert.notEqual(railState.decoyDisplay, 'none', 'other nav with data-index buttons is not hidden by turn-rail rule');
   console.log('PASS native scrollbar hidden, host tick rail hidden/returned, prepend history redraw & thumb drag sync');
 }
 
