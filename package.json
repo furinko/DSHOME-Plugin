@@ -1,6 +1,6 @@
 {
   "name": "dshome-plugin",
-  "version": "0.5.0-preview.33-whale.20",
+  "version": "0.5.0-preview.33-whale.21",
   "private": true,
   "description": "Whale Workbench and Studio for DeepSeek Harness: editable workbenches, declarative AI operations, triggers, budgets and isolated source-backed authoring.",
   "keywords": [

@@ -109,12 +109,25 @@ export function createUi(React) {
     assistant ? chat : el('header', 'cap', h('h2', { id: titleId }, title), chat, icon('×', t('Cancel'), onClose, { disabled: busy })), children));
   }
   function Tide() {
-    return h('svg', { viewBox: '0 0 460 190', preserveAspectRatio: 'xMaxYMax meet', className: 'whc-tide', 'aria-hidden': true },
-      h('circle', { cx: 300, cy: 85, r: 68, fill: 'currentColor', opacity: .1 }),
-      ...[0, 1, 2].map(i => h('path', { key: i, opacity: .12 + .05 * i, fill: 'currentColor', transform: `translate(0 ${i * 22})`,
-        d: 'M0 173Q84 165 156 116T310 110Q385 145 460 53V190H0Z' })),
-      h('path', { d: 'M223 125q17-30 49-19c27 10 39 10 56-12-7-13-4-25 4-33l7 16q8-7 25-4-7 18-25 20-29 68-116 32Z', fill: 'currentColor', opacity: .72 }),
-      h('path', { d: 'M246 90q-3-16-20-12m25 12q4-21 20-18M155 48q6-2 10 4 4-8 14-7M190 28q6-2 9 3 3-6 12-7', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', fill: 'none', opacity: .56 }));
+    const waves = [
+      'M20 156 C90 148 140 128 205 124 C270 120 330 96 450 78',
+      'M20 144 C95 132 155 112 225 108 C295 104 350 86 450 66',
+      'M20 132 C105 118 165 98 238 94 C310 90 362 74 450 55',
+      'M20 120 C112 104 178 86 252 81 C322 76 372 62 450 44',
+      'M20 108 C118 92 190 74 265 70 C334 66 384 50 450 34',
+    ];
+    return h('svg', { viewBox: '0 0 460 190', preserveAspectRatio: 'xMaxYMid meet', className: 'whc-tide', 'aria-hidden': true },
+      h('defs', null,
+        h('linearGradient', { id: 'whc-tide-fade', gradientUnits: 'userSpaceOnUse', x1: 20, y1: 0, x2: 440, y2: 0 },
+          h('stop', { offset: 0, stopColor: 'currentColor', stopOpacity: 0 }),
+          h('stop', { offset: .42, stopColor: 'currentColor', stopOpacity: .36 }),
+          h('stop', { offset: 1, stopColor: 'currentColor', stopOpacity: .74 }))),
+      ...waves.map((d, i) => h('path', { key: i, d, fill: 'none', stroke: 'url(#whc-tide-fade)', strokeWidth: 1.3, strokeLinecap: 'round' })),
+      h('circle', { cx: 348, cy: 76, r: 42, fill: 'none', stroke: 'currentColor', strokeWidth: 1.1, opacity: .22 }),
+      h('path', { d: 'M348 34 A42 42 0 0 1 390 76', fill: 'none', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', opacity: .4 }),
+      h('path', { d: 'M322 48 A34 34 0 1 0 376 106', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round', opacity: .26 }),
+      h('circle', { cx: 286, cy: 28, r: 1.8, fill: 'currentColor', opacity: .32 }),
+      h('circle', { cx: 412, cy: 128, r: 1.6, fill: 'currentColor', opacity: .28 }));
   }
   function Cover({ app }) {
     return el('div', 'cover', app.modules.slice(0, 4).map(m => h('div', { className: 'whc-mini ' + m.kind, key: m.key },
