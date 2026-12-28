@@ -153,11 +153,18 @@ export function authoring(React, ui) {
     const { session, locale, t, state } = x;
     const boards = (x.activeBoards ?? x.boards).filter(board => board.archived !== true);
     const page = x.s?.page;
-    return row(page !== 'create' && btn('＋ ' + t('Create'), () => session.open('create'), false, page ? '' : 'primary'),
-      page !== 'manual' && btn(t('Blank'), () => session.open('manual', { definition: emptyDefinition(locale), data: {} })),
-      page !== 'import' && btn(t('Import'), () => session.open('import')),
-      page !== 'compose' && btn(t('Compose'), () => session.open('compose'), !boards.length),
-      page !== 'upgrade' && state?.boards?.some(b => !isArchived(state, b)) && btn(t('Upgrade'), () => session.open('upgrade')));
+    const item = (key, label, onClick, extraDisabled = false) => {
+      const current = page === key;
+      return btn(label, onClick, current || extraDisabled, '', { 'aria-pressed': current });
+    };
+    return h('div', { className: 'wsc-row wsc-newmenu-row' },
+      h('div', { className: 'wsc-seg wsc-newmenu', role: 'group', 'aria-label': t('Create') },
+        item('create', t('Create'), () => session.open('create')),
+        item('manual', t('Blank'), () => session.open('manual', { definition: emptyDefinition(locale), data: {} })),
+        item('import', t('Import'), () => session.open('import')),
+        item('compose', t('Compose'), () => session.open('compose'), !boards.length)),
+      page !== 'upgrade' && state?.boards?.some(b => !isArchived(state, b))
+        ? btn(t('Upgrade'), () => session.open('upgrade'), false, 'plain') : null);
   }
   return { NewMenu, pages: { create: Start, manual: Designer, import: Import, upgrade: Upgrade, compose: Compose, share: Share, refresh: Refresh, bind: Bind } };
 }

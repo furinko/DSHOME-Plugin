@@ -35,12 +35,14 @@ export const css = `
   font-size:11.5px;font-weight:400;line-height:1.25;color:var(--whn-muted)
 }
 .whn-rail .whn-filters{
-  display:flex;flex-wrap:nowrap;gap:2px;margin:6px var(--whn-inset);padding:2px;border-radius:9px;
-  background:color-mix(in srgb,var(--whn-muted) 9%,transparent);color:var(--whn-muted)
+  display:flex;flex-wrap:nowrap;gap:2px;margin:6px var(--whn-inset);padding:3px;border-radius:10px;
+  border:1px solid color-mix(in srgb,var(--whn-muted) 22%,transparent);
+  background:color-mix(in srgb,var(--whn-muted) 11%,transparent);color:var(--whn-muted)
 }
-.whn-rail .whn-filters button{flex:1 1 0;justify-content:center;padding:3px 4px;min-height:26px;font-size:11.5px;line-height:1.2;border-radius:7px}
+.whn-rail .whn-filters button{flex:1 1 0;justify-content:center;padding:3px 4px;min-height:26px;font-size:11.5px;line-height:1.2;border-radius:7px;font-weight:500}
 .whn-rail .whn-filters button[aria-pressed=true]{
-  background:color-mix(in srgb,var(--whn-accent) 14%,transparent);color:var(--whn-accent);font-weight:600
+  background:color-mix(in srgb,var(--whn-accent) 15%,transparent);color:var(--whn-accent);font-weight:650;
+  box-shadow:0 1px 3px color-mix(in srgb,var(--whn-accent) 18%,transparent)
 }
 .whn-rail h3,.whn-rail p{margin:0;padding:10px var(--whn-pad) 4px;color:var(--whn-muted);font-size:12px}
 .whn-rail h3{display:flex;align-items:center;justify-content:space-between;font-weight:550}

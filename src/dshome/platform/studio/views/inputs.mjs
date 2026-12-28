@@ -24,7 +24,7 @@ export function createInputs(React) {
 
   function Control({field,value,raw,change,t,disabled,invalid,label,compact,required,onBlur,onKeyDown}) {
     const props = {value:raw, onChange:e=>change(e.target.value),disabled,'aria-invalid':invalid||undefined,
-      'aria-label':label,'aria-required':required||undefined,onBlur,onKeyDown};
+      'aria-label':label,'aria-required':required||undefined,title:compact&&raw?raw:undefined,onBlur,onKeyDown};
     if (field.type === 'enum' || field.type === 'boolean') {
       const values = field.type === 'boolean' ? [true,false] : field.options;
       return h('select', props,

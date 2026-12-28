@@ -119,4 +119,5 @@ export const css = `
   .wsv-tool .wsv-tool-grid button{padding-inline:3px}.wsv-tool-metric output{font-size:1.3em}}
 @container wsv (max-width:740px){.wsv-root .wsv-grid{display:flex;flex-direction:column;align-items:stretch}}
 @container wsvcard (max-width:290px){.wsv-root .wsv-pad{padding:8px}.wsv-root .wsv-row:not(.wsv-picker){flex-wrap:wrap}.wsv-root .wsv-row>button{max-width:100%}}
+.wsv-root td:has(input[inputmode=decimal]){width:108px;min-width:96px}
 `;

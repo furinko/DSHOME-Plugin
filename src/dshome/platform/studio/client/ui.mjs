@@ -156,4 +156,10 @@ export const style = `
 .wsc-panel-nav>.wsc-row{gap:6px;flex-wrap:wrap}
 .wsc-panel-nav>.wsc-row>.wsc-btn{min-height:30px;padding:4px 10px;font-size:12px}
 .wsc-tabs>.wsc-btn[data-studio-home]{color:var(--ws-muted);font-weight:550}
+.wsc-root .wsc-seg>.wsc-btn[aria-pressed=true]:disabled{opacity:1;cursor:default}
+.wsc-root .wsc-newmenu-row{row-gap:6px;column-gap:10px}
+.wsc-root .wsc-newmenu>.wsc-btn{white-space:nowrap;font-size:12px;min-height:30px;padding:3px 11px}
+.wsc-root .wsc-project-compact{border-color:transparent;background:transparent;padding:0 4px;min-height:28px}
+.wsc-root .wsc-project-compact>.wsc-row{min-height:28px;flex-wrap:nowrap}
+.wsc-root .wsc-project-compact .wsc-project-brief{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 `;

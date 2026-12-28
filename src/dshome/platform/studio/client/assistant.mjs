@@ -172,6 +172,11 @@ const style = `
 .wsc-asst-op{font-size:12px;padding:5px 6px;border-radius:6px;background:var(--dsw-alias-bg-base)}
 .wsc-asst .wsc-btn[data-confirm-card-btn],.wsc-asst .wsc-btn[data-check-card-receipt],.wsc-asst .wsc-btn[data-task-proposal-approve]{background:var(--dsw-alias-button-primary-fill,var(--ws-accent));color:#fff;border-color:transparent;font-weight:600}
 .wsc-asst .wsc-btn[data-confirm-card-btn]:not(:disabled):hover,.wsc-asst .wsc-btn[data-check-card-receipt]:not(:disabled):hover,.wsc-asst .wsc-btn[data-task-proposal-approve]:not(:disabled):hover{background:var(--dsw-alias-button-primary-hover,var(--ws-accent));color:#fff;border-color:transparent}
+.wsc-asst .wsc-asst-card[data-card-status=pending] .wsc-card-status-tag{color:var(--ws-accent)}
+.wsc-asst .wsc-asst-card[data-card-status=committing] .wsc-card-status-tag{color:var(--ws-accent)}
+.wsc-asst .wsc-asst-card[data-card-status=uncertain] .wsc-card-status-tag{color:var(--dsw-alias-state-warn-primary,#b45309);font-weight:650}
+.wsc-asst .wsc-asst-card[data-card-status=failed] .wsc-card-status-tag,.wsc-asst .wsc-asst-card[data-card-status=error] .wsc-card-status-tag{color:var(--ws-danger)}
+.wsc-asst .wsc-asst-card[data-card-status=committed] .wsc-card-status-tag,.wsc-asst .wsc-asst-card[data-card-status=rejected] .wsc-card-status-tag{color:var(--ws-muted)}
 @container studio (max-width:980px){.wsc-mainrow{flex-direction:column;overflow:auto}.wsc-asst{width:100%;min-width:0;max-height:52%;border-left:none;border-top:1px solid var(--ws-line)}}
 `;
 
@@ -245,7 +250,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
     return h('div', { className: 'wsc-asst-card', 'data-assistant-card': card.cardId, 'data-card-kind': card.kind, 'data-card-status': card.status },
       h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'nowrap' } },
         h('strong', { style: { flex: '1', minWidth: '0', overflowWrap: 'anywhere' } }, card.title),
-        h('span', { className: 'wsc-flag', style: { flex: 'none', whiteSpace: 'nowrap' } }, statusLabel)),
+        h('span', { className: 'wsc-flag wsc-card-status-tag', style: { flex: 'none', whiteSpace: 'nowrap' } }, statusLabel)),
       card.summary ? note(card.summary) : null,
       !isDesign && Array.isArray(card.ops) && card.ops.length > 0 ? h(InlineOps, { card, t }) : null,
       isDesign && card.diff?.length

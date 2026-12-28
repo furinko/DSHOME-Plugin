@@ -110,6 +110,8 @@ const css = `
 .wsc-pb-batch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;border-top:1px solid var(--ws-line);padding-top:5px;margin-top:1px}
 .wsc-pb-batch .wsc-pb-info{font-size:11.5px;line-height:1.4;flex:1 1 220px}
 .wsc-pb .wsc-pb-batch .wsc-btn{padding:2px 10px;min-height:26px;font-size:11.5px;white-space:nowrap;border-radius:7px}
+.wsc-pb{padding:8px 12px;gap:6px}
+.wsc-pb-status:not(:has(button)){padding:2px 2px;border-color:transparent;background:transparent}
 `;
 
 export function createPlaybookPanel(React, ui, options = {}) {
@@ -390,7 +392,7 @@ export function createPlaybookPanel(React, ui, options = {}) {
           : null,
       ) : null,
 
-      focusStage && (focusStage.state === 'needs_review' || pending.length > 0)
+      focusStage && pending.length > 0
         ? h('div', { className: 'wsc-pb-props', 'data-playbook-proposals': 'true' },
             h('div', { className: 'wsc-pb-list-head' },
               h('span', { className: 'wsc-pb-badge' }, t2('阶段提案', 'Stage proposals')),
