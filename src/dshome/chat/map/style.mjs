@@ -31,11 +31,13 @@ export const mapCss = `
 .dh-turn-map .dh-map-you {fill:currentColor; opacity:.88}
 .dh-turn-map .dh-map-thumb {
   position:absolute; inset:0 0 auto; box-sizing:border-box; border-radius:4px; cursor:grab;
-  background:color-mix(in srgb,currentColor 9%,transparent); border:1px solid var(--dh-map-edge);
+  background:color-mix(in srgb,currentColor 6%,transparent);
+  border:1px solid color-mix(in srgb,var(--dh-map-edge) 45%,transparent);
 }
 .dh-turn-map[aria-disabled=true],.dh-turn-map[aria-disabled=true] .dh-map-thumb {cursor:default; touch-action:auto}
 .dh-turn-map[aria-disabled=false]:is(:hover,:focus-visible,[data-drag]) .dh-map-thumb {
-  background:color-mix(in srgb,currentColor 16%,transparent); box-shadow:inset 0 0 0 1px var(--dh-map-edge);
+  background:color-mix(in srgb,currentColor 14%,transparent);
+  border-color:var(--dh-map-edge); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dh-map-edge) 45%,transparent);
 }
 .dh-turn-map[data-drag],.dh-turn-map[data-drag] .dh-map-thumb {cursor:grabbing}
 .dh-turn-map[data-drag] :is(svg,.dh-map-thumb,.dh-map-line) {will-change:transform}

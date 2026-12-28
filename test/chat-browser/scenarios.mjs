@@ -292,3 +292,77 @@ export async function runMapObserverScenario(page) {
     'real resize after initial delivery still schedules MEASURE from ResizeObserver: ' + JSON.stringify(result));
   console.log('PASS ResizeObserver initial deliveries deduped across page observations, real resizes still measure');
 }
+
+
+export async function runTurnJumpAndNoticeScenarios(page) {
+  const assert = (await import('node:assert/strict')).default;
+  const trigger = page.locator('.dh-chat-trigger');
+  const gone = selector => page.locator(selector).waitFor({ state: 'detached' });
+  const visible = selector => page.locator(selector).first().waitFor({ state: 'visible' });
+
+  // 1. Jump from toolkit to transcript turn closes dialog, scrolls and flashes target row.
+  await page.evaluate(() => {
+    window.fixture.language.set('zh');
+    window.fixture.change({ id: 's1', phase: 'active', state: 'ok' });
+  });
+  await page.waitForFunction(() => document.querySelector('[data-conversation-content]')?.dataset.conversationSession === 's1');
+  await page.waitForTimeout(200);
+  await trigger.click();
+  await visible('dialog.dh-chat-tools');
+  const search = page.getByRole('searchbox');
+  await search.fill('#30');
+  await page.waitForFunction(() => document.querySelectorAll('dialog .dh-turn-jump').length === 1);
+  const jumpBtns = page.locator('dialog .dh-turn-jump');
+  assert.equal(await jumpBtns.count(), 1, 'one match for #30');
+  await jumpBtns.click();
+  await gone('dialog.dh-chat-tools');
+  await visible('[data-dh-jump-flash]');
+  assert.match(await page.locator('[data-dh-jump-flash]').innerText(), /第 30 次检查|30/);
+  await page.waitForTimeout(1250);
+  assert.equal(await page.locator('[data-dh-jump-flash]').count(), 0, 'jump highlight cleaned up after timeout');
+
+  // 2. Match navigation moves active preview and dialog uses segmented tabs.
+  await trigger.click();
+  await visible('dialog.dh-chat-tools');
+  assert.equal(await page.locator('dialog .dh-chat-seg button[aria-pressed]').count(), 2, 'segmented tab buttons present');
+  await search.fill('计划');
+  await page.waitForFunction(() => document.querySelectorAll('dialog details').length >= 2);
+  await page.locator('dialog button[aria-label="下一个匹配"]').click();
+  await page.waitForTimeout(100);
+  assert.match(await page.locator('dialog .dh-chat-match-bar p[role="status"]').innerText(), /2\/74/);
+  await page.keyboard.press('Escape');
+  await gone('dialog.dh-chat-tools');
+
+  // 3. Completion notice shows banner, dismiss button clears it; approval banner persists until viewed.
+  await trigger.click();
+  await visible('dialog.dh-chat-tools');
+  await page.locator('dialog .dh-chat-seg button', { hasText: '提醒设置' }).click();
+  await page.getByRole('switch', { name: '当前回合结束' }).check();
+  await page.keyboard.press('Escape');
+  await gone('dialog.dh-chat-tools');
+
+  await page.evaluate(() => {
+    window.fixture.status.set(new Map([['s1', { running: true }]]));
+    window.fixture.status.set(new Map([['s1', { running: false }]]));
+  });
+  await visible('.dh-chat-notice[data-kind="done"]');
+  assert.match(await page.locator('.dh-chat-notice').innerText(), /当前回合已完成/);
+  await page.locator('.dh-chat-notice-close').click();
+  await gone('.dh-chat-notice');
+  assert.equal(await trigger.getAttribute('data-notice'), null);
+
+  await page.evaluate(() => {
+    window.fixture.status.set(new Map([['s1', { running: true, pendingInteraction: null }]]));
+    window.fixture.status.set(new Map([['s1', { running: true, pendingInteraction: { key: 'pw-1', kind: 'approval' } }]]));
+  });
+  await visible('.dh-chat-notice[data-kind="blocking"]');
+  assert.match(await page.locator('.dh-chat-notice').innerText(), /等待确认/);
+  await page.locator('.dh-chat-notice-view').click();
+  await gone('.dh-chat-notice');
+  assert.equal(await trigger.getAttribute('data-notice'), null);
+  await page.evaluate(() => {
+    window.fixture.status.set(new Map([['s1', { running: true, pendingInteraction: null }]]));
+    window.fixture.status.set(new Map([['s1', { running: false }]]));
+  });
+  console.log('PASS turn jump to transcript with highlight, match navigation, segmented tabs and graded notice banners');
+}

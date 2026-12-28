@@ -294,3 +294,42 @@ test('preferences persist under v2, read v1 fallback, filter non-booleans and su
   throwing.localStorage.getItem = () => { throw new Error('denied'); };
   assert.equal(createReminders(throwing).getSnapshot().prefs.enabled, true);
 });
+
+
+test('approval and question reminders persist without auto-dismiss timer until dismissed or opened', async () => {
+  const browser = fakeBrowser(undefined);
+  const opened = [];
+  const reminders = createReminders(browser);
+  let status = new Map([['s2', { running: true, pendingInteraction: null }]]);
+  const ls = new Set();
+  const generation = { id: 1, signal: { aborted: false } };
+  const ctx = {
+    uiSession: { sessionStatus: { getSnapshot: () => status, subscribe(fn) { ls.add(fn); return () => ls.delete(fn); } } },
+    connection: { generation: { getSnapshot: () => generation, subscribe: () => () => {} } },
+    layout: { panelInfo: { getSnapshot: () => ({ activePanelId: null }) } },
+    sessions: { list: { getSnapshot: () => ({ byId: { s2: { id: 's2', retainedBy: { mainView: 1 } } } }) } },
+    uiWorkspace: { openSession: id => opened.push(id) },
+  };
+  reminders.observe(ctx);
+
+  status = new Map([['s2', { running: true, pendingInteraction: { key: 'k1', kind: 'approval' } }]]);
+  for (const fn of ls) fn();
+
+  assert.equal(reminders.getSnapshot().event, 'notifyOnApproval');
+  assert.equal(reminders.getSnapshot().eventSession, 's2');
+  assert.equal([...browser.timers.values()].filter(t => t.ms === 8000).length, 0, 'approval reminder has no 8s auto-dismiss timer');
+
+  reminders.openTarget();
+  assert.deepEqual(opened, ['s2'], 'openTarget opens the session that requested approval');
+  assert.equal(reminders.getSnapshot().event, null, 'openTarget dismisses banner');
+  assert.equal(reminders.getSnapshot().eventSession, null);
+
+  status = new Map([['s2', { running: true, pendingInteraction: { key: 'k2', kind: 'question' } }]]);
+  for (const fn of ls) fn();
+  assert.equal(reminders.getSnapshot().event, 'notifyOnUserQuestion');
+  reminders.dismiss();
+  assert.equal(reminders.getSnapshot().event, null);
+  assert.deepEqual(opened, ['s2'], 'dismiss does not navigate sessions');
+
+  await reminders.dispose();
+});

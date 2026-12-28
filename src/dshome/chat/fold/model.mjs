@@ -29,8 +29,8 @@ export function summary(rows, t) {
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
     if (kind === 'tool-call' && Object.hasOwn(states, state)) status.set(state, (status.get(state) ?? 0) + 1);
   }
-  const parts = [...counts].map(([kind, n]) => t(labels[kind]) + (n > 1 ? ` ×${n}` : ''));
-  const base = `${rows.length} ${t('mergeCountUnit')} · ${parts.join(' / ')}`;
+  const parts = [...counts].map(([kind, n]) => `${t(labels[kind])} ×${n}`);
+  const base = `${rows.length} ${t('mergeCountUnit')} · ${parts.join(' · ')}`;
   const tokens = Object.keys(states).filter(key => status.has(key)).map(key => ({
     key, text: `${t(states[key])} ×${status.get(key)}`,
   }));

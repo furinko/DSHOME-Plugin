@@ -11,11 +11,11 @@ test('only the seven outer process kinds participate, with bilingual labels in f
     'manual-compaction', 'compaction', 'turn-process']);
   assert.deepEqual(Object.keys(foldEn).sort(), Object.keys(foldZh).sort());
   const rows = processKinds.map(kind => ({ kind }));
-  assert.equal(summary(rows, zh).base, '7 项 · 工具调用 / 上下文 / 系统提示词 / 命令 / 手动压缩 / 压缩 / 回合过程');
+  assert.equal(summary(rows, zh).base, '7 项 · 工具调用 ×1 · 上下文 ×1 · 系统提示词 ×1 · 命令 ×1 · 手动压缩 ×1 · 压缩 ×1 · 回合过程 ×1');
   assert.equal(summary(rows, en).base,
-    '7 items · Tool call / Context / System prompt / Command / Manual compaction / Compaction / Turn process');
+    '7 items · Tool call ×1 · Context ×1 · System prompt ×1 · Command ×1 · Manual compaction ×1 · Compaction ×1 · Turn process ×1');
   const example = ['system-prompt', 'context', 'tool-call', 'context'].map(kind => ({ kind }));
-  assert.deepEqual(summary(example, zh), { base: '4 项 · 系统提示词 / 上下文 ×2 / 工具调用', tokens: [] });
+  assert.deepEqual(summary(example, zh), { base: '4 项 · 系统提示词 ×1 · 上下文 ×2 · 工具调用 ×1', tokens: [] });
 });
 
 test('only abnormal tool states are counted, in severity order without native arguments or output', () => {
@@ -23,7 +23,7 @@ test('only abnormal tool states are counted, in severity order without native ar
     .map(state => ({ kind: 'tool-call', state, args: 'private', output: 'private' }));
   rows.push({ kind: 'context', state: 'error' });
   assert.deepEqual(summary(rows, zh), {
-    base: '10 项 · 工具调用 ×9 / 上下文',
+    base: '10 项 · 工具调用 ×9 · 上下文 ×1',
     tokens: [
       { key: 'error', text: '失败 ×2' }, { key: 'stopped', text: '已停止 ×1' },
       { key: 'running', text: '运行中 ×1' }, { key: 'preparing', text: '准备中 ×1' },

@@ -154,6 +154,12 @@ export function connectFold({ root, native, sessionId, locale, t }) {
     if (group.open) button.focus({ preventScroll: true });
     group.open = !group.open;
     render();
+    if (group.open) {
+      const failed = group.rows.find(row => row.state === 'error');
+      if (failed) win.requestAnimationFrame(() => {
+        if (!disposed && current() && records.get(button)?.open) failed.el.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+      });
+    }
   }
 
   function schedule() {

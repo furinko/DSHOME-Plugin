@@ -26,22 +26,26 @@ function preferences(browser) {
 
 // Compare the official projections, not message text, tool arguments or DOM.
 // Never synthesize a completion from a missing row or an initial snapshot.
-export function notification(before, after, current, prefs) {
+function matchNotification(before, after, current, prefs) {
   if (!prefs.enabled || !before || !after) return null;
-  let completion;
+  let completion = null;
   for (const [id, status] of after) {
     const old = before.get(id), pending = status.pendingInteraction;
     if (!old) continue;
     if (pending && pending.key !== old.pendingInteraction?.key) {
-      if (pending.kind === 'approval' && prefs.notifyOnApproval) return 'notifyOnApproval';
-      if (['question', 'plan-review'].includes(pending.kind) && prefs.notifyOnUserQuestion) return 'notifyOnUserQuestion';
+      if (pending.kind === 'approval' && prefs.notifyOnApproval) return { event: 'notifyOnApproval', sessionId: id };
+      if (['question', 'plan-review'].includes(pending.kind) && prefs.notifyOnUserQuestion) return { event: 'notifyOnUserQuestion', sessionId: id };
     }
     if (old.running === true && status.running === false) {
-      if (id === current && prefs.notifyOnTurnCompletion) completion = 'notifyOnTurnCompletion';
-      if (id !== current && prefs.notifyOnBackground) completion ??= 'notifyOnBackground';
+      if (id === current && prefs.notifyOnTurnCompletion) completion = { event: 'notifyOnTurnCompletion', sessionId: id };
+      if (id !== current && prefs.notifyOnBackground) completion ??= { event: 'notifyOnBackground', sessionId: id };
     }
   }
-  return completion ?? null;
+  return completion;
+}
+
+export function notification(before, after, current, prefs) {
+  return matchNotification(before, after, current, prefs)?.event ?? null;
 }
 
 // rc.5 retains both rows briefly during a session switch. Only a unique
@@ -54,8 +58,8 @@ function currentSession(ctx) {
 }
 
 export function createReminders(browser) {
-  let state = { prefs: preferences(browser), event: null, connected: false };
-  let audio, timeout, resuming = null, lastSound = -Infinity, disposed = false;
+  let state = { prefs: preferences(browser), event: null, eventSession: null, connected: false };
+  let audio, timeout, resuming = null, lastSound = -Infinity, disposed = false, host = null;
   const listeners = new Set();
   function update(change) {
     if (disposed) return;
@@ -98,7 +102,16 @@ export function createReminders(browser) {
     } catch { update({ muted: true }); }
   }
 
+  function clearNoticeTimer() {
+    browser.clearTimeout(timeout);
+    timeout = undefined;
+  }
+  function dismiss() {
+    clearNoticeTimer();
+    update({ event: null, eventSession: null });
+  }
   function observe(ctx) {
+    host = ctx;
     const status = ctx.uiSession.sessionStatus, generation = ctx.connection.generation;
     let baseline, carrier;
     function sync() {
@@ -108,16 +121,17 @@ export function createReminders(browser) {
       if (!connected || next !== carrier) {
         baseline = connected ? snapshot : null;
         carrier = next;
-        browser.clearTimeout(timeout);
-        update({ event: null, connected });
+        clearNoticeTimer();
+        update({ event: null, eventSession: null, connected });
         return;
       }
-      const event = notification(baseline, snapshot, currentSession(ctx), state.prefs);
+      const match = matchNotification(baseline, snapshot, currentSession(ctx), state.prefs);
       baseline = snapshot;
-      if (!event) return;
-      browser.clearTimeout(timeout);
-      timeout = browser.setTimeout(() => update({ event: null }), 8000);
-      update({ event });
+      if (!match) return;
+      clearNoticeTimer();
+      const blocking = match.event === 'notifyOnApproval' || match.event === 'notifyOnUserQuestion';
+      if (!blocking) timeout = browser.setTimeout(dismiss, 8000);
+      update({ event: match.event, eventSession: match.sessionId });
       if (state.prefs.sound && Date.now() - lastSound >= 5000) chime();
     }
     sync();
@@ -125,13 +139,25 @@ export function createReminders(browser) {
     return () => {
       offStatus();
       offGeneration();
-      browser.clearTimeout(timeout);
-      update({ connected: false, event: null });
+      clearNoticeTimer();
+      if (host === ctx) host = null;
+      update({ connected: false, event: null, eventSession: null });
     };
   }
 
   return {
     observe,
+    dismiss,
+    openTarget() {
+      const id = state.eventSession;
+      try {
+        if (id && host) {
+          const svc = typeof host.get === 'function' ? host.get('uiWorkspace') : host.uiWorkspace;
+          if (svc && typeof svc.openSession === 'function') svc.openSession(id);
+        }
+      } catch { /* Best effort navigation; the banner always closes below. */ }
+      dismiss();
+    },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     getSnapshot: () => state,
     change(field, value) {

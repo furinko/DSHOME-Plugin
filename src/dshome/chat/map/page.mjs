@@ -31,9 +31,9 @@ export function picture(rows, origin, { scale, strip, picture }, offset, width) 
     const label = row.hasAttribute('data-dshm-collapsed') ? 'mapActivity' : category(chatFlowKind, chatGroupPart);
     const lane = label === 'mapYou' ? 2 : label === 'mapAnswer' ? 1 : 0;
     const turn = Number(chatTurn);
-    const w = Math.max(6, Math.min(width * .68, width * (lane === 2 ? .62 : .9) * (.35 + (to - from) / 1200)));
+    const w = Math.max(Math.min(10, width * .5), Math.min(width * .86, width * (lane === 2 ? .72 : .86) * (.62 + (to - from) / 2600)));
     const h = Math.max(1, bottom - top - 1);
-    paths[lane] += shape(lane === 2 ? width - w - 2 : 2, top - start, w, h);
+    paths[lane] += shape(lane === 2 ? width - w - 3 : 3, top - start, w, h);
     marks.push({ top, bottom: top + h, label, turn: Number.isSafeInteger(turn) && turn > 0 ? turn : null });
     observed.add(row);
   }
