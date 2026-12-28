@@ -107,8 +107,8 @@ export function createCenter(React, Studio) {
         h('rect', { x: 3.5, y: 3.5, width: 7, height: 7, rx: 1.5 }), h('rect', { x: 13.5, y: 3.5, width: 7, height: 7, rx: 1.5 }),
         h('rect', { x: 3.5, y: 13.5, width: 7, height: 7, rx: 1.5 }), h('rect', { x: 13.5, y: 13.5, width: 7, height: 7, rx: 1.5 })));
   }
-  function HubTitle({ t, chat, children }) {
-    return el('div', 'titlebar', h('h1', null, t('Title')), chat,
+  function HubTitle({ t, children }) {
+    return el('div', 'titlebar', h('h1', null, t('Title')),
       children ? h('div', { className: 'whc-title-actions' }, children) : null);
   }
   function studioCards(boards, nav, t, mode, extra) {
@@ -135,10 +135,10 @@ export function createCenter(React, Studio) {
     nav.onCreate, '', { className: 'whc-btn whc-create-card', 'data-create-card': 'true', disabled: nav.disabled, title: t('Create') });
   }
   function StudioHub({ x }) {
-    const { t, view, update, nav, chat } = x;
+    const { t, view, update, nav } = x;
     const boards = findStudioBoards(view.studioBoards, view.query);
     return h('section', { className: 'whc-hub', hidden: !nav.home, inert: !!view.sheet, 'aria-label': t('Home') }, el('div', 'canvas',
-      h(HubTitle, { t, chat }),
+      h(HubTitle, { t }),
       row(input(view.query, query => update({ query }), { type: 'search', placeholder: t('StudioSearch'), 'aria-label': t('StudioSearch'),
         'data-search': true, onKeyDown: e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && boards.length) nav.openStudio(boards[0].id); } }),
       button('＋ ' + t('Create'), nav.onCreate, 'primary', { disabled: nav.disabled }),
@@ -189,7 +189,7 @@ export function createCenter(React, Studio) {
       button(label, () => { if (moreRef.current) moreRef.current.open = false; onClick(); }, 'plain', { disabled }),
       h('small', null, hint));
     return h('section', { className: 'whc-hub', hidden: !home, inert: !!view.sheet, 'aria-label': t('Home') }, el('div', 'canvas',
-      h(HubTitle, { t, chat: x.chat },
+      h(HubTitle, { t },
         active && button('← ' + t('Back'), () => update({ home: false }), 'plain'),
         button(t('Reload'), x.reload, 'plain'), button(t('Settings'), () => show({ kind: 'Settings' }))),
       row(!fresh && input(view.query, query => update({ query }), { type: 'search', placeholder: t('Search'), 'aria-label': t('Search'), 'data-search': true,
@@ -207,7 +207,7 @@ export function createCenter(React, Studio) {
       !fresh && el('nav', 'nav', ...['Home', 'All', 'Spaces', 'Solo', 'Favorites', 'Archive'].map(k => button(t(k),
         () => update({ group: k, query: '' }), 'plain', { 'aria-pressed': group === k }))),
       isHome && (fresh || visible('Continue') && active) && el('div', 'hero', h(Tide),
-        h('small', null, fresh ? t('Title') : t('Continue')), h('h2', null, fresh ? t('Empty') : active.name),
+        !fresh && h('small', null, t('Continue')), h('h2', null, fresh ? t('Empty') : active.name),
         fresh ? note(t('Welcome')) : button(t('Resume') + ' →', () => open(active.id), 'primary')),
       isHome && visible('Open') && !!state.open.length && row(h('h3', null, t('Open')), ...state.open.map(id => button(state.boards.find(b => b.id === id).name, () => open(id)))),
       studioCards(boards, nav, t, prefs.display, createEntry),

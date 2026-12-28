@@ -110,16 +110,14 @@ async function mountHub({ hidden = [], query = '', withStudio = true } = {}) {
   return { runtime, session, state: () => state, host };
 }
 
-test('Hub 标题栏：返回聊天紧挨标题、右侧操作成组且保留原文本与 handler；StudioHub 共用标题栏', async () => {
+test('Hub 标题栏：不渲染冗余返回聊天按钮（由模式拨钮切换）、右侧操作成组且保留原文本与 handler；StudioHub 共用标题栏', async () => {
   const { runtime, host, session } = await mountHub();
   const titlebar = walk(runtime.refresh(), n => n.props?.className === 'whc-titlebar')[0];
   assert.ok(titlebar, 'whc-titlebar rendered');
   assert.equal(runtime.textOf(walk(titlebar, n => n.type === 'h1')[0]), '鲸鱼工作台');
   const chatBtn = walk(titlebar, n => n.type === 'button' && runtime.textOf(n) === '返回聊天')[0];
-  assert.ok(chatBtn);
-  chatBtn.props.onClick({ preventDefault() {} });
-  await Promise.resolve();
-  assert.equal(host.leaveCalls, 1, '返回聊天 keeps navigation.leave handler');
+  assert.equal(chatBtn, undefined, 'titlebar omits redundant chat-return button');
+  assert.equal(host.leaveCalls, 0);
   const actions = walk(titlebar, n => n.props?.className === 'whc-title-actions')[0];
   assert.deepEqual(walk(actions, n => n.type === 'button').map(b => runtime.textOf(b)), ['核对最新状态', '个性化']);
 
@@ -131,8 +129,11 @@ test('Hub 标题栏：返回聊天紧挨标题、右侧操作成组且保留原�
   const rt2 = createNoDomRuntime();
   function StudioStub() { return null; }
   const Center2 = createCenter(rt2.React, StudioStub);
-  rt2.mount(rt2.h(Center2, { api, navigation: host, subscribeLocale: () => () => {}, locale: () => ({ active: 'zh' }), hostBridge: {} }));
-  assert.ok(walk(rt2.refresh(), n => n.props?.className === 'whc-titlebar').length === 1, 'StudioHub also uses HubTitle');
+  const localeSnap = { active: 'zh' };
+  rt2.mount(rt2.h(Center2, { api, navigation: host, subscribeLocale: () => () => {}, locale: () => localeSnap, hostBridge: {} }));
+  const tb2 = walk(rt2.refresh(), n => n.props?.className === 'whc-titlebar');
+  assert.ok(tb2.length === 1, 'StudioHub also uses HubTitle');
+  assert.equal(walk(tb2[0], n => n.type === 'button' && runtime.textOf(n) === '返回聊天').length, 0, 'StudioHub titlebar omits chat-return button');
 });
 
 test('Hub 工具行：搜索与主 CTA 保留，旧版模板/导入/组合收进 ⋯ 菜单且行为不变，返回制作区留在主行', async () => {

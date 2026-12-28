@@ -1,6 +1,6 @@
 # Studio 声明式 AI 作业、触发器、用量预算与安全边界
 
-适用 `dshome-plugin@0.5.0-preview.33-whale.21`、DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`）。本文记录当前实现的行为与硬边界；具体字段和请求形状见 [引擎契约](../src/dshome/platform/studio/engine/CONTRACT.md)、[Host 契约](../src/dshome/platform/studio/host/CONTRACT.md)、[便携格式](../src/dshome/platform/studio/portable/CONTRACT.md) 与 [存储契约](../src/dshome/platform/studio/store/CONTRACT.md)。
+适用 `dshome-plugin@0.5.0-preview.33-whale.22`、DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`）。本文记录当前实现的行为与硬边界；具体字段和请求形状见 [引擎契约](../src/dshome/platform/studio/engine/CONTRACT.md)、[Host 契约](../src/dshome/platform/studio/host/CONTRACT.md)、[便携格式](../src/dshome/platform/studio/portable/CONTRACT.md) 与 [存储契约](../src/dshome/platform/studio/store/CONTRACT.md)。
 
 ## 能力清单与声明
 

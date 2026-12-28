@@ -6,6 +6,7 @@ import { WHALE_SESSION_SLOT, createWhaleHostSlotComponents, registerWhaleHostSlo
 import { translator } from './mode-locale.mjs';
 import { createNavigation, navigationEn, navigationZh } from './navigation/index.mjs';
 import { createCenter } from './center/index.mjs';
+import { centerSession } from './center/session.mjs';
 import { centerZh, centerEn, translator as centerTranslator } from './center/locale.mjs';
 import { moduleZh, moduleEn } from './modules/index.mjs';
 import { aiZh, aiEn } from './ai/client.mjs';
@@ -122,7 +123,17 @@ export function registerPlatform(ctx, React, api, version, Studio) {
     try {
       navigation = createNavigation(ctx, React, api, { panel, enter: () => select(panel), leave: () => select(null) });
       releases.push(() => navigation.dispose());
-      const theme = ctx.inject(['theme'], owner => installTheme(owner, { React, t: api.t, version, Mode }));
+      const theme = ctx.inject(['theme'], owner => installTheme(owner, {
+        React, t: api.t, version, Mode,
+        onHome: () => {
+          if (!navigation || !navigation.getSnapshot().active) return false;
+          if (navigation.home() !== false) return true;
+          try {
+            centerSession(api).update({ home: true, group: 'Home', query: '', sheet: null });
+            return true;
+          } catch { return false; }
+        },
+      }));
       releases.push(() => theme.dispose());
       for (const [name, id, component] of [['sidebar.session.action', 'whale-switch', SessionAction],
         ['sidebar.footer.action', 'whale-fallback', Fallback]]) {
