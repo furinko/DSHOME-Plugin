@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { assemble } from '../../scripts/build-dshome.mjs';
 import { mount } from './shell.mjs';
-import { runFoldGroupScenarios, runMapObserverScenario, runTurnJumpAndNoticeScenarios } from './scenarios.mjs';
+import { runFoldGroupScenarios, runMapObserverScenario, runTurnJumpAndNoticeScenarios, runMapPrependScenario } from './scenarios.mjs';
 
 const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_TEST_BROWSER } = process.env;
 assert.ok(DSH_INSTALL_DIR && DSH_NODE_EXECUTABLE, 'Set DSH_INSTALL_DIR (ASAR install: .../resources/app.asar/dsh) and DSH_NODE_EXECUTABLE to the 0.4.0-rc.1 SDK and its runtime.');
@@ -66,7 +66,8 @@ try {
   assert.equal(await summary.getAttribute('aria-expanded'), 'true');
   await summary.press('Enter');
   assert.equal(await summary.getAttribute('aria-expanded'), 'false');
-  await page.locator('[data-host-rail] button').click({ trial: true });
+  assert.equal(await page.locator('[data-host-rail]').getAttribute('data-dh-native-rail'), '', 'host turn rail marked while minimap is live');
+  assert.equal(await page.locator('[data-host-rail]').evaluate(el => getComputedStyle(el).display), 'none', 'native tick rail hidden behind minimap');
   assert.ok(await rail.locator('svg path').evaluateAll(paths => paths.some(p => p.getAttribute('d'))));
   await rail.press('End');
   await page.waitForFunction(() => document.querySelector('.dh-turn-map').ariaValueNow === '100');
@@ -130,6 +131,7 @@ try {
   await change({ variant: 'embedded' });
   await gone('[data-dshm-summary]');
   await gone('.dh-turn-map');
+  assert.equal(await page.locator('[data-host-rail]').getAttribute('data-dh-native-rail'), null, 'native rail attribute restored after minimap disposes');
   assert.equal(await page.locator('[data-dshm-member],[inert]').count(), 0);
   await change({ variant: 'main', phase: 'hero' });
   await gone('.dh-turn-map');
@@ -141,6 +143,7 @@ try {
   await runFoldGroupScenarios(page);
   await runMapObserverScenario(page);
   await runTurnJumpAndNoticeScenarios(page);
+  await runMapPrependScenario(page);
   await page.evaluate(() => fixture.close());
   assert.deepEqual(errors, []);
 } finally {

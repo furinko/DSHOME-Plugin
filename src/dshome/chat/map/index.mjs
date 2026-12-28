@@ -35,6 +35,17 @@ function transcript(native, body) {
 const SCROLL = 0, MEASURE = 1, DISCOVER = 2;
 const move = (el, y) => { el.style.transform = `translateY(${y}px)`; };
 
+// Host TurnNavigator <nav> carries data-index turn buttons outside the message
+// flow. Identify by structure, never by hashed CSS-module class names.
+function nativeRailNav(body) {
+  if (!body) return null;
+  for (const nav of body.querySelectorAll('nav')) {
+    if (nav.classList.contains('dh-turn-map') || nav.closest('[data-chat-flow],[data-composer-seat],dialog')) continue;
+    if (nav.querySelector('button[data-index]')) return nav;
+  }
+  return null;
+}
+
 export function connect({ root, native, sessionId, rail, t }) {
   const body = root?.closest(content), win = body?.ownerDocument.defaultView;
   if (!sessionId || !native || !rail || !win?.ResizeObserver || !win.MutationObserver) return;
@@ -42,7 +53,7 @@ export function connect({ root, native, sessionId, rail, t }) {
   const tip = rail.querySelector('.dh-map-tip'), line = rail.querySelector('.dh-map-line');
   const controller = new win.AbortController();
   const { signal } = controller;
-  let view, map, page, trackTop, drag, hover, timer, frame, pending = DISCOVER;
+  let view, map, page, pageOrigin = null, nativeRail = null, trackTop, drag, hover, timer, frame, pending = DISCOVER;
   let observed = new Set();
   const current = () => view && root.isConnected && root.contains(native) &&
     body.dataset.conversationSession === sessionId && body.dataset.conversationVariant === 'main' &&
@@ -108,9 +119,17 @@ export function connect({ root, native, sessionId, rail, t }) {
     rail.removeAttribute('data-drag');
     if (id != null && rail.hasPointerCapture(id)) rail.releasePointerCapture(id);
   }
+  function markNativeRail(on) {
+    const target = on ? nativeRailNav(body) : null;
+    if (nativeRail && nativeRail !== target) nativeRail.removeAttribute('data-dh-native-rail');
+    nativeRail = target;
+    if (nativeRail && !nativeRail.hasAttribute('data-dh-native-rail')) nativeRail.setAttribute('data-dh-native-rail', '');
+  }
   function hide(nodes) {
     release();
     map = page = null;
+    pageOrigin = null;
+    markNativeRail(false);
     rail.removeAttribute('data-live');
     observe(nodes);
   }
@@ -168,19 +187,25 @@ export function connect({ root, native, sessionId, rail, t }) {
       if (!map.range) release();
       const rect = port.getBoundingClientRect();
       trackTop = rect.top + 8;
-      rail.style.top = `${trackTop - body.getBoundingClientRect().top - body.clientTop}px`;
+      const hostEl = rail.offsetParent ?? body;
+      const hostTop = hostEl.getBoundingClientRect().top + (hostEl.clientTop || 0);
+      rail.style.top = `${trackTop - hostTop}px`;
       rail.style.height = `${map.strip}px`;
       rail.style.setProperty('--dh-map-tip-limit', `${Math.max(0, rect.width - 32)}px`);
       rail.tabIndex = map.range ? 0 : -1;
       rail.setAttribute('aria-disabled', String(!map.range));
       thumb.style.height = `${map.thumb}px`;
       page = null;
+      pageOrigin = null;
     }
-    const target = drag && dragTo(drag.y, map, trackTop);
+    markNativeRail(map.range > 0);
+    const railTop = rail.getBoundingClientRect().top;
+    const target = drag && dragTo(drag.y, map, railTop);
     const pos = position(map, target ?? top);
-    if (!page || pos.offset < page.start || pos.offset + map.strip > page.end + .001) {
-      const origin = port.getBoundingClientRect().top + port.clientTop - top;
+    const origin = port.getBoundingClientRect().top + port.clientTop - top;
+    if (!page || origin !== pageOrigin || pos.offset < page.start || pos.offset + map.strip > page.end + .001) {
       page = picture(rows, origin, map, pos.offset, rail.clientWidth);
+      pageOrigin = origin;
       if (!page.marks.length && page.start === 0 && page.end === map.picture) return hide([body, port, footer, flow]);
       observe([body, port, footer, flow, ...page.observed]);
       page.paths.forEach((path, i) => {
@@ -237,7 +262,7 @@ export function connect({ root, native, sessionId, rail, t }) {
     if (e.pointerId !== drag?.id) return;
     const next = ready() && ruler();
     if (next?.range) {
-      const top = dragTo(e.clientY, next, view.port.getBoundingClientRect().top + 8);
+      const top = dragTo(e.clientY, next, rail.getBoundingClientRect().top);
       if (top != null) seek(top);
     }
     release();
@@ -283,6 +308,7 @@ export function connect({ root, native, sessionId, rail, t }) {
     observed.clear();
     justObserved.clear();
     release();
+    markNativeRail(false);
     rail.removeAttribute('data-live');
   }
   try { draw(); } catch (error) { dispose(); throw error; }

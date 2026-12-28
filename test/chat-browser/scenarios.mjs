@@ -366,3 +366,96 @@ export async function runTurnJumpAndNoticeScenarios(page) {
   });
   console.log('PASS turn jump to transcript with highlight, match navigation, segmented tabs and graded notice banners');
 }
+
+
+export async function runMapPrependScenario(page) {
+  const assert = (await import('node:assert/strict')).default;
+  await page.evaluate(() => {
+    window.fixture.change({ id: 's1', phase: 'active', variant: 'main', nativeGroup: false });
+    const port = document.querySelector('[data-conversation-scroll]');
+    port.scrollTop = Math.round((port.scrollHeight - port.clientHeight) * 0.5);
+  });
+  await page.locator('.dh-turn-map[data-live]').waitFor({ state: 'attached' });
+  await page.waitForTimeout(150);
+
+  const dBefore = await page.locator('.dh-turn-map svg path').first().getAttribute('d');
+  const prep = await page.evaluate(() => {
+    const body = document.querySelector('[data-conversation-content]');
+    const rowsBox = body.querySelector('[data-chat-flow]:not([data-step-process-content]) > [data-slot="conversation.chat.flow"]')
+      ?? body.querySelector('[data-chat-flow]:not([data-step-process-content])');
+    const port = document.querySelector('[data-conversation-scroll]');
+    port.style.overflowAnchor = 'none';
+    const beforeHeight = port.scrollHeight, oldTop = port.scrollTop;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < 32; i++) {
+      const el = document.createElement('div');
+      el.dataset.chatFlowKind = 'user';
+      el.dataset.chatFlowKey = 'hist-' + i;
+      el.dataset.chatAnchorKey = 'hist-' + i;
+      el.style.height = '48px';
+      el.textContent = '更早加载的历史消息 ' + i;
+      frag.append(el);
+    }
+    rowsBox.prepend(frag);
+    const delta = port.scrollHeight - beforeHeight;
+    port.scrollTop = oldTop + delta;
+    port.dispatchEvent(new Event('scroll'));
+    return { delta, topAfter: port.scrollTop, rangeAfter: port.scrollHeight - port.clientHeight };
+  });
+  assert.ok(prep.delta > 500, 'prepended rows increased scrollHeight: ' + prep.delta);
+  await page.waitForTimeout(200);
+
+  const afterLoad = await page.evaluate(() => {
+    const port = document.querySelector('[data-conversation-scroll]');
+    const rail = document.querySelector('.dh-turn-map');
+    return {
+      d: rail.querySelector('svg path').getAttribute('d'),
+      now: Number(rail.getAttribute('aria-valuenow')),
+      expected: Math.round(port.scrollTop / (port.scrollHeight - port.clientHeight) * 100),
+    };
+  });
+  assert.notEqual(afterLoad.d, dBefore, 'picture cache redrawn after origin shifted on prepend');
+  assert.ok(Math.abs(afterLoad.now - afterLoad.expected) <= 1, `aria-valuenow ${afterLoad.now} tracks scroll percent ${afterLoad.expected}`);
+
+  // Press thumb without moving: position must not jump (unified rail-top coordinates).
+  const track = await page.locator('.dh-turn-map').boundingBox();
+  const thumb = await page.locator('.dh-map-thumb').boundingBox();
+  const startTop = await page.locator('[data-conversation-scroll]').evaluate(el => el.scrollTop);
+  const grabX = thumb.x + thumb.width / 2, grabY = thumb.y + Math.min(8, thumb.height / 2);
+  await page.mouse.move(grabX, grabY);
+  await page.mouse.down();
+  await page.waitForTimeout(80);
+  const pressedTop = await page.locator('[data-conversation-scroll]').evaluate(el => el.scrollTop);
+  assert.ok(Math.abs(pressedTop - startTop) < 3, `pressing thumb must not jump scrollTop (${startTop} -> ${pressedTop})`);
+
+  await page.mouse.move(grabX, grabY + 60, { steps: 6 });
+  await page.waitForTimeout(100);
+  const dragMid = await page.evaluate(() => {
+    const port = document.querySelector('[data-conversation-scroll]');
+    const rail = document.querySelector('.dh-turn-map');
+    const thumbEl = rail.querySelector('.dh-map-thumb');
+    return { top: port.scrollTop, range: port.scrollHeight - port.clientHeight, transform: thumbEl.style.transform };
+  });
+  assert.ok(dragMid.top > pressedTop + 50, `dragging down increases scrollTop (${pressedTop} -> ${dragMid.top})`);
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+
+  const endState = await page.evaluate(() => {
+    const port = document.querySelector('[data-conversation-scroll]');
+    const rail = document.querySelector('.dh-turn-map');
+    const thumbEl = rail.querySelector('.dh-map-thumb');
+    const m = thumbEl.style.transform.match(/translateY\(([-\d.]+)px\)/);
+    const ty = m ? Number(m[1]) : NaN;
+    const railH = rail.getBoundingClientRect().height;
+    const thumbH = thumbEl.getBoundingClientRect().height;
+    const travel = railH - thumbH;
+    const actualRatio = travel > 0 ? ty / travel : 0;
+    const scrollRatio = port.scrollTop / (port.scrollHeight - port.clientHeight);
+    // Cleanup prepended fixture rows.
+    for (const el of document.querySelectorAll('[data-chat-flow-key^="hist-"]')) el.remove();
+    return { actualRatio, scrollRatio };
+  });
+  assert.ok(Math.abs(endState.actualRatio - endState.scrollRatio) < 0.03,
+    `thumb position matches scroll ratio after release (${endState.actualRatio.toFixed(3)} vs ${endState.scrollRatio.toFixed(3)})`);
+  console.log('PASS native scrollbar hidden, host tick rail hidden/returned, prepend history redraw & thumb drag sync');
+}

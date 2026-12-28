@@ -1,6 +1,6 @@
 # 鲸鱼工作台中心 · 集成接口
 
-适用 `dshome-plugin@0.5.0-preview.33-whale.26`、DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`）。本目录是当前包的产品主体：鲸鱼工作台与 Studio，由 `scripts/build-dshome.mjs` 一次构建为 `index.js` / `client.js`。共享基础（`shared/`、`theme/`、`switch.mjs`、`mode-locale.mjs`）位于本目录内。未安装时不改变宿主界面和数据。
+适用 `dshome-plugin@0.5.0-preview.33-whale.27`、DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`）。本目录是当前包的产品主体：鲸鱼工作台与 Studio，由 `scripts/build-dshome.mjs` 一次构建为 `index.js` / `client.js`。共享基础（`shared/`、`theme/`、`switch.mjs`、`mode-locale.mjs`）位于本目录内。未安装时不改变宿主界面和数据。
 
 ## 入口与生命周期
 

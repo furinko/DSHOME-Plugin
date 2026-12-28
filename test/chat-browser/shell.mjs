@@ -104,7 +104,9 @@ export async function mount({ cordis, cosmokit, classes }) {
         nativeGroup && h(NativeProcessGroup, { key: 'native-process-group' })));
     return h('div', { className: c.viewArea }, h('div', { className: v.frame },
       h('div', { className: n.slot }, h('nav', { className: n.frame, 'data-host-rail': '' },
-        h('button', { className: n.mark, title: '历史' }, '1'))),
+        h('div', null, h('div', null,
+          h('button', { className: n.mark, title: '历史', 'data-index': 0, 'aria-current': 'true' }, '1'),
+          h('button', { className: n.mark, title: '历史 2', 'data-index': 1 }, '2'))))),
       h('div', { className: v.root }, h('div', { className: v.scroll }, column))));
   }
 
