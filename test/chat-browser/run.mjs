@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { assemble } from '../../scripts/build-dshome.mjs';
 import { mount } from './shell.mjs';
-import { runFoldGroupScenarios, runMapObserverScenario, runTurnJumpAndNoticeScenarios, runMapPrependScenario } from './scenarios.mjs';
+import { runFoldGroupScenarios, runMapObserverScenario, runTurnJumpAndNoticeScenarios, runMapPrependScenario, runPagingLockScenario } from './scenarios.mjs';
 
 const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_TEST_BROWSER } = process.env;
 assert.ok(DSH_INSTALL_DIR && DSH_NODE_EXECUTABLE, 'Set DSH_INSTALL_DIR (ASAR install: .../resources/app.asar/dsh) and DSH_NODE_EXECUTABLE to the 0.4.0-rc.1 SDK and its runtime.');
@@ -144,6 +144,7 @@ try {
   await runMapObserverScenario(page);
   await runTurnJumpAndNoticeScenarios(page);
   await runMapPrependScenario(page);
+  await runPagingLockScenario(page);
   await page.evaluate(() => fixture.close());
   assert.deepEqual(errors, []);
 } finally {

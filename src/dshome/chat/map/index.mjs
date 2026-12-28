@@ -165,6 +165,13 @@ export function connect({ root, native, sessionId, rail, t }) {
   function seek(top) {
     view.port.scrollTo({ top, behavior: 'instant' });
   }
+  function signalReaderIntent() {
+    const port = view?.port;
+    if (!port || typeof win?.WheelEvent !== 'function') return;
+    // Host reading-intent listener lives on scroller in capture phase. A zero-delta
+    // synthetic wheel event never scrolls the page but releases paging preservation.
+    port.dispatchEvent(new win.WheelEvent('wheel', { deltaY: 0, bubbles: true, cancelable: true }));
+  }
   function dragTarget() {
     if (!map.travel || !map.range) return 0;
     const next = drag.baseTop + (drag.y - drag.startY) * (map.range / map.travel);
@@ -239,6 +246,7 @@ export function connect({ root, native, sessionId, rail, t }) {
   const on = (name, listener) => rail.addEventListener(name, listener, { signal });
   on('pointerdown', e => {
     if (drag || !e.isPrimary || e.button !== 0 || !ready()) return;
+    signalReaderIntent();
     const top = view.port.scrollTop, y = e.clientY - rail.getBoundingClientRect().top;
     const pos = position(map, top);
     const target = y < pos.top || y > pos.top + map.thumb ? jump(map, pos.offset, y) : top;
@@ -290,6 +298,7 @@ export function connect({ root, native, sessionId, rail, t }) {
     if (target == null) return;
     e.preventDefault();
     e.stopPropagation();
+    signalReaderIntent();
     if (target !== top) seek(target);
     keyFeedback();
   });
@@ -300,6 +309,7 @@ export function connect({ root, native, sessionId, rail, t }) {
     const delta = wheelPixels(e, map.view, line);
     if (!delta) return;
     e.preventDefault();
+    signalReaderIntent();
     const top = port.scrollTop;
     if (delta < 0 ? top > 0 : top < port.scrollHeight - port.clientHeight) seek(top + delta);
   }, { passive: false, signal });

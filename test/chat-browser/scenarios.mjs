@@ -492,3 +492,48 @@ export async function runMapPrependScenario(page) {
   assert.ok(railState.marked && railState.display === 'none', 'native nav stays hidden after virtualizer unmounts buttons');
   console.log('PASS native scrollbar hidden, host tick rail hidden/returned, prepend history redraw & thumb drag sync');
 }
+
+
+export async function runPagingLockScenario(page) {
+  const assert = (await import('node:assert/strict')).default;
+  // Simulate host paging-preserving lock: cleared by capture wheel intent on scroller,
+  // otherwise on scroll force-scrolls back to anchor (mimics ChatViewport.preserve writeback).
+  await page.evaluate(() => {
+    const port = document.querySelector('[data-conversation-content][data-conversation-variant="main"] [data-conversation-scroll]');
+    port.scrollTop = Math.round((port.scrollHeight - port.clientHeight) * 0.4);
+  });
+  await page.waitForTimeout(120);
+  await page.evaluate(() => {
+    const port = document.querySelector('[data-conversation-content][data-conversation-variant="main"] [data-conversation-scroll]');
+    const state = window.__simPaging = { anchor: Math.round(port.scrollTop), active: true };
+    window.__simOnWheel = e => { if (e.deltaY === 0) state.active = false; };
+    window.__simOnScroll = () => { if (state.active) port.scrollTop = state.anchor; };
+    port.addEventListener('wheel', window.__simOnWheel, { capture: true, passive: true });
+    port.addEventListener('scroll', window.__simOnScroll, { passive: true });
+  });
+  await page.waitForTimeout(80);
+
+  const thumb = await page.locator('.dh-map-thumb').boundingBox();
+  const before = await page.evaluate(() => document.querySelector('[data-conversation-content][data-conversation-variant="main"] [data-conversation-scroll]').scrollTop);
+  await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + 10);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) {
+    await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + 10 + i * 14);
+    await page.waitForTimeout(30);
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+
+  const result = await page.evaluate(() => {
+    const port = document.querySelector('[data-conversation-content][data-conversation-variant="main"] [data-conversation-scroll]');
+    const out = { unlocked: !window.__simPaging.active, after: port.scrollTop, anchor: window.__simPaging.anchor };
+    port.removeEventListener('wheel', window.__simOnWheel, { capture: true });
+    port.removeEventListener('scroll', window.__simOnScroll);
+    delete window.__simPaging; delete window.__simOnWheel; delete window.__simOnScroll;
+    return out;
+  });
+  assert.ok(Math.abs(before - result.anchor) < 2, 'started at anchor');
+  assert.ok(result.unlocked, 'minimap pointerdown sent reader-intent signal that unlocked host paging preservation');
+  assert.ok(Math.abs(result.after - result.anchor) > 20, `scrolled away from anchor without bounce-back (${result.anchor} -> ${result.after})`);
+  console.log('PASS paging-preserving lock released by reader-intent signal and release position holds');
+}
