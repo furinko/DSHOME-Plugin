@@ -117,6 +117,9 @@ test('品牌字标在桌面模式为单一 17px 自适应文本（无双脸叠�
   const cssText = walk(tree).find(n => n.type === 'style')?.children?.join('') || '';
   assert.match(cssText, /\.dh-home-signature \.dh-home-word\s*\{[^}]*color:\s*var\(--dsw-alias-brand-primary\)/, 'brand wordmark uses brand color');
   assert.match(cssText, /font-size:17px/, 'brand wordmark keeps enlarged size');
+  assert.match(cssText, /@media \(hover:hover\) and \(prefers-reduced-motion:no-preference\)/, 'sheen gated by hover and reduced-motion preference');
+  assert.match(cssText, /animation:dh-home-sheen \.62s [^;]+ 1 both/, 'sheen runs once on hover with restrained duration');
+  assert.ok(!cssText.includes('infinite'), 'sheen never loops infinitely');
   let prevented = false, stopped = false;
   sig.props.onClickCapture({ preventDefault: () => { prevented = true; }, stopPropagation: () => { stopped = true; } });
   assert.equal(homeCalls, 1, 'brand home callback invoked');

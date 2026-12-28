@@ -16,4 +16,16 @@ export const brandCss = `
 [data-slot="sidebar"]:has(.dh-home-signature) :has(> [data-slot="sidebar.footer.action"]) {
   flex-direction:column; align-items:stretch; gap:2px;
 }
+@media (hover:hover) and (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  @supports ((-webkit-background-clip:text) or (background-clip:text)) {
+    .dh-home-signature:hover .dh-home-word {
+      background-image:linear-gradient(105deg,var(--dsw-alias-brand-primary) 0%,var(--dsw-alias-brand-primary) 44%,color-mix(in srgb,#ffffff 72%,var(--dsw-alias-brand-primary)) 50%,var(--dsw-alias-brand-primary) 56%,var(--dsw-alias-brand-primary) 100%);
+      background-size:250% 100%; background-position:0% 0; background-repeat:no-repeat;
+      -webkit-background-clip:text; background-clip:text;
+      -webkit-text-fill-color:transparent; color:transparent;
+      animation:dh-home-sheen .62s cubic-bezier(.22,.61,.36,1) 1 both;
+    }
+  }
+}
+@keyframes dh-home-sheen { from { background-position:0% 0 } to { background-position:100% 0 } }
 `;

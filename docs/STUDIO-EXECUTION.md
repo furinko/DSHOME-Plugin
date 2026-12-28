@@ -1,6 +1,6 @@
 # Studio 受控执行契约（`execution@1`，S0–S5 已接线）
 
-适用于 `dshome-plugin@0.5.0-preview.33-whale.23` 和 DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`；下文历史实测与可行性记录保留当时 rc.5 环境标记）。设计基线为 `d_155b1779_1317d82b`（P0 内核设计）和 `d_6ccacd7f_75839fd2`（rc.5 离线可行性证据）。
+适用于 `dshome-plugin@0.5.0-preview.33-whale.24` 和 DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`；下文历史实测与可行性记录保留当时 rc.5 环境标记）。设计基线为 `d_155b1779_1317d82b`（P0 内核设计）和 `d_6ccacd7f_75839fd2`（rc.5 离线可行性证据）。
 
 模型通过固定工具产出草稿和提案。Host 按用户授予的权限审核，批准后用一次 `store.edit` 写入正式表。下文区分运行契约、离线回归和桌面实测。
 
