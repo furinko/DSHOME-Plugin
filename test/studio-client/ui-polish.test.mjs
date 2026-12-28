@@ -149,3 +149,20 @@ test('助手抽屉分段控件轨道与选中态对比分离，待办栏不强�
   assert.match(blockOf(css, '.wsc-asst-viewtabs .wsc-btn[aria-pressed=true]'), /color-mix/);
   assert.match(blockOf(css, '.wsc-asst-seg .wsc-btn[aria-pressed=true]'), /color-mix/);
 });
+
+test('Studio 支持可选 leading 节点渲染在标签栏最前，且非 desk 工具行带 wsc-panel-nav 标记', async t => {
+  const { api } = libraryFixture();
+  const runtime = createRuntime();
+  t.after(() => runtime.unmount());
+  const Studio = createStudio(runtime.React);
+  const lead = runtime.h('button', { type: 'button', 'data-my-lead': '1' }, '回启动台');
+  runtime.mount(runtime.h(Studio, { api, state: {}, locale: 'zh', initialMode: 'create', leading: lead }));
+  await runtime.settle(6);
+
+  const tabs = runtime.find(n => n.props?.className === 'wsc-tabs');
+  assert.ok(tabs, 'wsc-tabs mounted');
+  assert.ok(tabs.children && tabs.children[0]?.props?.['data-my-lead'] === '1', 'leading node is first item in wsc-tabs');
+
+  const navRow = runtime.find(n => n.props?.className === 'wsc-row wsc-panel-nav');
+  assert.ok(navRow, 'panel secondary toolbar carries wsc-panel-nav class');
+});

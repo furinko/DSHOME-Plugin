@@ -114,6 +114,9 @@ test('品牌字标在桌面模式为单一 17px 自适应文本（无双脸叠�
   assert.equal(textOf(walk(tree).find(n => n.props?.className === 'dh-home-version')), 'v0.5.0', 'short version badge kept');
 
   const sig = walk(tree).find(n => n.props?.className === 'dh-home-signature');
+  const cssText = walk(tree).find(n => n.type === 'style')?.children?.join('') || '';
+  assert.match(cssText, /\.dh-home-signature \.dh-home-word\s*\{[^}]*color:\s*var\(--dsw-alias-brand-primary\)/, 'brand wordmark uses brand color');
+  assert.match(cssText, /font-size:17px/, 'brand wordmark keeps enlarged size');
   let prevented = false, stopped = false;
   sig.props.onClickCapture({ preventDefault: () => { prevented = true; }, stopPropagation: () => { stopped = true; } });
   assert.equal(homeCalls, 1, 'brand home callback invoked');
@@ -165,4 +168,47 @@ test('Hero 空台首屏不渲染重复「鲸鱼工作台」小标签，标题栏
     const titlebar = walk(tree).find(n => n.props?.className === 'whc-titlebar');
     assert.equal(walk(titlebar).filter(n => n.type === 'button' && textOf(n) === '返回聊天').length, 0);
   });
+});
+
+test('内嵌 Studio 顶部不再叠放「返回聊天/启动台」横条，「← 启动台」并入 Studio 标签栏且点击后回到启动台；独立台顶栏无返回聊天', async () => {
+  const { applyCommand } = await import('../../src/dshome/platform/core/index.mjs');
+  let state = applyCommand(emptyState(), { type: 'create', app: { name: '普通工作台甲', modules: [{ key: 'n1', kind: 'notes', title: '笔记' }] } });
+  const api = {
+    t: (_k, fb) => fb || _k, studio: async () => ({}),
+    async load() { return state; },
+    async dispatch(cmd) { state = applyCommand(state, cmd); return state; },
+    subscribe() { return () => {}; },
+  };
+  const session = centerSession(api);
+  await session.reload();
+  session.update({ sheet: { kind: 'Create' }, studioRoute: { initialMode: 'create', navigationKey: 1 }, home: false });
+
+  const rt = createRuntime();
+  function StudioProbe(props) { return rt.h('div', { className: 'studio-probe' }, props.leading || null); }
+  const Center = createCenter(rt.React, StudioProbe);
+  const localeSnap = { active: 'zh' };
+  rt.mount(rt.h(Center, { api, navigation: { leave() {}, publish() {} }, subscribeLocale: () => () => {}, locale: () => localeSnap, hostBridge: {} }));
+  const before = rt.refresh();
+
+  const studioWork = walk(before).filter(n => n.props?.className === 'whc-work' && n.props.hidden !== true)[0];
+  assert.ok(studioWork, 'active studio wrapper mounted');
+  assert.equal(walk(studioWork).filter(n => n.type === 'header').length, 0, 'no extra top header bar above embedded Studio');
+  assert.equal(walk(studioWork).filter(n => textOf(n).includes('返回聊天')).length, 0, 'no 返回聊天 text in embedded studio chrome');
+
+  const homeBtn = walk(studioWork).find(n => n.type === 'button' && n.props?.['data-studio-home'] === 'true');
+  assert.ok(homeBtn, 'leading Home button passed into Studio');
+  assert.ok(textOf(homeBtn).includes('启动台'));
+  homeBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(session.view().sheet, null, 'clicking leading Home closes Studio route');
+  assert.equal(session.view().home, true, 'returns to Hub home');
+  rt.refresh();
+
+  session.update({ home: false, sheet: null });
+  rt.refresh();
+  const boardBar = walk(rt.refresh()).find(n => n.props?.className === 'whc-bar');
+  assert.ok(boardBar, 'standalone board top bar present');
+  const barTexts = walk(boardBar).filter(n => n.type === 'button').map(textOf);
+  assert.ok(!barTexts.some(t => t.includes('返回聊天')), 'standalone board bar omits 返回聊天');
+  assert.ok(barTexts.some(t => t.includes('启动台')), 'standalone board bar keeps 启动台');
 });

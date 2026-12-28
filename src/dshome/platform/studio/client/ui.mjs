@@ -151,4 +151,9 @@ export const style = `
 .wsc-root .wsc-item>.wsc-row:last-child>.wsc-btn:not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover);border-color:transparent;color:var(--dsw-alias-label-primary,var(--ws-muted))}
 .wsc-root .wsc-item>.wsc-row:last-child>.wsc-btn.danger{color:var(--ws-danger)}
 .wsc-root .wsc-item>.wsc-row:last-child>.wsc-btn.danger:not(:disabled):hover{color:var(--ws-danger);background:color-mix(in srgb,var(--ws-danger) 9%,transparent)}
+.wsc-panel-nav{gap:10px;flex-wrap:wrap}
+.wsc-panel-nav>.wsc-btn:first-child{flex:none;font-weight:550}
+.wsc-panel-nav>.wsc-row{gap:6px;flex-wrap:wrap}
+.wsc-panel-nav>.wsc-row>.wsc-btn{min-height:30px;padding:4px 10px;font-size:12px}
+.wsc-tabs>.wsc-btn[data-studio-home]{color:var(--ws-muted);font-weight:550}
 `;

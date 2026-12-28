@@ -5,7 +5,7 @@ export const brandCss = `
 }
 .dh-home-signature .dh-home-word {
   font-size:17px; font-weight:650; letter-spacing:.03em; line-height:24px;
-  color:var(--dsw-alias-label-primary); white-space:nowrap; min-width:0;
+  color:var(--dsw-alias-brand-primary); white-space:nowrap; min-width:0;
 }
 .dh-home-signature .dh-home-version {
   flex:none; box-sizing:border-box; padding:1px 5px; border-radius:5px; pointer-events:auto;

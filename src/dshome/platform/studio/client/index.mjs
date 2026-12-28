@@ -269,12 +269,13 @@ export function createStudio(React, options = {}) {
     busy && box('status', progress(t('Waiting')),
       ['stop','stopping'].includes(s.busy) && t('Stopping'), showStop && btn(t('Stop'), tab.stop, false, 'danger')),
     h('div', { className: 'wsc-content', inert: !!(s.pending || busy || s.guard), 'aria-busy': busy || !!s.opConfirm },
-      !s.job && s.page !== 'desk' && row(btn('← ' + t(s.board ? 'Back' : 'Cancel'), goBack, !!s.busy, 'plain'),
+      !s.job && s.page !== 'desk' && h('div', { className: 'wsc-row wsc-panel-nav' },
+        btn('← ' + t(s.board ? 'Back' : 'Cancel'), goBack, !!s.busy, 'plain'),
         !s.board && !s.checking && h(NewMenu, { x })),
       Component && h(Component, { x })));
   }
   return function Studio({ api, state, active = true, locale = 'zh', onCatalog, flushLegacy, navigationKey, initialMode = 'home',
-    initialBoardId, legacyBoardId, reloadEpoch = 0, hostBridge }) {
+    initialBoardId, legacyBoardId, reloadEpoch = 0, hostBridge, leading }) {
     const session = studioSession(api);
     const snap = React.useSyncExternalStore(session.subscribe, session.read);
     const t = translator(api, locale);
@@ -318,6 +319,7 @@ export function createStudio(React, options = {}) {
     };
     return h('section', { className: 'wsc-root', 'aria-label': t('Title'), hidden: !active }, h('style', null, style),
       h('nav', { className: 'wsc-tabs', 'aria-label': t('Tabs') },
+        leading || null,
         btn(t('Library'), () => session.select(null), false, '', { 'aria-pressed': !current }),
         current && snap.tabs.length > 1 && ui.select(snap.beside || '', [['', t(snap.beside ? 'Single' : 'Split')],
           ...snap.tabs.filter(tab => tab !== current).map(tab => [tab.key, title(tab, t)])],

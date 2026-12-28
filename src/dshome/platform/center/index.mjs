@@ -348,7 +348,7 @@ export function createCenter(React, Studio) {
       (!sheet || studio) && status,
       // Tab can arrive from the host switch before it reaches the dialog.
       state && h('div', { className: 'whc-work', hidden: home || studio, inert: !!sheet },
-        el('header', 'bar', chat, button(t('Home'), nav.onHome, 'plain'),
+        el('header', 'bar', button(t('Home'), nav.onHome, 'plain'),
           el('nav', 'tabs', state.open.map(id => h('div', { className: 'whc-tab', key: id },
             button(get(id).name, () => open(id), 'plain', { 'aria-pressed': activeId === id }), icon('×', t('Close') + get(id).name, () => close(id))))),
           icon('⌕', t('Quick') + ' Ctrl K', () => update({ home: true, group: 'All', query: '' })),
@@ -372,8 +372,8 @@ export function createCenter(React, Studio) {
         })),
       nav.state ? h(Hub, { x }) : h(StudioHub, { x }),
       h('div', { className: 'whc-work', hidden: !studio },
-        el('header', 'bar', chat, button(t('Home'), nav.onHome, 'plain', { disabled: nav.disabled })),
         h(Studio, { api, state: nav.state, t, dispatch: session.dispatch, flushLegacy, active: studio, locale: language.startsWith('zh') ? 'zh' : 'en', hostBridge,
+          leading: button('← ' + t('Home'), nav.onHome, 'plain', { disabled: nav.disabled, 'data-studio-home': 'true' }),
           onClose: nav.onHome, onCatalog: session.onCatalog, reloadEpoch, ...view.studioRoute })),
       sheet && !studio && h(Layer, { key: kind, t, title: sheet.title || t(kind), assistant, busy, chat, bookmark: view.modal,
         describedBy: kind === 'Confirm' ? 'whc-confirm-body' : undefined, onClose: () => show(null) },
