@@ -158,3 +158,45 @@ test('onCatalog 对 id/name/project/revision/open 与 studioCurrent 浅比较，
   session.onCatalog(input.map(row => row.id === 's2' ? { ...row, project: 'P2' } : row), 's2', ['s1']);
   assert.equal(notifications, 5, 'project change publishes');
 });
+
+test('Hub 卡片/列表切换成组为 whc-seg 且切换命令与 aria-pressed 不变，卡片底脚样式对齐', async () => {
+  const { css: centerCss } = await import('../../src/dshome/platform/center/style.mjs');
+  const app = { name: '测试独立台', modules: [{ key: 'n1', kind: 'notes', title: '笔记' }] };
+  let state = applyCommand(emptyState(), { type: 'create', app });
+  state = applyCommand(state, { type: 'close', boardId: state.active });
+  const commands = [];
+  const api = {
+    t: (_key, fallback) => fallback,
+    studio: async () => ({}),
+    async load() { return state; },
+    async dispatch(command) { commands.push(command); state = applyCommand(state, command); return state; },
+    subscribe() { return () => {}; },
+  };
+  const session = centerSession(api);
+  await session.reload();
+  session.update({ home: true, group: 'Home', query: '' });
+
+  const runtime = createNoDomRuntime();
+  function StudioStub() { return null; }
+  const Center = createCenter(runtime.React, StudioStub);
+  const localeSnap = { active: 'zh' };
+  runtime.mount(runtime.h(Center, {
+    api, subscribeLocale: () => () => {}, locale: () => localeSnap, hostBridge: {},
+  }));
+
+  const seg = walk(runtime.refresh(), node => node.props?.className === 'whc-seg')[0];
+  assert.ok(seg, 'Cards/List toggle wrapped in whc-seg segment group');
+  const segButtons = walk(seg, node => node.type === 'button');
+  assert.deepEqual(segButtons.map(b => runtime.textOf(b)), ['卡片', '列表']);
+  assert.equal(segButtons[0].props['aria-pressed'], true);
+  assert.equal(segButtons[1].props['aria-pressed'], false);
+
+  segButtons[1].props.onClick({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(commands.at(-1), { type: 'prefs', prefs: { display: 'list' } }, 'List button still dispatches prefs display=list');
+  const after = walk(runtime.refresh(), node => node.props?.className === 'whc-seg')[0];
+  assert.equal(walk(after, node => node.type === 'button')[1].props['aria-pressed'], true, 'List becomes pressed after dispatch');
+
+  assert.match(centerCss, /\.whc-card-foot\{margin-top:auto\}/);
+  assert.match(centerCss, /\.whc-root \.whc-seg>\.whc-btn\[aria-pressed=true\]/);
+});

@@ -74,4 +74,10 @@ export const css = `
 .whc-root .whc-btn.whc-create-card:hover:not(:disabled) b{color:var(--dsw-alias-brand-primary)}
 .whc-list .whc-create-card{min-height:56px;flex-direction:row;gap:10px;width:min(100%,480px);height:auto;padding:10px 14px}
 @container (max-width:580px){.whc-canvas{gap:14px}.whc-canvas>.whc-row>.whc-input{flex-basis:100%}.whc-tide{opacity:.25}.whc-root .whc-hero h2{max-width:100%}.whc-bar{gap:2px;padding:4px}.whc-root .whc-bar>.whc-btn{padding-inline:4px}.whc-root .whc-tab .plain{max-width:110px}.whc-sheet{border-radius:13px}.whc-card .whc-row{flex-wrap:nowrap}.whc-root .whc-project{flex-basis:100%}}
+.whc-card-foot{margin-top:auto}
+.whc-card>.whc-row:last-child{margin-top:auto}
+.whc-seg{display:inline-flex;align-items:center;gap:2px;padding:3px;border:1px solid var(--whc-line);border-radius:10px;background:color-mix(in srgb,var(--whc-muted) 11%,var(--whc-card));flex:none}
+.whc-root .whc-seg>.whc-btn{min-height:28px;padding:3px 12px;font-size:12.5px;border-radius:7px;border-color:transparent;background:transparent;color:var(--whc-muted);font-weight:500}
+.whc-root .whc-seg>.whc-btn:not([aria-pressed=true]):hover{background:color-mix(in srgb,var(--whc-blue) 8%,var(--whc-card));color:var(--whc-ink);border-color:transparent}
+.whc-root .whc-seg>.whc-btn[aria-pressed=true]{background:color-mix(in srgb,var(--whc-blue) 14%,var(--whc-card));color:var(--whc-blue);font-weight:650;border-color:transparent;box-shadow:0 1px 3px color-mix(in srgb,var(--whc-ink) 12%,transparent)}
 `;

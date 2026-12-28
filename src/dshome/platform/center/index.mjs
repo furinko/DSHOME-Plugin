@@ -212,8 +212,8 @@ export function createCenter(React, Studio) {
       isHome && visible('Open') && !!state.open.length && row(h('h3', null, t('Open')), ...state.open.map(id => button(state.boards.find(b => b.id === id).name, () => open(id)))),
       studioCards(boards, nav, t, prefs.display, createEntry),
       !fresh && (!isHome || visible('Recent')) && (!boards.length || hasContent) && el('div', 'stack', row(h('h2', null, t(isHome ? 'Recent' : group)), el('div', 'grow'),
-        ...['Cards', 'List'].map(mode => button(t(mode), () => run(() => session.dispatch({ type: 'prefs', prefs: { display: mode.toLowerCase() } })),
-          'plain', { 'aria-pressed': (prefs.display || 'cards') === mode.toLowerCase() }))),
+        h('div', { className: 'whc-seg' }, ...['Cards', 'List'].map(mode => button(t(mode), () => run(() => session.dispatch({ type: 'prefs', prefs: { display: mode.toLowerCase() } })),
+          'plain', { 'aria-pressed': (prefs.display || 'cards') === mode.toLowerCase() })))),
         hasContent ? el('div', prefs.display === 'list' ? 'list' : 'cards', ...archivedSpaceList.map(spaceCard), ...content.map(card)) : note(t('NoResults')))));
   }
   return function Center({ api, navigation, subscribeLocale, locale, hostBridge }) {
