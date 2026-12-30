@@ -11,6 +11,18 @@ export function createCard(React) {
   const Chart = createChart(React), Canvas = createCanvas(React), Tool = createTool(React);
   const button = (label,onClick,props={})=>h('button',{type:'button',onClick,...props},label);
   const note = text=>h('small',null,text);
+  const Mark = () => h('span',{className:'wsv-empty-mark','aria-hidden':'true'},
+    h('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:'1.8',strokeLinecap:'round'},
+      h('path',{d:'M3 9.5c3-2.4 6-2.4 9 0s6 2.4 9 0'}),
+      h('path',{d:'M3 15c3-2.4 6-2.4 9 0s6 2.4 9 0'})));
+  function EmptyState({title,hint,actions=[]}) {
+    return h('div',{className:'wsv-empty'},
+      h(Mark,null),
+      h('strong',{className:'wsv-empty-title'},title),
+      hint && h('span',{className:'wsv-empty-hint'},hint),
+      actions.length>0 && h('div',{className:'wsv-empty-actions'},...actions.map((action,index)=>
+        button(action.label,action.onClick,{key:index,className:action.primary?'wsv-primary':'',disabled:!!action.disabled,'aria-label':action.aria}))));
+  }
 
   function Picker({ctx}) {
     const {rows,view,selected,table,select,t} = ctx;
@@ -118,10 +130,13 @@ export function createCard(React) {
     const {view,selected,fields,rows,t} = ctx;
     if (view.kind==='extension') return h(Extension,{ctx});
     if (!rows.length && view.kind!=='board') {
-      return h('p',{className:'wsv-empty'},ctx.result.rows[view.table].length?
-        t('当前筛选或关联没有匹配项','Nothing matches this filter or linked selection'):t('还没有数据','No records yet'));
+      return h('div',{className:'wsv-empty wsv-empty-compact'},
+        h('span',{className:'wsv-empty-hint'},ctx.result.rows[view.table].length?
+          t('当前筛选或关联没有匹配项','Nothing matches this filter or linked selection'):t('还没有数据','No records yet')));
     }
-    if (!selected && !['chart','table','list','board'].includes(view.kind)) return note(t('请从关联范围中选择记录','Select a matching record'));
+    if (!selected && !['chart','table','list','board'].includes(view.kind)) {
+      return h('div',{className:'wsv-empty wsv-empty-compact'},h('span',{className:'wsv-empty-hint'},t('请从关联范围中选择记录','Select a matching record')));
+    }
     switch (view.kind) {
       case 'board': case 'list': case 'table': return h(Collection,{ctx});
       case 'metrics': return h(Metrics,{ctx});
@@ -147,6 +162,57 @@ export function createCard(React) {
     const showInputs = (view.kind==='form' || view.kind==='controls' && table.singleton) &&
       !view.link && !result.rows[table.key].length && (adding || canChangeRows);
     const start = !rows.length && shared.emptyActionForView?.(view);
+    const tableRows = result.rows[table.key] || [];
+    const tableEmpty = tableRows.length === 0;
+    const emptyKinds = ['table','list','board','chart','metrics','detail','form','controls'];
+    const showEmpty = !showInputs && rows.length === 0 && emptyKinds.includes(view.kind);
+    const canWrite = !readOnly && !shared.draft;
+    const entryKey = shared.entryByTable?.get(table.key);
+    const entryView = entryKey && entryKey !== view.key ? definition.views.find(v=>v.key===entryKey) : null;
+    const entryAvailable = Boolean(entryView && canWrite && shared.revealView);
+    const clearFilter = () => dispatch({type:'filter',table:table.key,value:''});
+    let empty = null;
+    if (showEmpty) {
+      if (tableEmpty) {
+        if (table.scan) {
+          const param = shared.inputView;
+          empty = { title:t('还没有结果','No results yet'),
+            hint:t('这张表由参数、公式或来源扫描生成；填写上游参数或来源数据后，这里会自动出现结果。','This table is generated from parameters, formulas or a source scan. Fill in the upstream inputs or source data and results will appear here.'),
+            actions:param && canWrite && shared.revealView?[{label:t('去填写参数','Go to inputs'),onClick:()=>shared.revealView(param.key),primary:true,aria:t('去填写参数','Go to inputs')+' · '+param.title}]:[] };
+        } else if (canChangeRows) {
+          const hint = view.kind==='board'
+            ? t('新增第一条记录后，它会按分组出现在对应的栏里。','Add the first record and it will appear in its lane.')
+            : view.kind==='chart' || view.kind==='metrics'
+              ? t('录入第一条记录后，这里会按当前设置自动汇总。','Add the first record and this view will summarise it automatically.')
+              : t('新增第一条记录，开始积累你的业务数据。','Add the first record to start building your data.');
+          empty = { title:t('还没有数据','No records yet'), hint,
+            actions:[{label:t('＋ 新增','＋ Add'),onClick:()=>openAdd(ctx),primary:true,aria:t('新增第一条记录','Add first record')}] };
+        } else if (entryAvailable) {
+          empty = { title:t('还没有数据','No records yet'),
+            hint:t('在「'+entryView.title+'」中录入第一条记录后，这里会自动显示。','Add the first record in “'+entryView.title+'” and it will show up here.'),
+            actions:[{label:t('去录入','Go to entry'),onClick:()=>shared.revealView(entryKey),primary:true,aria:t('去录入','Go to entry')+' · '+entryView.title}] };
+        } else {
+          empty = { title:t('还没有数据','No records yet'),
+            hint:readOnly
+              ? t('当前为只读视图，无法在这里录入。打开可编辑版本后再添加记录。','This view is read-only. Open an editable version to add records.')
+              : t('这张工作台还没有可用于录入数据的表格或表单视图。可在「改版工作台」添加录入视图，或让制作助手补充数据。','This workbench has no table or form view for data entry yet. Add an entry view via “Modify workbench” or ask the assistant to add data.'),
+            actions:[] };
+        }
+      } else if (filter.trim()) {
+        empty = { title:t('当前筛选没有匹配项','Nothing matches this filter'),
+          hint:t('当前筛选或关联没有匹配项。清除筛选可查看全部记录。','Nothing matches this filter or linked selection. Clear the filter to see all records.'),
+          actions:[{label:t('清除筛选','Clear filter'),onClick:clearFilter,primary:true}] };
+      } else if (view.link) {
+        empty = { title:t('关联范围为空','Linked range is empty'),
+          hint:t('当前所选记录在这个视图中没有匹配项，请切换或补充关联记录。','The selected record has no matching rows here. Switch or add a linked record.'),
+          actions:[] };
+      } else {
+        empty = { title:t('当前视图没有可显示的记录','No records to show'),
+          hint:t('记录可能被视图条件隐藏或筛选，调整筛选或切换记录后再试。','Records may be hidden by view conditions or filters. Adjust them and try again.'),
+          actions:[] };
+      }
+      if (start) empty = {...empty, actions:[]};
+    }
     const citations = shared.sources?.evidence?.filter(e=>e.view===view.key);
     function dispatch(action,verify) {
       try {
@@ -166,6 +232,12 @@ export function createCard(React) {
       if (!locate || locate.view!==view.key || !card.current) return;
       card.current.focus(); card.current.scrollIntoView({block:'nearest'});
     },[locate,view.key]);
+    useEffect(()=>{
+      if (!shared.focusRequest || shared.focusRequest.key!==view.key || !card.current) return;
+      card.current.scrollIntoView?.({block:'nearest'});
+      const target = card.current.querySelector?.('[data-draft] :is(input,select,textarea,button):not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), .wsv-primary:not(:disabled)');
+      target?.focus?.({preventScroll:true});
+    },[shared.focusRequest?.serial,view.key]);
     return h('section',{className:'wsv-card','data-view':view.key,'aria-label':view.title,ref:card,tabIndex:-1,
       style:{'--wv-span':span}},
       h('header',{className:'wsv-row'},h('h3',null,view.title),
@@ -180,7 +252,7 @@ export function createCard(React) {
             filter && button(t('清除','Clear'),()=>dispatch({type:'filter',table:table.key,value:''}))),
         view.link && note(`${t('跟随','Linked to')} ${definition.tables.find(t=>t.key===view.link.table).label}`),
         !['chart','table','board','list','extension'].includes(view.kind) && h(Picker,{ctx}),
-        !showInputs && h(Body,{ctx}),
+        !showInputs && (showEmpty ? h(EmptyState,empty) : h(Body,{ctx})),
         start && button(start.label,start.onClick,{'data-empty-stage-run':view.key,disabled:!!start.disabled,className:'wsv-primary'}),
         selected && actions.length>0 && h('div',{className:'wsv-inline'},actions.map(key=>{
           const a=definition.actions.find(a=>a.key===key);
@@ -194,7 +266,7 @@ export function createCard(React) {
           citations.map((e,i)=>h('div',{key:i},[e.path,e.line,e.version].join(' · ')))),
         selected && (view.extension!=='tool' || shared.sources?.bindings?.[table.key]) && h(Evidence,{ctx}),
         adding || showInputs ? h(AddRecord,{ctx}) : canChangeRows && h('div',{className:'wsv-inline'},
-          (!table.singleton || !result.rows[table.key].length) && button(t('＋ 新增','＋ Add'),()=>openAdd(ctx),{className:'wsv-primary'}),
+          (!table.singleton || !result.rows[table.key].length) && !showEmpty && button(t('＋ 新增','＋ Add'),()=>openAdd(ctx),{className:'wsv-primary'}),
           selected && (deleting===selected._id ? h(React.Fragment,null,note(`${t('确认移除','Remove')} ${recordName(view,table,selected)}?`),
             button(t('确认删除','Delete now'),()=>{ if(dispatch({type:'remove',table:table.key,id:selected._id})) setDeleting(null); },{className:'wsv-error'}),
             button(t('取消','Cancel'),()=>setDeleting(null))) : button(t('删除选中项','Remove selected'),()=>setDeleting(selected._id))))));

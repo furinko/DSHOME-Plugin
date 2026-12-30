@@ -1,6 +1,6 @@
 import { usageText, budgetText } from './operations.mjs';
 import { EXECUTION_LIMITS, TASK_BUDGET_DEFAULTS } from '../execution/contract.mjs';
-import { createTaskReview, isOpenProposal } from './task-review.mjs';
+import { createTaskReview, isOpenProposal, statusTone } from './task-review.mjs';
 import { renderTaskStart } from './task-start.mjs';
 import { codeText, errorInfo, format, timeText } from './task-text.mjs';
 import { isLiveView, usePageVisible } from './visibility.mjs';
@@ -590,18 +590,27 @@ export function createTasks(React, ui, options = {}) {
     function renderTaskCard(taskSummary) {
       const last = taskSummary.lastRun;
       const title = taskSummary.title || templateLabel(taskSummary.templateKey) || taskSummary.id;
-      const summaryNote = `${labelOf(t, 'TaskStatus', taskSummary.status)} · ${roleLabel(taskSummary.roleKey)}`;
+      const statusText = labelOf(t, 'TaskStatus', taskSummary.status);
+      const role = roleLabel(taskSummary.roleKey);
       const steps = last && Number.isSafeInteger(last.stepCount) ? last.stepCount : t('TaskUnavailable');
-      return h('div', { className: 'wsc-card wsc-stack', key: taskSummary.id, 'data-task-card': taskSummary.id },
-        row(btn(`${t('TaskSelect')} · ${title}`, () => selectTask(taskSummary.id), linkLost || busyNow, 'plain', {
-          'aria-label': format(t('TaskSelectAria'), { name: title }), 'aria-pressed': selectedId === taskSummary.id,
-        }), h('strong', null, title)),
-        note(summaryNote),
-        note(`${t('TaskLastRun')}: ${last ? `${runStatusLabel(t, last)} · ${t('TaskSteps')} ${steps} · ${t('TaskBudgetCalls')} ${Number.isSafeInteger(last.calls) ? last.calls : t('TaskUnavailable')}` : t('TaskNoRuns')}`),
-        note(`${t('TaskPending')} ${taskSummary.pendingProposals ?? 0}${taskSummary.uncertainProposals ? ` · ${t('TaskUncertainCount')} ${taskSummary.uncertainProposals}` : ''} · ${t('TaskDrafts')} ${taskSummary.draftCount ?? 0}`),
-        note(`${t('TaskTaskUsage')}: ${usageSummaryText(t, taskSummary.usageTotals)}`),
+      return h('div', { className: 'wsc-card wsc-stack wsc-task-card', key: taskSummary.id, 'data-task-card': taskSummary.id, 'data-status': taskSummary.status },
+        h('div', { className: 'wsc-task-card-head' },
+          btn(h(React.Fragment, null,
+            h('strong', { className: 'wsc-task-card-title' }, title),
+            h('span', { className: 'wsc-task-select-hint' }, `${t('TaskSelect')} →`)),
+            () => selectTask(taskSummary.id), linkLost || busyNow, 'wsc-task-select', {
+              'aria-label': format(t('TaskSelectAria'), { name: title }), 'aria-pressed': selectedId === taskSummary.id,
+              'data-task-select': taskSummary.id,
+            }),
+          h('span', { className: 'wsc-task-status', 'data-tone': statusTone(taskSummary.status), 'data-task-status': taskSummary.status }, statusText)),
+        h('div', { className: 'wsc-task-facts' },
+          note(`${t('TaskLastRun')}: ${last ? `${runStatusLabel(t, last)} · ${t('TaskSteps')} ${steps} · ${t('TaskBudgetCalls')} ${Number.isSafeInteger(last.calls) ? last.calls : t('TaskUnavailable')}` : t('TaskNoRuns')}`),
+          note(`${t('TaskPending')} ${taskSummary.pendingProposals ?? 0}${taskSummary.uncertainProposals ? ` · ${t('TaskUncertainCount')} ${taskSummary.uncertainProposals}` : ''} · ${t('TaskDrafts')} ${taskSummary.draftCount ?? 0}`),
+          note(`${t('TaskTaskUsage')}: ${usageSummaryText(t, taskSummary.usageTotals)}`),
+          note(`${t('TaskUpdated')} ${timeText(taskSummary.updatedAt)}`)),
         last?.error?.code && h('div', { role: 'alert', className: 'wsc-alert' }, `${t('TaskError')}: ${codeText(t, last.error.code)}`),
-        note(`${t('TaskUpdated')} ${timeText(taskSummary.updatedAt)}`));
+        h('div', { className: 'wsc-task-card-foot' },
+          h('span', { className: 'wsc-task-role' }, role ? `${t('TaskRole')} · ${role}` : '')));
     }
     function renderTaskDetail() {
       if (!selectedId) return null;
@@ -622,27 +631,36 @@ export function createTasks(React, ui, options = {}) {
       const taskPauseDisabled = !canPause(task);
       const taskResumeDisabled = !canResume(task);
       const taskCancelDisabled = !canCancel(task);
-      return h('div', { className: 'wsc-card wsc-stack', 'aria-label': t('TaskDetail'), 'data-task-detail': task.id },
-        row(h('strong', null, `${t('TaskDetail')} · ${title}`), note(statusText), note(task.id)),
-        note(`${t('TaskGoal')}: ${task.goalSnapshot}`),
-        note(`${t('TaskRole')} · ${roleLabel(task.roleKey)} · ${t('TaskTemplate')} · ${templateLabel(task.templateKey)} · ${task.provider} / ${task.model}`),
-        task.pauseReason && note(`${t('TaskPauseReason')} · ${labelOf(t, 'TaskPauseReason', task.pauseReason.replace(/-/g, '_'))}`),
-        note(`${t('TaskTaskUsage')}: ${usageSummaryText(t, task.usageTotals)}`),
-        note(budgetLine),
-        note(t('TaskUsageNote')),
-        row(
+      return h('div', { className: 'wsc-card wsc-stack wsc-task-detail', 'aria-label': t('TaskDetail'), 'data-task-detail': task.id, 'data-status': task.status },
+        h('div', { className: 'wsc-task-detail-head' },
+          h('strong', { className: 'wsc-task-detail-title' }, `${t('TaskDetail')} · ${title}`),
+          h('span', { className: 'wsc-task-status', 'data-tone': statusTone(task.status), 'data-task-status': task.status }, statusText),
+          h('span', { className: 'wsc-task-id' }, task.id)),
+        h('div', { className: 'wsc-task-goal' },
+          h('span', { className: 'wsc-task-label' }, t('TaskGoal')),
+          h('p', null, task.goalSnapshot)),
+        h('div', { className: 'wsc-task-meta' },
+          h('span', null, `${t('TaskRole')} · ${roleLabel(task.roleKey)}`),
+          h('span', null, `${t('TaskTemplate')} · ${templateLabel(task.templateKey)}`),
+          h('span', null, `${task.provider} / ${task.model}`)),
+        task.pauseReason && h('div', { className: 'wsc-task-callout wsc-flag' }, note(`${t('TaskPauseReason')} · ${labelOf(t, 'TaskPauseReason', task.pauseReason.replace(/-/g, '_'))}`)),
+        h('div', { className: 'wsc-task-facts-block' },
+          note(`${t('TaskTaskUsage')}: ${usageSummaryText(t, task.usageTotals)}`),
+          note(budgetLine),
+          note(t('TaskUsageNote'))),
+        h('div', { className: 'wsc-task-actions' },
           btn(t('TaskPause'), () => askControl('pause', task.id), taskPauseDisabled, '', { 'aria-label': `${t('TaskPause')} · ${title}` }),
           btn(t('TaskResume'), () => askControl('resume', task.id), taskResumeDisabled, 'primary', { 'aria-label': `${t('TaskResume')} · ${title}` }),
           btn(t('TaskCancel'), () => askControl('cancel', task.id), taskCancelDisabled, 'danger', { 'aria-label': `${t('TaskCancel')} · ${title}` })),
-        (RESUMABLE.has(task.status) && halted) ? note(t('TaskHint_HALTED')) : null,
-        h('div', { className: 'wsc-stack' },
-          h('strong', null, t('TaskPlan')),
+        (RESUMABLE.has(task.status) && halted) ? h('div', { className: 'wsc-task-callout wsc-flag' }, note(t('TaskHint_HALTED'))) : null,
+        h('div', { className: 'wsc-task-section' },
+          h('h4', { className: 'wsc-task-section-title' }, t('TaskPlan')),
           plan.length === 0 ? note(t('TaskNoPlan'))
-            : h('ul', { 'aria-label': t('TaskPlan') }, ...plan.map((item, index) => h('li', { key: index }, `${item.title} · ${labelOf(t, 'TaskPlan', item.status)}`)))),
-        h('div', { className: 'wsc-stack' },
-          h('strong', null, t('TaskRunDetails')),
+            : h('ul', { 'aria-label': t('TaskPlan'), className: 'wsc-task-plan' }, ...plan.map((item, index) => h('li', { key: index }, `${item.title} · ${labelOf(t, 'TaskPlan', item.status)}`)))),
+        h('div', { className: 'wsc-task-section' },
+          h('h4', { className: 'wsc-task-section-title' }, t('TaskRunDetails')),
           runs.length === 0 ? note(t('TaskNoRuns'))
-            : runs.map((run, index) => h('details', { key: run.id, open: index === runs.length - 1 || undefined },
+            : runs.map((run, index) => h('details', { key: run.id, className: 'wsc-task-run', open: index === runs.length - 1 || undefined },
               h('summary', null, `${format(t('TaskRunLine'), { attempt: run.attempt })} · ${runStatusLabel(t, run)} · ${run.provider} / ${run.model}`),
               h('div', { className: 'wsc-stack' },
                 note(`${t('TaskRunBase')} v${run.baseRevision} · ${t('TaskSteps')} ${Number.isSafeInteger(run.steps?.length) ? run.steps.length : t('TaskUnavailable')} · ${t('TaskBudgetCalls')} ${run.calls} · ${t('TaskRunLimits')} ${run.maxSteps}/${run.maxCalls}/${run.maxTokens === null ? t('OpsUnlimited') : run.maxTokens}/${run.timeoutMs === null ? t('OpsUnlimited') : `${run.timeoutMs}ms`}`),
@@ -664,39 +682,41 @@ export function createTasks(React, ui, options = {}) {
     const { activeTasks, historyTasks, pendingOverviewTotal, uncertainOverviewTotal, firstReviewTask } =
       React.useMemo(() => taskOverview(listData?.tasks), [listData?.tasks]);
     return h('section', { className: 'wsc-card wsc-stack', 'aria-label': t('TasksTitle'), 'data-tasks-panel': 'true' },
-      row(h('h3', { className: 'wsc-title' }, t('TasksTitle')),
-        note(`${t('TaskBoardRevision')} · v${boardRevision}`),
-        halted && h('strong', { className: 'wsc-flag' }, `${t('TasksHalted')}${haltedAt ? ` · ${t('TasksHaltedAt')} ${timeText(haltedAt)}` : ''}`),
-        h('div', { className: 'wsc-grow' }),
-        btn(t('TasksReload'), () => { void refreshBoth(); }, listLoading || !!busy || linkLost, '', { 'aria-label': t('TasksReload') }),
-        btn(t('TasksStartOpen'), () => openStart(), archived || halted || !!busy || linkLost || templates.length === 0 || form.uncertain, 'primary', {
-          'aria-label': t('TasksStartOpen'), 'aria-expanded': form.open,
-        }),
-        btn(t('TasksStopAll'), () => askControl('stopAll', null), archived || halted || !!busy || linkLost, 'danger', {
-          'aria-label': t('TasksStopAll'),
-        }),
-        btn(t('TaskEnable'), () => askControl('enable', null), !halted || archived || !!busy || linkLost, 'primary', {
-          'aria-label': t('TaskEnable'),
-        })),
+      h('div', { className: 'wsc-task-head' },
+        h('h3', { className: 'wsc-task-title' }, t('TasksTitle')),
+        h('span', { className: 'wsc-task-rev' }, `${t('TaskBoardRevision')} · v${boardRevision}`),
+        halted && h('strong', { className: 'wsc-flag wsc-task-halted' }, `${t('TasksHalted')}${haltedAt ? ` · ${t('TasksHaltedAt')} ${timeText(haltedAt)}` : ''}`),
+        h('div', { className: 'wsc-task-head-actions' },
+          btn(t('TasksReload'), () => { void refreshBoth(); }, listLoading || !!busy || linkLost, '', { 'aria-label': t('TasksReload') }),
+          btn(t('TasksStartOpen'), () => openStart(), archived || halted || !!busy || linkLost || templates.length === 0 || form.uncertain, 'primary', {
+            'aria-label': t('TasksStartOpen'), 'aria-expanded': form.open,
+          }),
+          btn(t('TasksStopAll'), () => askControl('stopAll', null), archived || halted || !!busy || linkLost, 'danger', {
+            'aria-label': t('TasksStopAll'),
+          }),
+          btn(t('TaskEnable'), () => askControl('enable', null), !halted || archived || !!busy || linkLost, 'primary', {
+            'aria-label': t('TaskEnable'),
+          }))),
       note(t('TasksHint')),
-      (pendingOverviewTotal > 0 || uncertainOverviewTotal > 0) && h('div', { className: 'wsc-flag wsc-stack', 'data-pending-overview': 'true' },
-        pendingOverviewTotal > 0 && note(format(t('TaskPendingOverview'), { n: pendingOverviewTotal })),
-        uncertainOverviewTotal > 0 && note(format(t('TaskUncertainOverview'), { m: uncertainOverviewTotal })),
+      (pendingOverviewTotal > 0 || uncertainOverviewTotal > 0) && h('div', { className: 'wsc-task-callout wsc-flag', 'data-pending-overview': 'true' },
+        h('div', { className: 'wsc-stack', style: { gap: '2px' } },
+          pendingOverviewTotal > 0 && note(format(t('TaskPendingOverview'), { n: pendingOverviewTotal })),
+          uncertainOverviewTotal > 0 && note(format(t('TaskUncertainOverview'), { m: uncertainOverviewTotal }))),
         row(btn(t('TaskViewPending'), () => { if (firstReviewTask) selectTask(firstReviewTask.id); }, !firstReviewTask || linkLost || busyNow, 'primary', {
           'aria-label': t('TaskViewPending'),
         }))),
-      templates.length > 0 && h('details', { className: 'wsc-details', 'aria-label': t('TasksTemplates'), open: true },
+      templates.length > 0 && h('details', { className: 'wsc-details wsc-task-templates', 'aria-label': t('TasksTemplates'), open: true },
         h('summary', null, `${t('TasksTemplates')} · ${templates.length}`),
         h('div', { className: 'wsc-stack' },
-          ...templates.map(tp => h('div', { key: tp.key, className: 'wsc-stack' },
-            row(h('strong', null, tp.label), h('div', { className: 'wsc-grow' }),
+          ...templates.map(tp => h('div', { key: tp.key, className: 'wsc-task-template' },
+            h('div', { className: 'wsc-row' }, h('strong', null, tp.label), h('div', { className: 'wsc-grow' }),
               btn(t('TaskStartThis'), () => openStart(tp.key), archived || halted || !!busy || linkLost || form.uncertain, 'plain', {
                 'aria-label': `${t('TaskStartThis')} · ${tp.label}`,
               })),
             note(`${t('TaskRole')} · ${roleLabel(tp.role)} · ${t('TaskGoal')} · ${tp.goal}`))))),
       archived && note(t('TasksArchived')),
       linkLost && h('div', { role: 'alert', className: 'wsc-alert' }, t('TasksDisconnected')),
-      budget && note(budgetText(t, budget)),
+      budget && h('div', { className: 'wsc-task-facts-block wsc-task-budget' }, note(budgetText(t, budget))),
       issue && h('div', { role: 'alert', className: 'wsc-alert' },
         h('div', null, issue.text), issue.help && h('div', null, issue.help)),
       notice && h('div', { role: 'status', className: 'wsc-status' }, notice),
@@ -709,13 +729,14 @@ export function createTasks(React, ui, options = {}) {
         `${listIssue.text}${listIssue.help ? ` · ${listIssue.help}` : ''}`,
         btn(t('TasksReload'), () => { void refreshBoth(); }, !!busy || linkLost, '', { 'aria-label': t('TasksReload') })),
       listLoading && !listData && h('div', { role: 'status', className: 'wsc-status' }, progress(t('TasksLoading')), t('TasksLoading')),
-      listData && activeTasks.length > 0 && h('div', { className: 'wsc-stack' },
-        h('strong', null, t('TasksActive')),
+      listData && activeTasks.length > 0 && h('div', { className: 'wsc-task-section' },
+        h('h4', { className: 'wsc-task-section-title' }, t('TasksActive')),
         h('div', { className: 'wsc-cards' }, ...activeTasks.map(renderTaskCard))),
       listData && historyTasks.length > 0 && h('details', { className: 'wsc-details' },
         h('summary', null, format(t('TasksHistoryCount'), { n: historyTasks.length })),
         h('div', { className: 'wsc-cards' }, ...historyTasks.map(renderTaskCard))),
-      listData && listData.tasks.length === 0 && !listIssue && note(t('TasksEmpty')),
+      listData && listData.tasks.length === 0 && !listIssue && h('div', { className: 'wsc-empty-lib wsc-empty-compact wsc-task-empty' },
+        h('p', { className: 'wsc-empty-hint' }, t('TasksEmpty'))),
       renderTaskDetail());
   };
 }

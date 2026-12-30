@@ -3,6 +3,10 @@ import { errorInfo, format, timeText } from './task-text.mjs';
 
 const OPEN = new Set(['pending', 'committing', 'uncertain']);
 export const isOpenProposal = proposal => OPEN.has(proposal.status);
+export const statusTone = status => ['failed', 'cancelled'].includes(status) ? 'danger'
+  : status === 'awaiting_review' ? 'warn'
+    : status === 'running' || status === 'committing' || status === 'queued' ? 'accent'
+      : status === 'completed' ? 'success' : '';
 
 const PROVENANCE = {
   committed: 'TaskProvenanceApproved', rejected: 'TaskProvenanceRejected', pending: 'TaskProvenancePending',
@@ -150,13 +154,13 @@ export function createTaskReview(React, ui) {
       return stack(...ops.map((operation, index) => {
         if (operation.op === 'create') {
           const fields = Object.entries(operation.fields ?? {});
-          return h('div', { className: 'wsc-card wsc-stack', key: `${proposal.id}:${index}` },
+          return h('div', { className: 'wsc-card wsc-stack wsc-task-op', key: `${proposal.id}:${index}` },
             h('strong', null, operationText(t, operation)),
             ...fields.map(([name, value]) => h('div', { className: 'wsc-stack', key: name },
               note(`${t('TaskAfter')} · ${name}`), valueNode(value))));
         }
         const before = previews.find(item => item.table === operation.table && item.id === operation.id && item.field === operation.field);
-        return h('div', { className: 'wsc-card wsc-stack', key: `${proposal.id}:${index}` },
+        return h('div', { className: 'wsc-card wsc-stack wsc-task-op', key: `${proposal.id}:${index}` },
           h('strong', null, operationText(t, operation)),
           h('div', { className: 'wsc-stack' },
             note(`${t('TaskBefore')}${before ? ` · ${format(t('TaskOldChars'), { n: before.chars })}` : ''}`),
@@ -175,7 +179,7 @@ export function createTaskReview(React, ui) {
       const cancel = () => onDecision(null);
       const operations = proposal.operations ?? [];
       return h('div', {
-        className: 'wsc-flag', role: 'group', 'aria-label': `${label} · ${proposal.summary}`,
+        className: 'wsc-task-decision', role: 'group', 'aria-label': `${label} · ${proposal.summary}`,
         onKeyDown: event => { if (event.key === 'Escape') { event.preventDefault?.(); cancel(); } },
       }, h('div', { className: 'wsc-stack' },
         approve && h('strong', null, format(t('TaskApproveChanges'), { n: operations.length, rev: proposal.baseRevision })),
@@ -203,12 +207,13 @@ export function createTaskReview(React, ui) {
       const ask = kind => {
         if (canDecide(proposal, kind)) onDecision({ proposalId: proposal.id, kind, feedback: '' });
       };
-      return h('div', { className: 'wsc-card wsc-stack', key: proposal.id, 'data-proposal': proposal.id },
-        row(h('strong', null, `${t('TaskProposal')} · ${statusText}`),
-          note(`${t('TaskBaseRevision')} v${proposal.baseRevision}`), h('div', { className: 'wsc-grow' }),
-          note(proposal.id)),
-        h('div', { className: 'wsc-stack' },
-          h('div', null, `${t('TaskProposalSummary')}: ${proposal.summary}`),
+      return h('div', { className: 'wsc-card wsc-stack wsc-task-proposal', key: proposal.id, 'data-proposal': proposal.id, 'data-status': proposal.status },
+        h('div', { className: 'wsc-task-proposal-head' },
+          h('strong', null, `${t('TaskProposal')} · ${statusText}`),
+          note(`${t('TaskBaseRevision')} v${proposal.baseRevision}`),
+          h('span', { className: 'wsc-task-id' }, proposal.id)),
+        h('div', { className: 'wsc-stack', style: { gap: '4px' } },
+          h('div', { className: 'wsc-task-proposal-summary' }, `${t('TaskProposalSummary')}: ${proposal.summary}`),
           proposal.reason && h('div', null, `${t('TaskProposalReason')}: ${proposal.reason}`)),
         renderProposalOperations(proposal),
         h('div', { className: 'wsc-stack' },
@@ -234,14 +239,14 @@ export function createTaskReview(React, ui) {
         needsReceipt && box('flag', `${statusText} · ${t('TaskReconcileHint')}`),
         proposal.status === 'stale' && note(t('TaskStaleHint')),
         isPending && renderDecision(proposal),
-        isPending && row(
+        isPending && h('div', { className: 'wsc-task-proposal-actions' },
           btn(t('TaskApprove'), () => ask('approve'), !canDecide(proposal, 'approve'), 'primary', {
             'aria-label': format(t('TaskApproveAria'), { summary: proposal.summary }),
           }),
           btn(t('TaskReject'), () => ask('reject'), !canDecide(proposal, 'reject'), 'danger', {
             'aria-label': format(t('TaskRejectAria'), { summary: proposal.summary }),
           })),
-        needsReceipt && row(
+        needsReceipt && h('div', { className: 'wsc-task-proposal-actions' },
           btn(t('TaskReconcile'), () => onSubmit(proposal, 'reconcile'), !canDecide(proposal, 'reconcile'), 'primary', {
             'aria-label': format(t('TaskReconcileAria'), { summary: proposal.summary }),
           })),
@@ -254,7 +259,7 @@ export function createTaskReview(React, ui) {
       : draftSel?.revision;
     return h(React.Fragment, null,
       h('div', { className: 'wsc-stack' },
-        h('strong', null, t('TaskDraftSection')),
+        h('h4', { className: 'wsc-task-section-title' }, t('TaskDraftSection')),
         drafts.length === 0 ? note(t('TaskNoDrafts'))
           : drafts.map(draft => h('div', { key: draft.draftId, className: 'wsc-stack' },
             row(h('strong', null, draft.title), note(`${draft.label || DRAFT_LABEL} · ${draft.kind} · ${format(t('TaskDraftRevision'), { n: draft.currentRevision })}`)),
@@ -267,7 +272,7 @@ export function createTaskReview(React, ui) {
               linkLost,
             })))),
       h('div', { className: 'wsc-stack' },
-        h('strong', null, t('TaskProposals')),
+        h('h4', { className: 'wsc-task-section-title' }, t('TaskProposals')),
         proposals.length === 0 ? note(t('TaskNoProposals'))
           : stack(
             ...open.map(renderProposal),

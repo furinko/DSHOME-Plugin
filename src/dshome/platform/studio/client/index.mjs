@@ -190,35 +190,74 @@ export function createStudio(React, options = {}) {
     const scoped = filter === 'archived' ? archivedBoards : activeBoards;
     const found = scoped.filter(b => `${b.name} ${b.project || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
     const locked = !!snap.lifecycle?.busy || !!snap.lifecycle?.pending;
+    const openIds = new Set(snap.tabs.map(tab => tab.read().board?.id).filter(Boolean));
     // Archive/restore/purge are whole-Board lifecycle writes; a tab holding an
     // in-flight operation confirmation must settle before any of them can start.
     const confirming = id => snap.tabs.some(tab => (tab.read().board?.id === id || tab.id() === id) && !!tab.read().opConfirm);
     const card = b => {
       const archived = b.archived === true;
       const lifecycleLocked = locked || confirming(b.id);
-      return h('div', { className: 'wsc-card wsc-item', key: b.id },
-        btn(h(React.Fragment, null, h('b', null, b.name),
+      const opened = openIds.has(b.id);
+      const open = () => session.open('desk', { id: b.id });
+      const openLabel = `${t(archived ? 'OpenArchived' : 'OpenWorkbench')} · ${b.name}`;
+      return h('div', { className: 'wsc-card wsc-item', key: b.id, 'data-lib-card': b.id },
+        btn(h(React.Fragment, null,
+          h('span', { className: 'wsc-lib-badge', 'aria-hidden': 'true' },
+            h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' },
+              h('rect', { x: 4, y: 4, width: 7, height: 7, rx: 1.6 }), h('rect', { x: 13, y: 4, width: 7, height: 7, rx: 1.6 }),
+              h('rect', { x: 4, y: 13, width: 7, height: 7, rx: 1.6 }), h('path', { d: 'M16.5 13.5v6M13.5 16.5h6' }))),
+          h('b', null, b.name),
           h('small', null, [b.project, `v${b.revision}`, archived && t('ArchivedLabel')].filter(Boolean).join(' · '))),
-          () => session.open('desk', { id: b.id }), false, 'cover',
-          { 'aria-label': `${t(archived ? 'OpenArchived' : 'OpenWorkbench')} · ${b.name}` }),
-        row(archived
-          ? btn(t('RestoreAction'), () => { if (session.checkLifecycle(b.id)) void session.restore(b.id); }, lifecycleLocked)
-          : btn(t('ArchiveAction'), () => askLifecycle({ kind: 'archive', id: b.id, name: b.name, archived: false }), lifecycleLocked),
-        btn(t('PurgeAction'), () => askLifecycle({ kind: 'purge', id: b.id, name: b.name }), lifecycleLocked, 'danger')));
+          open, false, 'cover', { 'aria-label': openLabel }),
+        h('div', { className: 'wsc-row' },
+          opened && !archived && h('span', { className: 'wsc-pill' }, t('OpenedShort')),
+          archived && h('span', { className: 'wsc-pill wsc-pill-muted' }, t('ArchivedLabel')),
+          btn(h(React.Fragment, null, t('OpenShort'), ' →'), open, false, 'wsc-lib-open',
+            { 'data-lib-open': b.id, 'aria-label': openLabel }),
+          h('details', { className: 'wsc-lib-more' },
+            h('summary', { className: 'wsc-btn plain', title: t('MoreActions'), 'aria-label': `${t('MoreActions')} · ${b.name}` }, '⋯'),
+            h('div', { className: 'wsc-more-menu' },
+              archived
+                ? btn(t('RestoreAction'), () => { if (session.checkLifecycle(b.id)) void session.restore(b.id); }, lifecycleLocked)
+                : btn(t('ArchiveAction'), () => askLifecycle({ kind: 'archive', id: b.id, name: b.name, archived: false }), lifecycleLocked),
+              btn(t('PurgeAction'), () => askLifecycle({ kind: 'purge', id: b.id, name: b.name }), lifecycleLocked, 'danger')))));
     };
+    const noBoards = boards.length === 0;
+    const showTools = !noBoards || snap.loading || !!snap.issue;
+    const emptyArt = h('span', { className: 'wsc-empty-art', 'aria-hidden': 'true' },
+      h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' },
+        h('path', { d: 'M3 9.5c3-2.4 6-2.4 9 0s6 2.4 9 0' }),
+        h('path', { d: 'M3 15c3-2.4 6-2.4 9 0s6 2.4 9 0' })));
     return h('section', { className: 'wsc-library', hidden: !!snap.active, 'aria-label': t('Library') },
       stack(box('hero', h('h2', { className: 'wsc-title', tabIndex: -1, ref: headingRef }, t(boards.length ? 'Library' : 'Empty')),
-        note(t('LibraryHint')), h(NewMenu, { x })),
-      h('div', { className: 'wsc-row wsc-lib-tools' },
+        note(t('LibraryHint')), h(NewMenu, { x }),
+        h('svg', { className: 'wsc-tide', 'aria-hidden': 'true', viewBox: '0 0 420 140', preserveAspectRatio: 'none' },
+          h('path', { d: 'M40 104C130 92 170 52 240 60s104-20 160-42', fill: 'none', stroke: 'currentColor', strokeWidth: 2 }),
+          h('path', { d: 'M60 124C140 112 190 76 252 82s96-18 150-38', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, opacity: 0.6 }),
+          h('circle', { cx: 300, cy: 52, r: 26, fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, opacity: 0.7 }),
+          h('circle', { cx: 90, cy: 62, r: 3, fill: 'currentColor', opacity: 0.7 }))),
+      showTools && h('div', { className: 'wsc-row wsc-lib-tools' },
         input(query, search, { type: 'search', placeholder: t('Search'), 'aria-label': t('Search') }),
         h('div', { className: 'wsc-seg', role: 'group', 'aria-label': t('Library') },
           btn(t('FilterActive'), () => setFilter('active'), false, '', { 'aria-pressed': filter === 'active' }),
           btn(t('FilterArchived'), () => setFilter('archived'), false, '', { 'aria-pressed': filter === 'archived' })),
         btn(t('Reload'), session.reload, snap.loading)), snap.loading && progress(t('Loading')),
       issue(snap.issue, t), h(LifecycleStatus, { x }),
-      filter === 'archived' && !scoped.length && note(t('EmptyArchived')),
-      scoped.length > 0 && !found.length && note(t('NoMatch')),
-      box('cards', found.map(card))));
+      noBoards && !snap.loading && h('div', { className: 'wsc-empty-lib', 'data-lib-empty': 'true' },
+        emptyArt,
+        h('h3', { className: 'wsc-empty-title' }, t('EmptyBoardTitle')),
+        h('p', { className: 'wsc-empty-hint' }, t('EmptyBoardHint')),
+        h('div', { className: 'wsc-empty-actions' },
+          btn(t('Create'), () => session.open('create'), false, 'wsc-cta'),
+          btn(t('Reload'), session.reload, snap.loading))),
+      !noBoards && filter === 'archived' && !scoped.length && h('div', { className: 'wsc-empty-lib wsc-empty-compact' },
+        h('h3', { className: 'wsc-empty-title' }, t('FilterArchived')),
+        h('p', { className: 'wsc-empty-hint' }, t('EmptyArchived')),
+        h('div', { className: 'wsc-empty-actions' }, btn(t('ViewActive'), () => setFilter('active')))),
+      !noBoards && scoped.length > 0 && !found.length && h('div', { className: 'wsc-empty-lib wsc-empty-compact' },
+        h('h3', { className: 'wsc-empty-title' }, t('NoMatch')),
+        h('div', { className: 'wsc-empty-actions' }, btn(t('ClearSearch'), () => search('')))),
+      found.length > 0 && box('cards', found.map(card))));
   }
   function ExitGuard({ pending, cancel, t }) {
     const ref = React.useRef(null);
