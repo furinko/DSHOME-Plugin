@@ -59,8 +59,8 @@ export const css = `
 .wsv-root .wsv-empty-hint{max-width:48ch;font-size:12.5px;line-height:1.6;color:var(--wv-muted);overflow-wrap:anywhere;text-wrap:balance}
 .wsv-root .wsv-empty-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:4px}
 .wsv-root .wsv-empty-actions button{min-height:32px;padding:5px 12px}
-.wsv-root .wsv-empty-actions button.wsv-primary{background:color-mix(in srgb,var(--wv-accent) 82%,#132033);color:#fff;border-color:transparent;font-weight:600}
-.wsv-root .wsv-empty-actions button.wsv-primary:enabled:hover{background:color-mix(in srgb,var(--wv-accent) 68%,#132033);color:#fff}
+.wsv-root .wsv-empty-actions button.wsv-primary{background:color-mix(in srgb,var(--wv-accent) 82%,var(--wv-ink));color:var(--wv-bg);border-color:transparent;font-weight:600}
+.wsv-root .wsv-empty-actions button.wsv-primary:enabled:hover{background:color-mix(in srgb,var(--wv-accent) 68%,var(--wv-ink));color:var(--wv-bg)}
 .wsv-root .wsv-empty-compact{padding:14px 12px;gap:4px}
 .wsv-root .wsv-empty-compact .wsv-empty-mark{display:none}
 .wsv-root .wsv-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr));gap:8px}
@@ -128,8 +128,8 @@ export const css = `
 .wsv-tool button.wsv-tool-button:is([data-tone],[style]){background:color-mix(in srgb,var(--tone,var(--accent)) 11%,var(--wv-paper));
   border-color:color-mix(in srgb,var(--tone,var(--accent)) 50%,var(--wv-edge));font-weight:600}
 .wsv-tool button.wsv-tool-button:enabled:hover{border-color:var(--tone,var(--accent));background:color-mix(in srgb,var(--tone,var(--accent)) 18%,var(--wv-paper))}
-.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled{background:color-mix(in srgb,var(--accent) 78%,#142034);color:white}
-.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled:hover{background:color-mix(in srgb,var(--accent) 64%,#142034)}
+.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled{background:color-mix(in srgb,var(--accent) 78%,var(--wv-ink));color:var(--wv-bg)}
+.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled:hover{background:color-mix(in srgb,var(--accent) 64%,var(--wv-ink))}
 .wsv-tool button.wsv-tool-button:focus-visible{outline-offset:2px}
 @container wsvcard (max-width:620px){.wsv-root .wsv-board{flex-direction:column;align-items:stretch}.wsv-root .wsv-lane{flex:none}}
 @container wsvcard (max-width:520px){.wsv-tool .wsv-tool-grid{gap:4px}.wsv-tool :is(.wsv-tool-panel,.wsv-tool-metric){padding:9px}

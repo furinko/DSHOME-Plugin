@@ -1,4 +1,6 @@
 // Presentation utilities only. Validation and computation remain engine-owned.
+import { formulaTables } from '../engine/index.mjs';
+
 export function translate(locale) {
   return /^en\b/i.test(locale) ? (_, en) => en : zh => zh;
 }
@@ -152,6 +154,45 @@ export function arrange(definition) {
     return layout.items.map(({view,span}) => ({view:map.get(view),span}));
   }
   return views.map(view => ({view,span:['chart','board','table','extension','text'].includes(view.kind) || views.length === 1 ? 2 : 1}));
+}
+
+// A sweep's rows come from its axis, so an empty sweep means the editable
+// tables its formulas read are still empty. That is waitingForInput's
+// all-empty condition, widened for aggregates whose empty source reports
+// INCOMPLETE instead of MISSING. Only a unique entry form/controls view on a
+// dependency table is an unambiguous target; unrelated forms never qualify.
+export function scanInputs(definition, result, views) {
+  const tables = new Map((definition?.tables ?? []).map(table => [table.key, table]));
+  const entries = new Map();
+  for (const view of views ?? []) {
+    const table = tables.get(view?.table);
+    if (!table || table.scan || table.readonly || view.link) continue;
+    if (!(view.kind === 'form' || view.kind === 'controls' && table.singleton)) continue;
+    if (!entries.has(table.key)) entries.set(table.key, []);
+    entries.get(table.key).push(view);
+  }
+  const inputs = new Map();
+  for (const scan of tables.values()) {
+    if (!scan.scan) continue;
+    const deps = new Set(), queue = [scan.key];
+    while (queue.length) {
+      const table = tables.get(queue.shift());
+      for (const field of table?.fields ?? []) {
+        if (typeof field.formula !== 'string') continue;
+        let refs;
+        try { refs = formulaTables(field.formula); } catch { continue; }
+        for (const ref of refs) {
+          if (ref === table.key || deps.has(ref) || !tables.has(ref)) continue;
+          deps.add(ref); queue.push(ref);
+        }
+      }
+    }
+    const dataDeps = [...deps].filter(key => !tables.get(key)?.scan);
+    const candidates = [...deps].flatMap(key => entries.get(key) ?? []);
+    const empty = dataDeps.length > 0 && dataDeps.every(key => (result?.rows?.[key] ?? []).length === 0);
+    inputs.set(scan.key, { empty, view: candidates.length === 1 ? candidates[0] : null });
+  }
+  return inputs;
 }
 export function recordName(v,table,row) {
   const label = v.labelField || table.primary || table.scan?.field || table.fields.find(f=>f.type==='text')?.key;

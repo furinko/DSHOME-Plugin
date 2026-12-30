@@ -200,6 +200,7 @@ export function createStudio(React, options = {}) {
       const opened = openIds.has(b.id);
       const open = () => session.open('desk', { id: b.id });
       const openLabel = `${t(archived ? 'OpenArchived' : 'OpenWorkbench')} · ${b.name}`;
+      const coverLabel = [b.name, b.project, `v${b.revision}`, archived && t('ArchivedLabel')].filter(Boolean).join(' · ');
       return h('div', { className: 'wsc-card wsc-item', key: b.id, 'data-lib-card': b.id },
         btn(h(React.Fragment, null,
           h('span', { className: 'wsc-lib-badge', 'aria-hidden': 'true' },
@@ -208,7 +209,7 @@ export function createStudio(React, options = {}) {
               h('rect', { x: 4, y: 13, width: 7, height: 7, rx: 1.6 }), h('path', { d: 'M16.5 13.5v6M13.5 16.5h6' }))),
           h('b', null, b.name),
           h('small', null, [b.project, `v${b.revision}`, archived && t('ArchivedLabel')].filter(Boolean).join(' · '))),
-          open, false, 'cover', { 'aria-label': openLabel }),
+          open, false, 'cover', { 'aria-label': coverLabel, title: t(archived ? 'OpenArchived' : 'OpenWorkbench') }),
         h('div', { className: 'wsc-row' },
           opened && !archived && h('span', { className: 'wsc-pill' }, t('OpenedShort')),
           archived && h('span', { className: 'wsc-pill wsc-pill-muted' }, t('ArchivedLabel')),

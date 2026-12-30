@@ -1,5 +1,5 @@
 import { createEngine, viewVisible, viewRows, waitingForInput, recordControls } from '../engine/index.mjs';
-import { arrange, authoringNotes, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, tabTools, translate, groupCardsByTable, defaultGroupSelection } from './model.mjs';
+import { arrange, authoringNotes, baselineIndex, cellInfo, draftAllows, storeDraft, tabDraft, tabTools, translate, groupCardsByTable, defaultGroupSelection, scanInputs } from './model.mjs';
 import { createCard } from './cards.mjs';
 import { css } from './style.mjs';
 
@@ -120,7 +120,6 @@ export function createStudioViews(React) {
     const visibleCards = activeGroup === 'all' ? safeCards : safeCards.filter(c=>c.view.table === activeGroup);
     const stageSet = Array.isArray(viewFilterKeys) && viewFilterKeys.length ? new Set(viewFilterKeys) : null;
     const gridCards = stageSet ? safeCards.filter(c=>stageSet.has(c.view.key)) : visibleCards;
-    const inputView = safeCards.find(c=>['form','controls'].includes(c.view.kind))?.view ?? null;
     const entryByTable = useMemo(()=>{
       const map = new Map(), keys = new Set(safeCards.map(c=>c.view.key));
       for (const {view} of safeCards) {
@@ -129,6 +128,7 @@ export function createStudioViews(React) {
       }
       return map;
     },[safeCards]);
+    const scanInput = useMemo(()=>scanInputs(definition,result,safeCards.map(c=>c.view)),[definition,result,safeCards]);
     const toggleGroupCollapse = (key) => setCollapsedViews(prev=>({...prev,[key]:!prev[key]}));
     const setAllCollapsed = value => {
       if (!value) { setCollapsedViews({}); return; }
@@ -144,7 +144,7 @@ export function createStudioViews(React) {
     const shared={definition,result,perform,locale,t,draft,saveDraft,problem,report,locate,sources,extensions,compare,readOnly:disabled,toolState,
       openKeys:new Set(gridCards.filter(({view})=>!collapsedViews[view.key]).map(({view})=>view.key)),
       collapsedMap:collapsedViews,onToggleCollapse:toggleGroupCollapse,
-      entryByTable,inputView,focusRequest,revealView,
+      entryByTable,scanInput,focusRequest,revealView,
       onOperation,emptyActionForView,
       originals:original.originals || new Map(),
       info:(table,row,field)=>cellInfo(table,row,field,original.failure?null:baseline,sources,original.index)};

@@ -164,8 +164,10 @@ export function createCard(React) {
     const start = !rows.length && shared.emptyActionForView?.(view);
     const tableRows = result.rows[table.key] || [];
     const tableEmpty = tableRows.length === 0;
+    const scan = table.scan ? shared.scanInput?.get(table.key) ?? null : null;
+    const scanEmpty = Boolean(scan?.empty);
     const emptyKinds = ['table','list','board','chart','metrics','detail','form','controls'];
-    const showEmpty = !showInputs && rows.length === 0 && emptyKinds.includes(view.kind);
+    const showEmpty = !showInputs && (rows.length === 0 || scanEmpty) && emptyKinds.includes(view.kind);
     const canWrite = !readOnly && !shared.draft;
     const entryKey = shared.entryByTable?.get(table.key);
     const entryView = entryKey && entryKey !== view.key ? definition.views.find(v=>v.key===entryKey) : null;
@@ -173,13 +175,13 @@ export function createCard(React) {
     const clearFilter = () => dispatch({type:'filter',table:table.key,value:''});
     let empty = null;
     if (showEmpty) {
-      if (tableEmpty) {
-        if (table.scan) {
-          const param = shared.inputView;
-          empty = { title:t('还没有结果','No results yet'),
-            hint:t('这张表由参数、公式或来源扫描生成；填写上游参数或来源数据后，这里会自动出现结果。','This table is generated from parameters, formulas or a source scan. Fill in the upstream inputs or source data and results will appear here.'),
-            actions:param && canWrite && shared.revealView?[{label:t('去填写参数','Go to inputs'),onClick:()=>shared.revealView(param.key),primary:true,aria:t('去填写参数','Go to inputs')+' · '+param.title}]:[] };
-        } else if (canChangeRows) {
+      if (table.scan && (scanEmpty || tableEmpty)) {
+        const param = scan?.view ?? null;
+        empty = { title:t('还没有结果','No results yet'),
+          hint:t('这张表由参数、公式或来源扫描生成；填写上游参数或来源数据后，这里会自动出现结果。','This table is generated from parameters, formulas or a source scan. Fill in the upstream inputs or source data and results will appear here.'),
+          actions:param && canWrite && shared.revealView?[{label:t('去填写参数','Go to inputs'),onClick:()=>shared.revealView(param.key),primary:true,aria:t('去填写参数','Go to inputs')+' · '+param.title}]:[] };
+      } else if (tableEmpty) {
+        if (canChangeRows) {
           const hint = view.kind==='board'
             ? t('新增第一条记录后，它会按分组出现在对应的栏里。','Add the first record and it will appear in its lane.')
             : view.kind==='chart' || view.kind==='metrics'

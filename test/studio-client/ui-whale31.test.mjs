@@ -7,6 +7,7 @@ import { createStudioViews } from '../../src/dshome/platform/studio/views/index.
 import { studioZh } from '../../src/dshome/platform/studio/client/locale.mjs';
 import { createRuntime } from '../studio-tasks/runtime.mjs';
 import { makeBoard, makeTask, makeProposal, makeDraft, makeApi, mountTasks, makeRun } from '../studio-tasks/fixtures.mjs';
+import { tokens } from '../../src/dshome/platform/theme/palette.mjs';
 
 const tr = key => studioZh['studio' + key] ?? key;
 
@@ -23,6 +24,42 @@ function descendantsOf(node, out = []) {
   out.push(node);
   descendantsOf(node.children, out);
   return out;
+}
+
+function scanDefinition(formula) {
+  return {
+    version: 3, name: '参数扫描台',
+    tables: [
+      { key: 'items', label: '明细', primary: 'name', fields: [
+        { key: 'name', label: '名称', type: 'text' }, { key: 'amount', label: '金额', type: 'number' }] },
+      { key: 'params', label: '参数', singleton: true, fields: [{ key: 'rate', label: '费率', type: 'number' }] },
+      { key: 'sweep', label: '扫描', scan: { field: 'x', min: 0, max: 2, step: 1 }, fields: [
+        { key: 'x', label: 'X', type: 'number' }, { key: 'y', label: 'Y', type: 'number', formula }] },
+    ],
+    views: [
+      { key: 'v_items_form', title: '登记明细', kind: 'form', table: 'items' },
+      { key: 'v_params_form', title: '填写参数', kind: 'form', table: 'params' },
+      { key: 'v_chart', title: '扫描曲线', kind: 'chart', table: 'sweep', x: 'x', series: [{ field: 'y', kind: 'line' }] },
+    ],
+  };
+}
+
+function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// CSS color-mix(in srgb, a p%, b) on the two palette colors, as #rrggbb.
+function mixHex(a, b, p) {
+  const channels = [1, 3, 5].map(i => Math.round(
+    parseInt(a.slice(i, i + 2), 16) * p + parseInt(b.slice(i, i + 2), 16) * (1 - p)));
+  return '#' + channels.map(v => v.toString(16).padStart(2, '0')).join('');
 }
 
 function libraryApi(boards, calls = []) {
@@ -109,6 +146,13 @@ test('Library 卡片：徽标、打开主行动与更多菜单；已打开卡片
   assert.ok(open, 'explicit open action present');
   assert.equal(runtime.textOf(open), `${tr('OpenShort')} →`);
   assert.ok(String(open.props['aria-label']).includes('日常跟进台'), 'open action keeps accessible name');
+  assert.equal(open.props['aria-label'], '打开工作台 · 日常跟进台');
+  const cover = inside.find(n => n.type === 'button' && String(n.props?.className || '').includes('cover'));
+  assert.ok(cover, 'cover action present');
+  assert.equal(cover.props['aria-label'], '日常跟进台 · 运营 · v3', 'cover names the workbench it opens from its visible content');
+  assert.notEqual(cover.props['aria-label'], open.props['aria-label'], 'cover and explicit open buttons have distinct names');
+  assert.equal(inside.filter(n => n.type === 'button' && n.props['aria-label'] === open.props['aria-label']).length, 1,
+    'only the explicit open button carries the open label');
   assert.ok(inside.some(n => String(n.props?.className || '').includes('wsc-pill') && runtime.textOf(n) === tr('OpenedShort')), 'opened board shows its status pill');
   const more = inside.find(n => n.type === 'details' && String(n.props?.className || '').includes('wsc-lib-more'));
   assert.ok(more, 'archive/purge live in the more menu');
@@ -162,6 +206,45 @@ test('视图空态：表格/看板/图表给出下一步与入口；看板空数
   // Authored tool content is not overwritten by the generic empty state.
   assert.ok(rt.text().includes('作者说明'), 'tool view keeps its authored content');
   assert.equal(rt.text().includes('暂无可显示的内容'), false);
+});
+
+test('scan 空态：去填写参数只指向扫描依赖表的唯一录入视图，多表单不跳错，无法确定时不渲染', async t => {
+  const rt = createRuntime();
+  t.after(() => rt.unmount());
+  const Views = createStudioViews(rt.React);
+  rt.mount(rt.h(Views, { definition: scanDefinition('x * params.rate'), data: {}, ui: { selected: {} }, locale: 'zh', onAction() {} }));
+  await rt.settle(4);
+
+  const chart = rt.find(n => n.props?.['data-view'] === 'v_chart');
+  const empty = descendantsOf(chart).find(n => String(n.props?.className || '').includes('wsv-empty') &&
+    !String(n.props?.className || '').includes('compact'));
+  assert.ok(empty, 'sweep table with empty upstream inputs shows its structured empty state');
+  assert.ok(descendantsOf(empty).some(n => rt.textOf(n) === '还没有结果'), 'sweep empty state names the missing result');
+  const go = descendantsOf(empty).find(n => n.type === 'button' && rt.textOf(n) === '去填写参数');
+  assert.ok(go, 'sweep empty state offers the upstream input action');
+  assert.equal(go.props['aria-label'], '去填写参数 · 填写参数', 'action targets the form on the sweep dependency table');
+  assert.ok(String(go.props.className).includes('wsv-primary'), 'upstream input action is primary');
+
+  const collapse = key => rt.find(n => n.props?.['data-view-collapse'] === key);
+  rt.click(collapse('v_items_form')); rt.flush();
+  rt.click(collapse('v_params_form')); rt.flush();
+  assert.equal(collapse('v_params_form').props['aria-expanded'], 'false');
+  rt.click(go); await rt.settle(3);
+  assert.equal(collapse('v_params_form').props['aria-expanded'], 'true', 'related form expands from the sweep action');
+  assert.equal(collapse('v_items_form').props['aria-expanded'], 'false', 'unrelated first form is not revealed');
+
+  const rt2 = createRuntime();
+  t.after(() => rt2.unmount());
+  const Views2 = createStudioViews(rt2.React);
+  rt2.mount(rt2.h(Views2, { definition: scanDefinition('x * params.rate + sum(items.amount)'), data: {}, ui: { selected: {} }, locale: 'zh', onAction() {} }));
+  await rt2.settle(4);
+  const chart2 = rt2.find(n => n.props?.['data-view'] === 'v_chart');
+  const empty2 = descendantsOf(chart2).find(n => String(n.props?.className || '').includes('wsv-empty') &&
+    !String(n.props?.className || '').includes('compact'));
+  assert.ok(empty2, 'ambiguous sweep still explains the empty result');
+  assert.ok(rt2.textOf(empty2).includes('填写上游参数或来源数据'), 'ambiguous sweep still explains the next step');
+  assert.equal(descendantsOf(empty2).filter(n => n.type === 'button').length, 0,
+    'no action is rendered when the related entry view is not unique');
 });
 
 test('自定义工具视图保留程序自己声明的空态；筛选无结果时提供清除筛选行动并恢复数据', async t => {
@@ -307,11 +390,35 @@ test('样式统一：reduce-motion、active、focus-visible 与新增面板/空�
   assert.match(blockOf(viewsCss, '.wsv-root button:not(:disabled):active'), /transform/);
   const focus = blockOf(sharedStyle, '.wsc-root :is(.wsc-input,.wsc-btn,.wsc-check input,.wsc-details>summary,.wsc-more>summary,.wsc-asst-sessitem,a.wsc-btn):focus-visible');
   assert.match(focus, /outline:2px solid var\(--ws-accent\)/);
-  assert.match(blockOf(viewsCss, '.wsv-root .wsv-empty-actions button.wsv-primary'), /color:#fff/);
+  const emptyPrimary = blockOf(viewsCss, '.wsv-root .wsv-empty-actions button.wsv-primary');
+  const emptyPrimaryHover = blockOf(viewsCss, '.wsv-root .wsv-empty-actions button.wsv-primary:enabled:hover');
+  assert.match(emptyPrimary, /background:color-mix\(in srgb,var\(--wv-accent\) 82%,var\(--wv-ink\)\)/);
+  assert.match(emptyPrimary, /color:var\(--wv-bg\)/);
+  assert.match(emptyPrimaryHover, /background:color-mix\(in srgb,var\(--wv-accent\) 68%,var\(--wv-ink\)\)/);
+  assert.match(emptyPrimaryHover, /color:var\(--wv-bg\)/);
+  assert.doesNotMatch(emptyPrimary + ';' + emptyPrimaryHover, /#[0-9a-f]{3,8}/i, 'empty primary action has no hardcoded color anchor');
+  const toolPrimary = blockOf(viewsCss, '.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled');
+  const toolPrimaryHover = blockOf(viewsCss, '.wsv-tool button.wsv-tool-button[data-tone=accent]:enabled:hover');
+  assert.match(toolPrimary, /background:color-mix\(in srgb,var\(--accent\) 78%,var\(--wv-ink\)\)/);
+  assert.match(toolPrimary, /color:var\(--wv-bg\)/);
+  assert.doesNotMatch(toolPrimary + ';' + toolPrimaryHover, /#[0-9a-f]{3,8}|color:white/i, 'tool primary action has no hardcoded color anchor');
   assert.match(blockOf(sharedStyle, '.wsc-root .wsc-empty-lib'), /dashed/);
   assert.match(blockOf(sharedStyle, '.wsc-root .wsc-task-status[data-tone=warn]'), /state-warn/);
   assert.match(blockOf(sharedStyle, '.wsc-root .wsc-task-callout'), /state-warn/);
   assert.match(blockOf(viewsCss, '.wsv-root .wsv-viewtabs'), /border-radius:10px/);
   const reducedShared = sharedStyle.slice(sharedStyle.indexOf('@media (prefers-reduced-motion: reduce)'));
   assert.match(reducedShared, /transition-duration:\.01ms!important/);
+
+  // AA for the solid primary actions in both palette halves: the fill mixes
+  // the brand accent with that theme's ink, and the label is that theme's base.
+  const themes = ['light', 'dark'];
+  for (const theme of themes) {
+    const accent = tokens['--dsw-alias-brand-primary'][theme];
+    const ink = tokens['--dsw-alias-label-primary'][theme];
+    const bg = tokens['--dsw-alias-bg-base'][theme];
+    for (const [name, weight] of [['empty default', 0.82], ['empty hover', 0.68], ['tool default', 0.78], ['tool hover', 0.64]]) {
+      const ratio = contrastRatio(bg, mixHex(accent, ink, weight));
+      assert.ok(ratio >= 4.5, `${theme} ${name} contrast ${ratio.toFixed(2)}:1 meets AA 4.5:1`);
+    }
+  }
 });
