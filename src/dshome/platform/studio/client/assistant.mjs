@@ -93,6 +93,7 @@ export function sortDrawerCards(cards) {
 const style = `
 .wsc-asst{position:relative;width:min(460px,44cqw);min-width:300px;flex:none;align-self:stretch;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1,var(--ws-paper));border-left:1px solid var(--ws-line);overflow:hidden}
 .wsc-asst[hidden]{display:none!important}
+.wsc-asst [hidden]{display:none!important}
 .wsc-asst .wsc-btn{appearance:none}
 .wsc-asst-head{display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid var(--ws-line);flex:none;flex-wrap:nowrap;background:var(--dsw-alias-bg-layer-1,var(--ws-paper));min-width:0}
 .wsc-asst-head-title{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -240,6 +241,9 @@ export function createAssistantDrawer(React, ui, options = {}) {
   function CardView({ card, t, confirming, onConfirm, onDismiss, detailState, onToggleDetail, tStudio }) {
     const [openDetail, setOpenDetail] = React.useState(false);
     const [execOpen, setExecOpen] = React.useState(false);
+    const cardUid = 'asc' + String(React.useId()).replace(/[^a-zA-Z0-9_-]/g, '');
+    const detailId = cardUid + '-detail';
+    const execId = cardUid + '-exec';
     const isDesign = card.kind === 'design';
     const statusLabel = t(`CardStatus_${card.status}`);
     const toggleDetail = () => {
@@ -263,18 +267,20 @@ export function createAssistantDrawer(React, ui, options = {}) {
               h('span', { className: 'wsc-asst-exectitle' }, tStudio('ExecSummaryTitle')),
               h('span', { className: 'wsc-asst-exectag' }, t('ProposeOnlyTag')),
               btn(execOpen ? t('ExecSummaryToggleHide') : t('ExecSummaryToggleShow'), () => setExecOpen(v => !v), false, 'plain', {
-                'aria-expanded': execOpen, 'data-assistant-exec-toggle': card.cardId,
+                'aria-expanded': execOpen, 'aria-controls': execId, 'data-assistant-exec-toggle': card.cardId,
               })),
-            execOpen ? h('div', { className: 'wsc-asst-execdetail' }, renderExecutionSummaryNode(card.executionSummary, ui, tStudio)) : null)
+            h('div', { id: execId, className: execOpen ? 'wsc-asst-execdetail' : undefined, hidden: !execOpen || undefined },
+              execOpen && renderExecutionSummaryNode(card.executionSummary, ui, tStudio)))
         : null,
       card.message && card.status !== 'committed' ? note(card.message) : null,
       card.status === 'committed' ? h('div', { className: 'wsc-status' }, format(t('AppliedRevision'), { v: card.resultRevision })) : null,
       h('div', { className: 'wsc-asst-card-actions', style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', justifyContent: 'flex-end' } },
-        btn(openDetail ? t('HideDetails') : t('Details'), toggleDetail, false, 'plain', { 'aria-expanded': openDetail, style: { whiteSpace: 'nowrap', fontSize: '11.5px', minHeight: '26px', padding: '2px 6px', marginRight: card.status === 'pending' ? 'auto' : undefined, borderRadius: '7px' } }),
+        btn(openDetail ? t('HideDetails') : t('Details'), toggleDetail, false, 'plain', { 'aria-expanded': openDetail, 'aria-controls': detailId, style: { whiteSpace: 'nowrap', fontSize: '11.5px', minHeight: '26px', padding: '2px 6px', marginRight: card.status === 'pending' ? 'auto' : undefined, borderRadius: '7px' } }),
         card.status === 'pending' ? btn(t('Dismiss'), () => onDismiss(card), !!confirming, '', { style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '11.5px', minHeight: '26px', padding: '2px 10px', borderRadius: '7px' } }) : null,
         card.status === 'pending' ? btn(isDesign ? t('ConfirmDesign') : t('ConfirmData'), () => onConfirm(card), !!confirming, 'primary', { 'data-confirm-card-btn': card.cardId, style: { whiteSpace: 'nowrap', flex: 'none', fontSize: '11.5px', minHeight: '26px', padding: '2px 11px', borderRadius: '7px' } }) : null,
         card.status === 'uncertain' ? btn(t('CheckReceipt'), () => onConfirm(card), !!confirming, 'primary', { 'data-check-card-receipt': card.cardId, style: { whiteSpace: 'nowrap', minHeight: '26px', padding: '2px 11px', fontSize: '11.5px', borderRadius: '7px' } }) : null),
-      openDetail ? (detailState === 'loading' ? note(t('LoadingDetail')) : detailState ? h(DetailBlock, { detail: detailState, locale: t('Title') }) : null) : null);
+      h('div', { id: detailId, hidden: !openDetail || undefined },
+        openDetail && (detailState === 'loading' ? note(t('LoadingDetail')) : detailState ? h(DetailBlock, { detail: detailState, locale: t('Title') }) : null)));
   }
 
   return function AssistantDrawer({ api, board, selected, locale, open, onOpenChange, onBoardCommitted, hostBridge,
@@ -301,6 +307,9 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const [switcherOpen, setSwitcherOpen] = React.useState(false);
     const [, setSessListTick] = React.useState(0);
     const [taskBusy, setTaskBusy] = React.useState('');
+    const drawerUid = 'asc' + String(React.useId()).replace(/[^a-zA-Z0-9_-]/g, '');
+    const switcherId = drawerUid + '-switcher';
+    const todoBodyId = drawerUid + '-todo';
     const boundRef = React.useRef(null);
     const openingRef = React.useRef(null);
     const recoveryRef = React.useRef(null);
@@ -611,13 +620,15 @@ export function createAssistantDrawer(React, ui, options = {}) {
     }
 
     function renderSessionDropdown() {
-      if (!sessionId || !switcherOpen) return null;
+      if (!sessionId) return null;
       const items = switcherItems();
       const fmtTime = ts => {
         if (!ts || !Number.isFinite(ts) || ts <= 0) return '';
         try { const d = new Date(ts); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); } catch { return ''; }
       };
-      return h('div', { className: 'wsc-asst-sesslist', 'data-assistant-session-switcher': 'true' },
+      return h('div', { className: 'wsc-asst-sesslist', id: switcherId, hidden: !switcherOpen || undefined,
+        'data-assistant-session-switcher': switcherOpen ? 'true' : undefined },
+        switcherOpen && h(React.Fragment, null,
         btn('＋ ' + t('NewChat'), () => { void openForBoard('new'); }, Boolean(uiBusy), 'plain', { 'data-assistant-switch-new': 'true', style: { justifyContent: 'flex-start', fontSize: '12px' } }),
         ...items.map(it => h('button', {
           key: it.sessionId, type: 'button', className: 'wsc-asst-sessitem',
@@ -626,7 +637,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
         },
           h('span', { style: { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, it.title),
           it.running ? h('span', { style: { fontSize: '11px', color: 'var(--ws-accent)' } }, '●') : null,
-          h('span', { style: { fontSize: '11px', color: 'var(--ws-muted)', flex: 'none' } }, fmtTime(it.updatedAt)))));
+          h('span', { style: { fontSize: '11px', color: 'var(--ws-muted)', flex: 'none' } }, fmtTime(it.updatedAt))))));
     }
 
     function renderApprovalBar() {
@@ -688,12 +699,13 @@ export function createAssistantDrawer(React, ui, options = {}) {
       return h('div', { className: 'wsc-asst-todobox', 'data-assistant-todo-panel': 'true',
           style: viewTab === 'todo' ? { flex: '1 1 auto', minHeight: 0, display: 'flex' } : { display: 'none' } },
         h('div', { className: 'wsc-asst-cardsbar' },
-          btn(todoOpen ? '▾' : '▸', () => setTodoOpen(v => !v), false, 'plain', { 'aria-expanded': todoOpen, 'aria-label': t('TodoTitle'), 'data-todo-box-toggle': 'true', 'data-task-box-toggle': 'true', style: { padding: '1px 4px', minHeight: '24px', height: '24px', width: '24px' } }),
+          btn(todoOpen ? '▾' : '▸', () => setTodoOpen(v => !v), false, 'plain', { 'aria-expanded': todoOpen, 'aria-controls': todoBodyId, 'aria-label': t('TodoTitle'), 'data-todo-box-toggle': 'true', 'data-task-box-toggle': 'true', style: { padding: '1px 4px', minHeight: '24px', height: '24px', width: '24px' } }),
           h('span', null, t('TodoTitle') + (badge ? ` · ${badge}` : '')),
           h('div', { style: { flex: '1' } }),
           trackedTasks.length > 0 ? btn(batchLabel, approveShown, Boolean(taskBusy) || !canApproveShown, 'primary', { 'data-assistant-approve-all': 'true', title: preview, style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', height: '24px', borderRadius: '7px', whiteSpace: 'nowrap' } }) : null,
           snap.canStopTasks ? btn(t('StopMyTasks'), () => { void stopMyTasks(); }, Boolean(taskBusy), 'plain', { 'data-assistant-stop-tasks': 'true', title: t('StopMyTasks'), style: { fontSize: '11px', padding: '2px 8px', minHeight: '24px', height: '24px', borderRadius: '7px', whiteSpace: 'nowrap' } }) : null),
-        todoOpen ? h('div', { className: 'wsc-asst-todobody' }, cardSection, taskSection) : null);
+        h('div', { id: todoBodyId, className: 'wsc-asst-todobody', hidden: !todoOpen || undefined },
+          todoOpen && h(React.Fragment, null, cardSection, taskSection)));
     }
 
     if (!open) return null;
@@ -708,8 +720,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
       h('div', { className: 'wsc-asst-head' },
         projectId || waiting
           ? h('strong', { className: 'wsc-project-name', title: project?.goal }, project?.roots[0].label ?? tStudio('ProjectHub'))
-          : btn(h('span', { className: 'wsc-asst-head-title' }, headShortTitle + (switcherOpen ? ' ▴' : ' ▾')), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
-          'aria-expanded': switcherOpen, 'data-assistant-session-switcher-toggle': 'true', title: contextText,
+          : btn(h('span', { className: 'wsc-asst-head-title' }, headShortTitle, h('span', { 'aria-hidden': 'true' }, switcherOpen ? ' ▾' : ' ▸')), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
+          'aria-expanded': switcherOpen, 'aria-controls': switcherId, 'data-assistant-session-switcher-toggle': 'true', title: contextText,
           style: { flex: '1', minWidth: '0', maxWidth: '100%', justifyContent: 'flex-start', fontSize: '12.5px', fontWeight: '600', padding: '3px 6px', minHeight: '26px', borderRadius: '7px', overflow: 'hidden' },
         }),
         sessionId && typeof hostBridge?.openSession === 'function'

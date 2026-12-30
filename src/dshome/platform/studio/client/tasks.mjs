@@ -86,6 +86,8 @@ export function createTasks(React, ui, options = {}) {
     const [form, setForm] = React.useState(INITIAL_FORM);
     const [confirm, setConfirm] = React.useState(null);
     const [decide, setDecide] = React.useState(null);
+    const startFormId = 'wsc-task-start-' + String(React.useId()).replace(/[^a-zA-Z0-9_-]/g, '');
+    const startToggle = React.useRef(null);
 
     const disposed = React.useRef(false);
     const linkRef = React.useRef(linkLost);
@@ -379,10 +381,11 @@ export function createTasks(React, ui, options = {}) {
     }
 
     function editStart(patch) {
-      if (lockedNow() || writeFlight.current || busy) return;
+      if (lockedNow() || writeFlight.current || busy) return false;
       startReq.current = null;
       updateForm(patch);
       if ('templateKey' in patch) setIssue(null);
+      return true;
     }
 
     function openStart(templateKey = '') {
@@ -689,7 +692,7 @@ export function createTasks(React, ui, options = {}) {
         h('div', { className: 'wsc-task-head-actions' },
           btn(t('TasksReload'), () => { void refreshBoth(); }, listLoading || !!busy || linkLost, '', { 'aria-label': t('TasksReload') }),
           btn(t('TasksStartOpen'), () => openStart(), archived || halted || !!busy || linkLost || templates.length === 0 || form.uncertain, 'primary', {
-            'aria-label': t('TasksStartOpen'), 'aria-expanded': form.open,
+            ref: startToggle, 'aria-label': t('TasksStartOpen'), 'aria-expanded': form.open, 'aria-controls': startFormId,
           }),
           btn(t('TasksStopAll'), () => askControl('stopAll', null), archived || halted || !!busy || linkLost, 'danger', {
             'aria-label': t('TasksStopAll'),
@@ -721,10 +724,13 @@ export function createTasks(React, ui, options = {}) {
         h('div', null, issue.text), issue.help && h('div', null, issue.help)),
       notice && h('div', { role: 'status', className: 'wsc-status' }, notice),
       renderConfirm(),
-      form.open && renderTaskStart(ui, {
-        t, board, templates, roleLabel, form, busy, archived, halted, linkLost,
-        onEdit: editStart, loadModels, checkUncertain, onSubmit: submitStart,
-      }),
+      h('div', { id: startFormId, hidden: !form.open || undefined },
+        form.open && renderTaskStart(ui, {
+          t, board, templates, roleLabel, form, busy, archived, halted, linkLost,
+          onEdit: patch => {
+            if (editStart(patch) && patch?.open === false) startToggle.current?.focus?.();
+          }, loadModels, checkUncertain, onSubmit: submitStart,
+        })),
       listIssue && h('div', { role: 'alert', className: 'wsc-alert' },
         `${listIssue.text}${listIssue.help ? ` · ${listIssue.help}` : ''}`,
         btn(t('TasksReload'), () => { void refreshBoth(); }, !!busy || linkLost, '', { 'aria-label': t('TasksReload') })),

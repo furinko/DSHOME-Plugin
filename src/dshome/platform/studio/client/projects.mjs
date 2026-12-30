@@ -125,6 +125,7 @@ export function createProjectPanel(React, ui, { projectPollMs = 2500 } = {}) {
     const [choice, choose] = React.useState('');
     const [issue, setIssue] = React.useState('');
     const [busy, setBusy] = React.useState(false);
+    const bodyId = 'wsc-project-' + String(React.useId()).replace(/[^a-zA-Z0-9_-]/g, '');
     const flight = React.useRef(null);
     const refreshed = React.useRef(0);
     const table = items[0]?.scope?.table ?? (!items.length && expanded ? choice : '');
@@ -236,7 +237,7 @@ export function createProjectPanel(React, ui, { projectPollMs = 2500 } = {}) {
     const brief = latest && latest.status !== 'completed' ? t(states[latest.status]) : focus || progress || (latest && t('ProjectCompleted'));
     return h('section', { className: expanded ? 'wsc-project' : 'wsc-project wsc-project-compact', 'data-project-panel': board.id, 'aria-label': t('ProjectHub') },
       row(btn((expanded ? '▾ ' : '▸ ') + t(!items.length && doc && !board.archived ? 'ProjectConnect' : 'ProjectHub'), () => setExpanded(v => !v), false, 'plain',
-        { 'aria-expanded': expanded, 'data-project-toggle': 'true' }),
+        { 'aria-expanded': expanded, 'aria-controls': bodyId, 'data-project-toggle': 'true' }),
       !expanded && s.projectReadError && note(t('ProjectReadError')),
       project && h('strong', { className: 'wsc-project-name', title: project.goal }, project.roots[0].label),
       project?.scope && note(scopeLabel),
@@ -246,7 +247,7 @@ export function createProjectPanel(React, ui, { projectPollMs = 2500 } = {}) {
       !!project?.pending && btn(t('ProjectPending') + ' ' + project.pending, () => openAssistant(tab), false, 'primary'),
       project && !expanded && !project.pending && btn(t('ProjectChat'), () => openAssistant(tab), false, 'plain'),
       expanded && btn(t('ProjectCheck'), () => { setIssue(''); void refresh(); }, !live || busy, 'plain')),
-      expanded && h('div', { className: 'wsc-project-body' },
+      expanded ? h('div', { className: 'wsc-project-body', id: bodyId },
         !items.length && doc && field(t('ProjectScope'), select(choice,
           [['', t('ProjectBoard')], ...board.definition.tables.filter(source => !source.scan).map(source => [source.key, (source.label || source.key) + ' · ' + t('ProjectRow')])],
           choose, { 'aria-label': t('ProjectScope'), disabled })),
@@ -260,6 +261,7 @@ export function createProjectPanel(React, ui, { projectPollMs = 2500 } = {}) {
           : target && !match && doc && !board.archived && h(Connect, { scope: target.scope, t, disabled,
             submit: (roots, goal, plan) => submit('assistantBindProject', { scope: target.scope, roots, goal, consent: true }, plan) }),
         ...orphaned.map(item => h('div', { key: item.id, className: 'wsc-row' },
-          note(t('ProjectMissing') + ' · ' + item.roots[0].label), h(Detach, { t, item, disabled, remove })))));
+          note(t('ProjectMissing') + ' · ' + item.roots[0].label), h(Detach, { t, item, disabled, remove }))))
+        : h('div', { id: bodyId, hidden: true }));
   };
 }

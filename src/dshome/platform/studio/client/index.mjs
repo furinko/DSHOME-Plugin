@@ -215,7 +215,12 @@ export function createStudio(React, options = {}) {
           archived && h('span', { className: 'wsc-pill wsc-pill-muted' }, t('ArchivedLabel')),
           btn(h(React.Fragment, null, t('OpenShort'), ' →'), open, false, 'wsc-lib-open',
             { 'data-lib-open': b.id, 'aria-label': openLabel }),
-          h('details', { className: 'wsc-lib-more' },
+          h('details', { className: 'wsc-lib-more', onKeyDown: event => {
+            if (event.key !== 'Escape' || !event.currentTarget.open) return;
+            event.preventDefault(); event.stopPropagation();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector(':scope > summary')?.focus?.();
+          } },
             h('summary', { className: 'wsc-btn plain', title: t('MoreActions'), 'aria-label': `${t('MoreActions')} · ${b.name}` }, '⋯'),
             h('div', { className: 'wsc-more-menu' },
               archived
@@ -322,6 +327,11 @@ export function createStudio(React, options = {}) {
     const callback = React.useRef(onCatalog);
     const [dialog, setDialog] = React.useState(null);
     const [assistant, setAssistant] = React.useState({ open: false });
+    const assistantToggle = React.useRef(null);
+    const closeAssistant = () => {
+      setAssistant({ open: false });
+      assistantToggle.current?.focus?.({ preventScroll: true });
+    };
     const current = snap.tabs.find(tab => tab.key === snap.active);
     const openAssistant = tab => {
       if (tab.key !== session.read().active) session.select(tab);
@@ -373,13 +383,13 @@ export function createStudio(React, options = {}) {
         }), btn('＋', () => session.open('create'), false, 'plain', { title: t('Create'), 'aria-label': t('Create') }),
         h('div', { className: 'wsc-grow' }),
         btn(assistantText(api, locale, 'Title'), () => setAssistant(v => ({ open: !v.open })), false, assistant.open ? 'primary' : '',
-          { 'aria-label': assistantText(api, locale, 'ToggleAria'), 'aria-pressed': assistant.open, 'aria-expanded': assistant.open, 'data-assistant-toggle': 'true' })),
+          { ref: assistantToggle, 'aria-label': assistantText(api, locale, 'ToggleAria'), 'aria-pressed': assistant.open, 'aria-expanded': assistant.open, 'data-assistant-toggle': 'true' })),
       h('div', { className: 'wsc-mainrow' },
         h('div', { className: 'wsc-maincol' },
           h(Library, { x }),
           h('div', { className: 'wsc-panes', hidden: !current },
             ...snap.tabs.map(tab => h(Panel, { key: tab.key, shared: x, tab })))),
-        assistant.open && h(AssistantDock, { x, tab: current, request: assistant, close: () => setAssistant({ open: false }), hostBridge })),
+        assistant.open && h(AssistantDock, { x, tab: current, request: assistant, close: closeAssistant, hostBridge })),
       dialog && h(ConfirmDialog, { dialog, t, session, api, onClose: () => setDialog(null) }));
   };
 }

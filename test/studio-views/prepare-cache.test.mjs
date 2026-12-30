@@ -46,6 +46,11 @@ function createHookHarness(renderComponent) {
       if (!hooks[i]) hooks[i] = { current: initial };
       return hooks[i];
     },
+    useId() {
+      const i = cursor++;
+      if (!hooks[i]) hooks[i] = { id: 'rid-' + i };
+      return hooks[i].id;
+    },
     useMemo(fn, deps) {
       const i = cursor++;
       const prev = hooks[i];

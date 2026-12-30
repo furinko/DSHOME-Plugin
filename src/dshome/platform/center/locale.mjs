@@ -41,7 +41,7 @@ const labels = {
   NoResults: ['这里还没有匹配的工作台', 'No matching boards'], Assistant: ['助手', 'Assistant'], Reload: ['核对最新状态', 'Review latest state'],
   Conflict: ['已暂停写入。待保存内容留在本次页面，请先重新读取并核对，勿重复提交。', 'Writes paused. Pending drafts remain on this page. Review the latest state before resubmitting.'],
   Checked: ['已重新读取。请核对修改和草稿，未自动重发。', 'Reloaded. Review your drafts; nothing was replayed.'], Working: ['正在保存…', 'Saving…'], Saved: ['已保存', 'Saved'],
-  More: ['更多', 'More'], Up: ['上移', 'Move up'], Down: ['下移', 'Move down'], Review: ['预览', 'Preview'], Clear: ['清空', 'Clear'],
+  More: ['更多操作', 'More actions'], Up: ['上移', 'Move up'], Down: ['下移', 'Move down'], Review: ['预览', 'Preview'], Clear: ['清空', 'Clear'],
   Expired: ['工作台或模块已关闭或变更，请返回工作区重新打开助手。', 'This board or module closed or changed. Return to the desk to start again.'],
   TooLarge: ['独立包不能超过 64 KiB。', 'Packages cannot exceed 64 KiB.'], Board: ['看板', 'Board'], View: ['默认视图', 'Default view'],
   Updated: ['原定义已更新。可以保留当前稿并另存为独立台。', 'The definition changed. Save this draft as a standalone board.'],

@@ -243,8 +243,13 @@ export function preview(React, ui, options = {}) {
         h('div', { className: 'wsc-desk-actions' },
           !archived && btn(t('Modify'), () => tab.begin('create'), locked, 'wsc-desk-modify', { 'data-desk-modify': 'true', title: modifyTitle }),
           !archived && unsaved && btn(t('Save') + (s.changes.length ? ` · ${s.changes.length}` : ''), tab.edit, !s.valid || !s.changes.length || s.stale, 'wsc-cta', { 'data-desk-save': 'true' }),
-          h('details', { className: 'wsc-more' },
-            h('summary', { className: 'wsc-btn', 'data-desk-more': 'true' }, t('DeskMoreActions') + ' ⋯'),
+          h('details', { className: 'wsc-more', onKeyDown: event => {
+            if (event.key !== 'Escape' || !event.currentTarget.open) return;
+            event.preventDefault(); event.stopPropagation();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector(':scope > summary')?.focus?.();
+          } },
+            h('summary', { className: 'wsc-btn', 'data-desk-more': 'true', title: t('DeskMoreActions'), 'aria-label': t('DeskMoreActions') }, t('DeskMoreActions') + ' ⋯'),
             h('div', { className: 'wsc-more-menu' },
               !archived && btn(t('Edit'), () => tab.begin('manual', { definition: board.definition }), locked),
               !archived && canBind(board) && btn(t('Bind'), () => tab.begin('bind'), locked),

@@ -43,7 +43,7 @@ function attempt(fn) {
 }
 
 export function createStudioViews(React) {
-  const {createElement:h,useLayoutEffect,useState,useMemo,useRef} = React;
+  const {createElement:h,useLayoutEffect,useState,useMemo,useRef,useId} = React;
   const Card = createCard(React);
   function Notes({messages,title}) {
     return h('details',{className:'wsv-inset'},h('summary',null,title,' · ',messages.length),
@@ -82,6 +82,9 @@ export function createStudioViews(React) {
     const [groupSel,setGroupSel] = useState(()=>defaultGroupSelection(safeCards));
     const [collapsedViews,setCollapsedViews] = useState({});
     const [focusRequest,setFocusRequest] = useState(null);
+    const uid = 'wsv' + String(useId()).replace(/[^a-zA-Z0-9_-]/g, '');
+    const gridId = uid + '-grid';
+    const viewBodyId = key => uid + '-view-' + String(key).replace(/[^a-zA-Z0-9_-]/g, '');
     const valid = !failure && !pending;
     useLayoutEffect(()=>{onValidityChange?.(valid);},[valid,onValidityChange]);
     const stageFilterActive = Array.isArray(viewFilterKeys) && viewFilterKeys.length > 0;
@@ -144,7 +147,7 @@ export function createStudioViews(React) {
     const shared={definition,result,perform,locale,t,draft,saveDraft,problem,report,locate,sources,extensions,compare,readOnly:disabled,toolState,
       openKeys:new Set(gridCards.filter(({view})=>!collapsedViews[view.key]).map(({view})=>view.key)),
       collapsedMap:collapsedViews,onToggleCollapse:toggleGroupCollapse,
-      entryByTable,scanInput,focusRequest,revealView,
+      entryByTable,scanInput,focusRequest,revealView,viewBodyId,
       onOperation,emptyActionForView,
       originals:original.originals || new Map(),
       info:(table,row,field)=>cellInfo(table,row,field,original.failure?null:baseline,sources,original.index)};
@@ -169,17 +172,20 @@ export function createStudioViews(React) {
           ...groups.map(g=>h('button',{key:g.key,type:'button',className:'wsv-chip'+(activeGroup===g.key?' on':''),'aria-pressed':activeGroup===g.key,'data-view-group':g.key,onClick:()=>setGroupSel(g.key)},`${g.label} ${g.cards.length}`))),
         (()=>{
           const openCount = gridCards.filter(c=>!collapsedViews[c.view.key]).length;
-          const allCollapsed = gridCards.length>0 && openCount===0;
-          const allOpen = gridCards.every(c=>!collapsedViews[c.view.key]);
+          const hasGrid = gridCards.length>0;
+          const allCollapsed = hasGrid && openCount===0;
+          const allOpen = !hasGrid || openCount===gridCards.length;
           return h('div',{className:'wsv-viewtools'},
-            h('button',{type:'button',className:'wsv-toolbtn',disabled:allCollapsed,title:t('收起所有视图','Collapse all views'),'aria-label':t('收起所有视图','Collapse all views'),onClick:()=>setAllCollapsed(true)},t('收起当前','Collapse')),
-            h('button',{type:'button',className:'wsv-toolbtn',disabled:allOpen,title:t('展开所有视图','Expand all views'),'aria-label':t('展开所有视图','Expand all views'),onClick:()=>setAllCollapsed(false)},t('展开当前','Expand')));
+            h('button',{type:'button',className:'wsv-toolbtn',disabled:allCollapsed || !hasGrid,'aria-controls':gridId,
+              title:t('收起全部视图','Collapse all views'),'aria-label':t('收起全部视图','Collapse all views'),onClick:()=>setAllCollapsed(true)},t('收起全部','Collapse all')),
+            h('button',{type:'button',className:'wsv-toolbtn',disabled:allOpen,'aria-controls':gridId,
+              title:t('展开全部视图','Expand all views'),'aria-label':t('展开全部视图','Expand all views'),onClick:()=>setAllCollapsed(false)},t('展开全部','Expand all')));
         })()),
       !!Object.values(result.ui.filters || {}).some(Boolean) && h('div',{className:'wsv-inline'},
         h('small',null,t('筛选只影响视图，不改变公式统计','Filters do not change formula totals')),
         h('button',{type:'button',disabled:pending,onClick:()=>updateUi({...result.ui,filters:{}})},t('清除所有筛选','Clear all filters'))),
       !gridCards.length && safeCards.length > 0 && h('p',{role:'status'},t('当前分组暂无可显示视图','No views in this group')),
-      h('div',{className:'wsv-grid',style:{'--wv-columns':definition.layout?.columns ?? 2}},
+      h('div',{className:'wsv-grid',id:gridId,style:{'--wv-columns':definition.layout?.columns ?? 2}},
         gridCards.map(({view,span})=>h(Card,{key:view.key,shared,view,span}))));
   };
 }

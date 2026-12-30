@@ -229,6 +229,7 @@ export function createCard(React) {
       parent:view.link && selectedRow(result,definition.views.find(v=>v.table===view.link.table) || {table:view.link.table}),
       problem:(row,f)=>shared.problem(table,row,f),info:(row,f)=>shared.info(table,row,f),originals:shared.originals.get(table.key)};
     const collapsed = Boolean(shared.collapsedMap?.[view.key]);
+    const bodyId = shared.viewBodyId?.(view.key);
     const card = useRef(null);
     useEffect(()=>{
       if (!locate || locate.view!==view.key || !card.current) return;
@@ -245,9 +246,11 @@ export function createCard(React) {
       h('header',{className:'wsv-row'},h('h3',null,view.title),
         h('div',{className:'wsv-inline',style:{gap:'8px'}},view.extension!=='tool' && note(`${table.label} · ${rows.length}`),
           h('button',{type:'button',className:'wsv-fold','aria-expanded':String(!collapsed),'data-view-collapse':view.key,
+            'aria-controls':bodyId,
             title:collapsed?t('展开此视图','Expand view'):t('收起此视图','Collapse view'),'aria-label':(collapsed?t('展开此视图','Expand view'):t('收起此视图','Collapse view'))+' · '+view.title,
             onClick:e=>{e.stopPropagation();shared.onToggleCollapse?.(view.key);}},collapsed?'▸':'▾'))),
-      !collapsed && h('div',{className:'wsv-stack wsv-pad'},
+      h('div',{id:bodyId,className:collapsed?undefined:'wsv-stack wsv-pad',hidden:collapsed||undefined},
+        !collapsed && h(React.Fragment,null,
         controls.search &&
           h('div',{className:'wsv-row'},h('input',{type:'search',value:filter,disabled:!!shared.draft,maxLength:512,placeholder:`${t('筛选','Filter')} · ${table.label}`,
             'aria-label':`${t('筛选','Filter')} ${view.title}`,onChange:e=>dispatch({type:'filter',table:table.key,value:e.target.value})}),
@@ -271,6 +274,7 @@ export function createCard(React) {
           (!table.singleton || !result.rows[table.key].length) && !showEmpty && button(t('＋ 新增','＋ Add'),()=>openAdd(ctx),{className:'wsv-primary'}),
           selected && (deleting===selected._id ? h(React.Fragment,null,note(`${t('确认移除','Remove')} ${recordName(view,table,selected)}?`),
             button(t('确认删除','Delete now'),()=>{ if(dispatch({type:'remove',table:table.key,id:selected._id})) setDeleting(null); },{className:'wsv-error'}),
-            button(t('取消','Cancel'),()=>setDeleting(null))) : button(t('删除选中项','Remove selected'),()=>setDeleting(selected._id))))));
+            button(t('取消','Cancel'),()=>setDeleting(null))) : button(t('删除选中项','Remove selected'),()=>setDeleting(selected._id))))))
+        );
   };
 }

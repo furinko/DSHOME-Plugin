@@ -8,6 +8,7 @@ export const css = `
   color:var(--wv-ink);font:inherit;font-size:13px;line-height:1.55;accent-color:var(--wv-accent);text-align:start;
   overflow-wrap:anywhere;font-variant-numeric:tabular-nums;
 }
+.wsv-root [hidden]{display:none!important}
 .wsv-root *{box-sizing:border-box;min-width:0;scrollbar-width:thin}
 .wsv-root .wsv-viewbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin-bottom:2px}
 .wsv-root .wsv-viewtabs{display:inline-flex;align-items:center;flex-wrap:nowrap;gap:2px;overflow-x:auto;max-width:100%;padding:3px;border:1px solid var(--wv-edge);border-radius:10px;background:color-mix(in srgb,var(--wv-muted) 10%,var(--wv-paper))}

@@ -147,7 +147,7 @@ test('Hub 工具行：搜索与主 CTA 保留，旧版模板/导入/组合收进
   const menus = walk(root, n => n.type === 'details' && n.props.className === 'whc-more-menu');
   assert.equal(menus.length, 1, 'one ⋯ details menu');
   const menu = menus[0];
-  assert.equal(walk(menu, n => n.type === 'summary')[0].props['aria-label'], '更多');
+  assert.equal(walk(menu, n => n.type === 'summary')[0].props['aria-label'], '更多操作');
 
   const insideMenu = walk(menu, n => n.type === 'button');
   assert.deepEqual(insideMenu.map(b => runtime.textOf(b)), ['旧版模板', '导入旧版包', '组合空间']);
@@ -178,6 +178,40 @@ test('Hub 工具行：搜索与主 CTA 保留，旧版模板/导入/组合收进
   root = runtime.refresh();
   clickTree(runtime, walk(root, n => n.type === 'button' && runtime.textOf(n) === '组合空间')[0]);
   assert.equal(session.view().sheet.kind, 'Compose');
+});
+
+test('Hub 更多操作菜单：打开时 Esc 只关闭菜单并归还焦点，不把启动台导航回现场', async () => {
+  const { runtime, session } = await mountHub();
+  const root = runtime.refresh();
+  assert.equal(session.view().home, true);
+  const menu = walk(root, n => n.type === 'details' && n.props.className === 'whc-more-menu')[0];
+  assert.ok(menu);
+  assert.equal(walk(menu, n => n.type === 'summary')[0].props['aria-label'], '更多操作');
+  const summaryNode = walk(menu, n => n.type === 'summary')[0];
+  let focused = 0;
+  const fake = {
+    open: true,
+    querySelector: selector => selector.includes('summary') ? { focus() { focused += 1; } } : null,
+  };
+  menu.props.ref.current = fake;
+  const event = { key: 'Escape', defaultPrevented: false, stopped: false,
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
+  menu.props.onKeyDown(event);
+  assert.equal(fake.open, false, 'Escape closes the open menu');
+  assert.equal(focused, 1, 'focus returns to the menu trigger');
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(event.stopped, true, 'the outer Home Escape handler must not receive the event');
+  assert.ok(summaryNode);
+
+  // Closed menu ignores Escape (no prevent, no focus move).
+  const closed = { key: 'Escape', defaultPrevented: false, stopped: false,
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
+  fake.open = false;
+  menu.props.onKeyDown(closed);
+  assert.equal(closed.defaultPrevented, false);
+  assert.equal(closed.stopped, false);
+  assert.equal(focused, 1);
+  assert.equal(session.view().home, true);
 });
 
 test('Hub 新建入口改为卡片网格内虚线卡并受 Create 显示设置控制，不再出现通栏 template 按钮', async () => {

@@ -86,13 +86,15 @@ test('StudioViews renders group tabs and per-card collapse toggles and filters r
   rt.flush();
   assert.equal(rt.all(n => n.props?.['data-view-collapse'] === 'b_v0')[0].props['aria-expanded'], 'false');
 
-  // Locate body wrapper inside card b_v0: card element exists and only header rendered when collapsed.
+  // Collapsed card keeps only its header and an empty hidden body target.
   const cardB0 = rt.find(n => n.props?.['data-view'] === 'b_v0');
   assert.ok(cardB0);
-  assert.equal(cardB0.children.length, 1, 'collapsed card renders header only, no body stack');
+  assert.equal(cardB0.children.length, 2, 'collapsed card renders its header plus the addressed body target');
+  assert.equal(cardB0.children[1].props.hidden, true, 'collapsed body target is hidden');
+  assert.equal(cardB0.children[1].children.length, 0, 'collapsed card mounts no body content');
 
-  // Expand all via toolbar button (展开当前).
-  const expandBtn = rt.buttons().find(b => rt.textOf(b).includes('展开当前'));
+  // Expand all via toolbar button (展开全部).
+  const expandBtn = rt.buttons().find(b => rt.textOf(b).includes('展开全部'));
   rt.click(expandBtn);
   rt.flush();
   assert.equal(rt.all(n => n.props?.['data-view-collapse'] === 'b_v0')[0].props['aria-expanded'], 'true');

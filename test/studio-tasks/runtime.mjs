@@ -10,7 +10,7 @@ export function createRuntime() {
   const Fragment = Symbol('Fragment');
   const h = (type, props, ...children) => ({ type, props: props || {}, children });
   const instances = new Map(), typeIds = new WeakMap();
-  let nextTypeId = 1, active = null, seen = new Set(), root = null, rendered = null;
+  let nextTypeId = 1, nextId = 1, active = null, seen = new Set(), root = null, rendered = null;
   let pending = [], dirty = false;
   const typeId = type => {
     if (!typeIds.has(type)) typeIds.set(type, nextTypeId++);
@@ -83,6 +83,11 @@ export function createRuntime() {
     useLayoutEffect(fn, deps) { return React.useEffect(fn, deps); },
     useCallback(fn) { slot(); return fn; },
     useMemo(fn) { slot(); return fn(); },
+    useId() {
+      const [inst, index] = slot();
+      if (!(index in inst.hooks)) inst.hooks[index] = { id: `r${nextId++}` };
+      return inst.hooks[index].id;
+    },
     useSyncExternalStore(_subscribe, read) { slot(); return read(); },
   };
   function flushOnce() {

@@ -317,7 +317,7 @@ test('Layer 在 Confirm 外层拦截 busy 时 Esc 关闭，非 busy 时 Esc 取�
     return { tree, closed: () => closed };
   };
   let layer = runLayer(true);
-  const headerClose = walk(layer.tree, n => n.type === 'button' && n.props['aria-label'] === 'Cancel')[0];
+  const headerClose = walk(layer.tree, n => n.type === 'button' && n.props['aria-label'] === 'Close')[0];
   assert.equal(headerClose.props.disabled, true);
   const section = walk(layer.tree, n => n.type === 'section')[0];
   const escape = () => ({ key: 'Escape', stopPropagation() {}, preventDefault() {}, defaultPrevented: false,

@@ -85,7 +85,12 @@ export function createUi(React) {
       }
       return () => {
         bookmark.scroll = box.scrollTop;
-        if (previous?.isConnected && root.contains(previous) && box.contains(box.ownerDocument.activeElement)) previous.focus({ preventScroll: true });
+        const active = box.ownerDocument.activeElement;
+        // Removing the focused dialog moves focus to <body> before layout cleanups;
+        // restore the opener in that case and whenever focus is still inside the sheet.
+        if (previous?.isConnected && root.contains(previous) && (!active || active === box.ownerDocument.body || box.contains(active))) {
+          previous.focus({ preventScroll: true });
+        }
         detachFocus(bookmark.focus);
       };
     }, [bookmark]);
@@ -106,7 +111,7 @@ export function createUi(React) {
       'aria-labelledby': titleId, ...(describedBy ? { 'aria-describedby': describedBy } : {}), tabIndex: -1,
       className: 'whc-sheet' + (assistant ? ' whc-ai' : ''), ref: modal, onKeyDown: keys,
       onSelectCapture: capture, onBlurCapture: capture, onFocusCapture: capture },
-    assistant ? chat : el('header', 'cap', h('h2', { id: titleId }, title), chat, icon('×', t('Cancel'), onClose, { disabled: busy })), children));
+    assistant ? chat : el('header', 'cap', h('h2', { id: titleId }, title), chat, icon('×', t('Close'), onClose, { disabled: busy })), children));
   }
   function Tide() {
     const waves = [

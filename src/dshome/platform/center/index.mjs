@@ -186,7 +186,14 @@ export function createCenter(React, Studio) {
     const hasContent = content.length > 0 || archivedSpaceList.length > 0;
     const createEntry = isHome && !fresh && visible('Create') ? createCardButton(t, nav) : null;
     const moreItem = (label, hint, onClick, disabled = false) => h('div', { className: 'whc-more-item', key: label },
-      button(label, () => { if (moreRef.current) moreRef.current.open = false; onClick(); }, 'plain', { disabled }),
+      button(label, () => {
+        if (moreRef.current) {
+          const summary = moreRef.current.querySelector(':scope > summary');
+          moreRef.current.open = false;
+          summary?.focus?.();
+        }
+        onClick();
+      }, 'plain', { disabled }),
       h('small', null, hint));
     return h('section', { className: 'whc-hub', hidden: !home, inert: !!view.sheet, 'aria-label': t('Home') }, el('div', 'canvas',
       h(HubTitle, { t },
@@ -198,7 +205,12 @@ export function createCenter(React, Studio) {
         } } }),
       button('＋ ' + t('Create'), nav.onCreate, 'primary', { disabled: nav.disabled }),
       view.studioRoute.navigationKey > 0 && button(t('ResumeStudio'), nav.resumeStudio, '', { disabled: nav.disabled }),
-      h('details', { className: 'whc-more-menu', ref: moreRef },
+      h('details', { className: 'whc-more-menu', ref: moreRef, onKeyDown: event => {
+        if (event.key !== 'Escape' || !moreRef.current?.open) return;
+        event.preventDefault(); event.stopPropagation();
+        moreRef.current.open = false;
+        moreRef.current.querySelector(':scope > summary')?.focus?.();
+      } },
         h('summary', { title: t('More'), 'aria-label': t('More') }, '⋯'),
         h('div', { className: 'whc-more-pop' },
           moreItem(t('Legacy'), t('LegacyHint'), () => show({ kind: 'Legacy' })),
@@ -240,8 +252,21 @@ export function createCenter(React, Studio) {
         restoreFocus(local.focus, activeId, root.current.querySelector('.whc-desk:not([hidden])'), root.current);
       }
     };
+    const hadSheet = React.useRef(false);
     React.useLayoutEffect(() => {
-      if (!state || sheet) return;
+      if (!state || sheet) { hadSheet.current = !!sheet; return; }
+      const closedSheet = hadSheet.current;
+      hadSheet.current = false;
+      if (closedSheet) {
+        // The sheet closes while the Hub/Desk is still inert; the opener can be
+        // focused only after inert is removed in this same commit.
+        const opener = sheetOpener.current;
+        sheetOpener.current = null;
+        if (opener?.isConnected && root.current.contains(opener) && opener.getClientRects?.().length) {
+          opener.focus({ preventScroll: true });
+          return;
+        }
+      }
       const doc = root.current.ownerDocument;
       if (doc.activeElement && doc.activeElement !== doc.body && !root.current.contains(doc.activeElement)) return;
       if (!home) resume();
@@ -250,7 +275,12 @@ export function createCenter(React, Studio) {
     const chat = navigation && button(t('Chat'), () => attempt(() => {
       if (navigation.leave() === false) throw Error(t('ChatUnavailable'));
     }), 'plain');
-    const show = next => { if (!local.ui?.busy || next?.kind === 'Assistant') update({ sheet: next, error: '', notice: '' }); };
+    const sheetOpener = React.useRef(null);
+    const show = next => {
+      if (local.ui?.busy && next?.kind !== 'Assistant') return;
+      if (next && !sheet) sheetOpener.current = root.current?.ownerDocument?.activeElement ?? null;
+      update({ sheet: next, error: '', notice: '' });
+    };
     const amend = delta => { if (session.view().sheet === sheet && !session.view().busy) update({ sheet: { ...sheet, ...delta }, error: '' }); };
     const preview = (app, extra) => show({ kind: 'Preview', app, type: 'create', project: null, ...extra });
     const finish = (next, enter, clear) => update({ sheet: null, home: !next.active || !enter && home, error: '', notice: t('Saved'), ...(clear && { prompt: '' }) });
