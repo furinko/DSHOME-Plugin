@@ -26,14 +26,14 @@ function descendantsOf(node, out = []) {
   return out;
 }
 
-function scanDefinition(formula) {
+function scanDefinition(formula, scan = { field: 'x', min: 0, max: 2, step: 1 }) {
   return {
     version: 3, name: '参数扫描台',
     tables: [
       { key: 'items', label: '明细', primary: 'name', fields: [
         { key: 'name', label: '名称', type: 'text' }, { key: 'amount', label: '金额', type: 'number' }] },
       { key: 'params', label: '参数', singleton: true, fields: [{ key: 'rate', label: '费率', type: 'number' }] },
-      { key: 'sweep', label: '扫描', scan: { field: 'x', min: 0, max: 2, step: 1 }, fields: [
+      { key: 'sweep', label: '扫描', scan, fields: [
         { key: 'x', label: 'X', type: 'number' }, { key: 'y', label: 'Y', type: 'number', formula }] },
     ],
     views: [
@@ -245,6 +245,37 @@ test('scan 空态：去填写参数只指向扫描依赖表的唯一录入视图
   assert.ok(rt2.textOf(empty2).includes('填写上游参数或来源数据'), 'ambiguous sweep still explains the next step');
   assert.equal(descendantsOf(empty2).filter(n => n.type === 'button').length, 0,
     'no action is rendered when the related entry view is not unique');
+});
+
+test('scan 反例：依赖表为空但公式仍算出有效值时显示真实结果，不误判为空态', async t => {
+  const cases = [
+    ['coalesce(sum(items.amount), x * 2)', ['Y: 2', 'Y: 4', 'Y: 6']],
+    ['count(items.amount)', ['Y: 0', 'Y: 0', 'Y: 0']],
+    ['coalesce(sum(items.amount), 0) + x', ['Y: 1', 'Y: 2', 'Y: 3']],
+  ];
+  for (const [formula, expected] of cases) {
+    const rt = createRuntime();
+    t.after(() => rt.unmount());
+    const Views = createStudioViews(rt.React);
+    rt.mount(rt.h(Views, {
+      definition: scanDefinition(formula, { field: 'x', min: 1, max: 3, step: 1 }),
+      data: {}, ui: { selected: {} }, locale: 'zh', onAction() {},
+    }));
+    await rt.settle(4);
+    const card = rt.find(n => n.props?.['data-view'] === 'v_chart');
+    const inside = descendantsOf(card);
+    assert.equal(inside.find(n => String(n.props?.className || '').includes('wsv-empty')), undefined,
+      `${formula}: empty items alone must not replace the chart with an empty state`);
+    assert.ok(rt.textOf(card).includes('扫描 · 3'), `${formula}: header keeps the three real scan rows`);
+    assert.equal(rt.textOf(card).includes('还没有结果'), false, `${formula}: real rows are not hidden behind empty copy`);
+    const points = inside.filter(n => n.type === 'g' && n.props?.role === 'button' &&
+      String(n.props?.['data-row'] || '').startsWith('scan:'));
+    assert.equal(points.length, 3, `${formula}: all three computed scan rows are plotted`);
+    expected.forEach((value, index) => {
+      const label = String(points[index].props['aria-label']);
+      assert.ok(label.includes(value), `${formula}: scan row ${index} shows ${value} (got ${label})`);
+    });
+  }
 });
 
 test('自定义工具视图保留程序自己声明的空态；筛选无结果时提供清除筛选行动并恢复数据', async t => {

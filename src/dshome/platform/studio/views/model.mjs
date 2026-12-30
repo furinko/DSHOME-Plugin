@@ -156,11 +156,12 @@ export function arrange(definition) {
   return views.map(view => ({view,span:['chart','board','table','extension','text'].includes(view.kind) || views.length === 1 ? 2 : 1}));
 }
 
-// A sweep's rows come from its axis, so an empty sweep means the editable
-// tables its formulas read are still empty. That is waitingForInput's
-// all-empty condition, widened for aggregates whose empty source reports
-// INCOMPLETE instead of MISSING. Only a unique entry form/controls view on a
-// dependency table is an unambiguous target; unrelated forms never qualify.
+// A sweep's axis always yields rows; whether it has a result is decided by its
+// own computed formula values. Empty dependency tables alone are not an empty
+// sweep (coalesce(sum(...), x) and count(...) still compute real values).
+// Only a unique entry form/controls view on a dependency table is an
+// unambiguous "go to inputs" target; unrelated or multiple candidates never
+// produce an action.
 export function scanInputs(definition, result, views) {
   const tables = new Map((definition?.tables ?? []).map(table => [table.key, table]));
   const entries = new Map();
@@ -187,10 +188,11 @@ export function scanInputs(definition, result, views) {
         }
       }
     }
-    const dataDeps = [...deps].filter(key => !tables.get(key)?.scan);
     const candidates = [...deps].flatMap(key => entries.get(key) ?? []);
-    const empty = dataDeps.length > 0 && dataDeps.every(key => (result?.rows?.[key] ?? []).length === 0);
-    inputs.set(scan.key, { empty, view: candidates.length === 1 ? candidates[0] : null });
+    const rows = result?.rows?.[scan.key] ?? [];
+    const outputs = scan.fields.filter(field => field.key !== scan.scan.field);
+    const hasValue = rows.some(row => outputs.some(field => row?.[field.key] != null));
+    inputs.set(scan.key, { empty: !hasValue, view: candidates.length === 1 ? candidates[0] : null });
   }
   return inputs;
 }
