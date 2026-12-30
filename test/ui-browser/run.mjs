@@ -4,8 +4,12 @@
 // SDK's React. No profile, user data, desktop process or network is touched.
 //
 // Usage:
+//   Set DSH_INSTALL_DIR (installed DSH SDK, e.g. <install>/resources/app.asar/dsh)
+//   and DSH_NODE_EXECUTABLE (that installation's runtime/executable) first, then:
 //   node test/ui-browser/run.mjs --source <repo> --out <dir> [--expect-fixed] [--only studio|center]
-// Requires DSH_INSTALL_DIR / DSH_NODE_EXECUTABLE (installed DSH) and Playwright.
+// Optional DSH_TEST_BROWSER selects a Chromium executable (default: installed Edge).
+// No installation path is defaulted or hard-coded; Playwright and esbuild come
+// from the repository's node_modules.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -30,11 +34,11 @@ const expectFixed = flag('--expect-fixed');
 const only = option('--only', '');
 const widths = [1600, 1024];
 const themes = ['light', 'dark'];
-const installDir = process.env.DSH_INSTALL_DIR || 'E:/DeepSeek_Harness_Desktop/resources/app.asar/dsh';
-const nodeExecutable = process.env.DSH_NODE_EXECUTABLE || 'E:/DeepSeek_Harness_Desktop/DeepSeek Harness.exe';
-const sdk = spawnSync(nodeExecutable, [join(here, 'sdk.mjs')], {
+const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE } = process.env;
+assert.ok(DSH_INSTALL_DIR && DSH_NODE_EXECUTABLE, 'Set DSH_INSTALL_DIR (ASAR install: .../resources/app.asar/dsh) and DSH_NODE_EXECUTABLE to the installed DSH SDK and its runtime.');
+const sdk = spawnSync(DSH_NODE_EXECUTABLE, [join(here, 'sdk.mjs')], {
   windowsHide: true, encoding: 'utf8', timeout: 30000, maxBuffer: 16 * 1024 * 1024,
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_INSTALL_DIR: installDir },
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_INSTALL_DIR },
 });
 if (sdk.error) throw sdk.error;
 assert.equal(sdk.status, 0, sdk.stderr || 'SDK extraction failed');
@@ -119,8 +123,8 @@ async function scenePage(browser, width, height, theme) {
   return { page, errors };
 }
 
-async function mountStudio(page) {
-  await page.evaluate(async () => {
+async function mountStudio(page, assistantMode = 'resolved') {
+  await page.evaluate(async (assistantMode) => {
     const ui = window.__ui, React = window.__React, { createRoot } = window.__ReactDOMClient;
     const f = ui.fixture;
     const board = f.demoBoard(), tasks = f.demoTasks(), snap = f.demoAssistantSnapshot();
@@ -131,6 +135,11 @@ async function mountStudio(page) {
       available() { return true; },
       async ai() { return { models: [{ provider: 'fixture', model: 'demo-1', name: '演示模型' }] }; },
       async studio(req) {
+        if (req.action === 'assistantOpen' || req.action === 'assistantGet') {
+          if (assistantMode === 'pending') return new Promise(() => {});
+          if (assistantMode === 'reject') throw new Error('no host session');
+          return structuredClone(snap);
+        }
         switch (req.action) {
           case 'list': return { boards: [{ id: board.id, name: board.name, project: board.project, revision: board.revision, archived: false }] };
           case 'get': return structuredClone(board);
@@ -142,7 +151,6 @@ async function mountStudio(page) {
             task: { ...structuredClone(tasks.tasks[0]), goalSnapshot: '阅读所选合同并输出审阅报告草稿。', runs: [], drafts: [], proposals: [], approvals: [] },
           };
           case 'assistantProjects': return { version: 0, items: [] };
-          case 'assistantOpen': case 'assistantGet': return structuredClone(snap);
           case 'edit': return structuredClone({ ...board, revision: board.revision + 1 });
           default: return { ok: true };
         }
@@ -162,7 +170,7 @@ async function mountStudio(page) {
       navigationKey: 0, reloadEpoch: 0, hostBridge,
     }));
     window.__app = { root, api, board };
-  });
+  }, assistantMode);
 }
 
 async function mountCenter(page) {
@@ -193,6 +201,43 @@ async function mountCenter(page) {
 }
 
 const frames = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+const readSwitcher = page => page.evaluate(() => {
+  const button = document.querySelector('[data-assistant-session-switcher-toggle]');
+  const id = button?.getAttribute('aria-controls');
+  const target = id ? document.getElementById(id) : null;
+  return {
+    present: !!button,
+    text: button ? button.textContent.trim() : '',
+    disabled: button?.disabled === true,
+    expanded: button?.getAttribute('aria-expanded') ?? null,
+    controls: id,
+    targetExists: !!target,
+    targetHidden: !!target && (target.hidden || target.getClientRects().length === 0),
+    targetEmpty: !!target && target.children.length === 0 && (target.textContent || '').trim() === '',
+  };
+});
+
+// Session switcher without a bound session yet: pending open request (loading)
+// and failed open (no session). Its aria-controls must resolve to the hidden
+// empty container kept under the drawer, never to a missing id.
+async function runAssistantSwitcherState(browser, width, height, theme, shotsDir, measurements, mode, key, shotName) {
+  const { page, errors } = await scenePage(browser, width, height, theme);
+  try {
+    await mountStudio(page, mode);
+    await page.waitForSelector('[data-assistant-toggle]');
+    await page.locator('[data-assistant-toggle]').click();
+    await page.waitForSelector('[data-assistant-session-switcher-toggle]');
+    if (mode === 'reject') await page.waitForSelector('[data-assistant-error]');
+    await frames(page);
+    await page.screenshot({ path: join(shotsDir, shotName + '.png') });
+    measurements.push({ scene: 'studio', width, theme, key, value: await readSwitcher(page) });
+    measurements.push({ scene: 'studio', width, theme, key: key + 'Errors', value: errors.slice() });
+    assert.deepEqual(errors, [], `studio ${key} page errors`);
+  } finally {
+    await page.close();
+  }
+}
 
 async function runStudio(browser, width, height, theme, shotsDir, measurements) {
   const { page, errors } = await scenePage(browser, width, height, theme);
@@ -531,9 +576,12 @@ async function main() {
         const height = width >= 1600 ? 1000 : 768;
         if (!only || only === 'studio') {
           await runStudio(browser, width, height, theme, shotsDir, measurements);
+          await runAssistantSwitcherState(browser, width, height, theme, shotsDir, measurements, 'pending', 'switcherLoading', '07-studio-assistant-loading');
+          await runAssistantSwitcherState(browser, width, height, theme, shotsDir, measurements, 'reject', 'switcherNoSession', '08-studio-assistant-no-session');
           shots.push(`${width}/${theme}/01-studio-desk-default.png`, `${width}/${theme}/02-studio-desk-collapsed.png`,
             `${width}/${theme}/03-studio-desk-more-open.png`, `${width}/${theme}/04-studio-desk-task-start.png`,
-            `${width}/${theme}/05-studio-assistant-open.png`, `${width}/${theme}/06-studio-assistant-details.png`);
+            `${width}/${theme}/05-studio-assistant-open.png`, `${width}/${theme}/06-studio-assistant-details.png`,
+            `${width}/${theme}/07-studio-assistant-loading.png`, `${width}/${theme}/08-studio-assistant-no-session.png`);
         }
         if (!only || only === 'center') {
           await runCenter(browser, width, height, theme, shotsDir, measurements);
@@ -570,6 +618,8 @@ async function main() {
       taskFocus: pick('studio', 'taskStartClosedFocus'),
       switcherClosed: pick('studio', 'switcherClosed'),
       switcherOpen: pick('studio', 'switcherOpen'),
+      switcherLoading: pick('studio', 'switcherLoading'),
+      switcherNoSession: pick('studio', 'switcherNoSession'),
       todoOpen: pick('studio', 'todoOpen'),
       todoCollapsed: pick('studio', 'todoCollapsed'),
       cardDetailClosed: pick('studio', 'cardDetailClosed'),
@@ -628,6 +678,12 @@ async function main() {
     expect(`${tag} switcher closed`, swClosed.text.endsWith('▸') && swClosed.expanded === 'false' && swClosed.targetExists && swClosed.targetHidden, swClosed);
     const swOpen = p('studio', 'switcherOpen');
     expect(`${tag} switcher open`, swOpen.text.endsWith('▾') && swOpen.expanded === 'true' && swOpen.targetVisible, swOpen);
+    for (const [stateKey, stateLabel] of [['switcherLoading', 'loading'], ['switcherNoSession', 'no session']]) {
+      const state = p('studio', stateKey);
+      const stateErrors = p('studio', stateKey + 'Errors');
+      expect(`${tag} switcher ${stateLabel} controls`, state?.present === true && state.disabled === true && state.expanded === 'false' && !!state.controls && state.targetExists === true && state.targetHidden === true && state.targetEmpty === true, state);
+      expect(`${tag} switcher ${stateLabel} page errors`, Array.isArray(stateErrors) && stateErrors.length === 0, stateErrors);
+    }
     const todoOpen = p('studio', 'todoOpen');
     expect(`${tag} todo open`, todoOpen.controls && todoOpen.targetVisible && todoOpen.glyph === '▾', todoOpen);
     const todoCollapsed = p('studio', 'todoCollapsed');

@@ -330,6 +330,7 @@ export function createAssistantDrawer(React, ui, options = {}) {
     const activeRef = open && !waiting && view?.binding.ctxKey === ctxKey && view.binding.api === api
       && view.binding.projectId === projectId ? view.binding : null;
     const sessionId = activeRef?.sessionId ?? null;
+    const switcherExpanded = Boolean(sessionId) && switcherOpen;
     const snap = activeRef ? view.snap : null;
 
     function storeSnap(binding, next, order) {
@@ -620,7 +621,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
     }
 
     function renderSessionDropdown() {
-      if (!sessionId) return null;
+      // Keep the id addressable while loading or after a failed open (no session bound yet).
+      if (!sessionId) return h('div', { className: 'wsc-asst-sesslist', id: switcherId, hidden: true });
       const items = switcherItems();
       const fmtTime = ts => {
         if (!ts || !Number.isFinite(ts) || ts <= 0) return '';
@@ -720,8 +722,8 @@ export function createAssistantDrawer(React, ui, options = {}) {
       h('div', { className: 'wsc-asst-head' },
         projectId || waiting
           ? h('strong', { className: 'wsc-project-name', title: project?.goal }, project?.roots[0].label ?? tStudio('ProjectHub'))
-          : btn(h('span', { className: 'wsc-asst-head-title' }, headShortTitle, h('span', { 'aria-hidden': 'true' }, switcherOpen ? ' ▾' : ' ▸')), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
-          'aria-expanded': switcherOpen, 'aria-controls': switcherId, 'data-assistant-session-switcher-toggle': 'true', title: contextText,
+          : btn(h('span', { className: 'wsc-asst-head-title' }, headShortTitle, h('span', { 'aria-hidden': 'true' }, switcherExpanded ? ' ▾' : ' ▸')), () => setSwitcherOpen(v => !v), !sessionId, 'plain', {
+          'aria-expanded': switcherExpanded, 'aria-controls': switcherId, 'data-assistant-session-switcher-toggle': 'true', title: contextText,
           style: { flex: '1', minWidth: '0', maxWidth: '100%', justifyContent: 'flex-start', fontSize: '12.5px', fontWeight: '600', padding: '3px 6px', minHeight: '26px', borderRadius: '7px', overflow: 'hidden' },
         }),
         sessionId && typeof hostBridge?.openSession === 'function'

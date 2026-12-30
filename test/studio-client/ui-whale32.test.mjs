@@ -186,6 +186,82 @@ test('助手抽屉披露：会话切换 ▸/▾、待办与卡片详情/权限 a
   assert.ok(rt.textOf(byId(execId)).includes('合同审阅员'), 'expanded permissions show the real execution summary');
 });
 
+test('助手会话切换 aria-controls：加载中、无会话与有会话三态引用一致', async t => {
+  const board = demoBoard();
+  const snapshot = demoAssistantSnapshot();
+  const hostBridge = {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: {} }), subscribe: () => () => {} },
+      retain: () => ({ ready: Promise.resolve(), release() {} }),
+    },
+  };
+  const mountState = async studio => {
+    const rt = createRuntime();
+    t.after(() => rt.unmount());
+    const storage = { data: new Map(), getItem(key) { return this.data.get(key) ?? null; }, setItem(key, value) { this.data.set(key, String(value)); } };
+    const Drawer = createAssistantDrawer(rt.React, controls(rt.React), { pollMs: 60000, storage });
+    const api = { t: (_key, fallback) => fallback ?? '', available: () => true, studio };
+    rt.mount(rt.h(Drawer, { api, board, selected: {}, locale: 'zh', open: true, onOpenChange() {}, onBoardCommitted() {}, hostBridge }));
+    await rt.settle(4);
+    return rt;
+  };
+  const byId = (rt, id) => rt.elements().filter(n => n.props?.id === id);
+  const toggle = rt => rt.find(n => n.props?.['data-assistant-session-switcher-toggle'] === 'true');
+  const checkReferences = (rt, label) => {
+    const button = toggle(rt);
+    assert.ok(button, `${label}: session switcher toggle is rendered`);
+    const id = button.props['aria-controls'];
+    if (id === undefined) {
+      assert.equal(button.props['aria-controls'], undefined);
+      return { button, target: null, id: null };
+    }
+    assert.ok(id, `${label}: aria-controls is a non-empty id when present`);
+    const targets = byId(rt, id);
+    assert.equal(targets.length, 1, `${label}: aria-controls resolves to exactly one existing element`);
+    return { button, target: targets[0], id };
+  };
+
+  // Loading: the session open request is still pending, so no session id yet.
+  const loading = await mountState(() => new Promise(() => {}));
+  const loadingRef = checkReferences(loading, 'loading');
+  assert.equal(loadingRef.button.props.disabled, true);
+  assert.equal(loadingRef.button.props['aria-expanded'], false);
+  assert.ok(loadingRef.target, 'loading: aria-controls keeps a real target');
+  assert.equal(loadingRef.target.props.hidden, true, 'loading: target is a hidden empty container');
+  assert.equal(loadingRef.target.children.length, 0);
+
+  // No session: opening fails and the error is shown; still no session id.
+  const noSession = await mountState(async () => { throw Error('no host session'); });
+  assert.ok(noSession.find(n => n.props?.['data-assistant-error'] === 'true'), 'no-session error is shown');
+  const noSessionRef = checkReferences(noSession, 'no session');
+  assert.equal(noSessionRef.button.props.disabled, true);
+  assert.equal(noSessionRef.button.props['aria-expanded'], false);
+  assert.ok(noSessionRef.target, 'no session: aria-controls keeps a real target');
+  assert.equal(noSessionRef.target.props.hidden, true, 'no session: target is a hidden empty container');
+  assert.equal(noSessionRef.target.children.length, 0);
+
+  // With session: the toggle is enabled and closed/open both address the same target.
+  const bound = await mountState(async req => {
+    if (req.action === 'assistantOpen' || req.action === 'assistantGet') return structuredClone(snapshot);
+    throw Error('unexpected ' + req.action);
+  });
+  await settleUntil(bound, () => bound.find(n => n.props?.['data-assistant-todo-panel']), 'todo panel appears with a bound session');
+  const boundRef = checkReferences(bound, 'with session');
+  assert.equal(boundRef.button.props.disabled, false);
+  assert.equal(boundRef.button.props['aria-expanded'], false);
+  assert.equal(boundRef.target.props.hidden, true);
+  assert.equal(boundRef.target.children.length, 0);
+  bound.click(boundRef.button); await bound.settle(3);
+  assert.equal(toggle(bound).props['aria-expanded'], true);
+  const openTarget = byId(bound, boundRef.id);
+  assert.equal(openTarget.length, 1);
+  assert.equal(openTarget[0].props.hidden, undefined);
+  assert.equal(openTarget[0].props['data-assistant-session-switcher'], 'true');
+  bound.click(toggle(bound)); await bound.settle(3);
+  assert.equal(toggle(bound).props['aria-expanded'], false);
+  assert.equal(byId(bound, boundRef.id)[0].props.hidden, true);
+});
+
 test('任务发起表单披露：aria-controls 目标常驻，展开挂载表单、收起清空目标', async t => {
   const board = makeBoard();
   const { api } = makeApi({ board, tasks: [] });

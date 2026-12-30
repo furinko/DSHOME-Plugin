@@ -73,6 +73,7 @@ node scripts/build-dshome.mjs <尚不存在的仓外绝对目录>
 | 独立 Python 对账 | `npm run test:studio-cross-check` | `STUDIO_QA_PYTHON` 指向安装了 `openpyxl` 和 `xlsxwriter` 的 Python。 |
 | 模拟挂载与存储 | `npm run test:package` | `DSH_SDK_ROOT` 或 `DSH_INSTALL_DIR` 指向 0.4.0-rc.1 SDK 包根（ASAR 路径见表下说明）。使用 ASAR 时还要设置 `DSH_NODE_EXECUTABLE`。 |
 | 打包后的切换、导航与重开 | `node test/platform-mode/run.mjs <临时候选目录>` | 设置 `DSH_INSTALL_DIR`（同上）与 `DSH_NODE_EXECUTABLE`，候选包位于系统临时目录。 |
+| Studio/Center 隔离 UI 审计 | `node test/ui-browser/run.mjs --source . --out <临时目录> --expect-fixed` | 必须设置 `DSH_INSTALL_DIR`（安装版 SDK，ASAR 路径同上）与 `DSH_NODE_EXECUTABLE`；可选 `DSH_TEST_BROWSER`；脚本没有本机默认路径，使用合成数据与隔离浏览器，不部署。 |
 
 0.4.0-rc.1 安装版把 SDK 包放在 `app.asar/dsh` 下，外层 `app.asar` 根只有桌面壳依赖。上文与表中的 `DSH_INSTALL_DIR` / `DSH_SDK_ROOT` 在 ASAR 安装版均应设为 `<安装目录>/resources/app.asar/dsh`（例如 `D:/DeepSeekharness/resources/app.asar/dsh`），`DSH_NODE_EXECUTABLE` 指向 `DeepSeek Harness.exe`；上述脚本会自行给子进程设置 `ELECTRON_RUN_AS_NODE=1`。
 
